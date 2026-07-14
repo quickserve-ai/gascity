@@ -442,6 +442,7 @@ type closeReleases struct {
 	stores   map[string]beads.Store // by census leg
 	cityPath string
 	cfg      *config.City
+	sp       runtime.Provider // for the prune's last liveness look; nil when the pass holds none
 	now      time.Time
 	alerts   *strandedClaimAlerts
 	stderr   io.Writer
@@ -506,7 +507,7 @@ func (c *closeReleases) cascade(ctx context.Context, it intent) {
 		strand(c.alerts, releaseSeatOfBead(b), strings.TrimSpace(b.Metadata["state"]), out, c.now, c.stderr)
 	}
 	if it.Closing.Kind == closePoolSlot && c.cfg != nil && ctx.Err() == nil && !c.workDirInUse(store, b) {
-		pruneWorktree(sessionInfoFromBead(b), c.cityPath, c.cfg, c.stderr)
+		pruneWorktree(sessionInfoFromBead(b), c.cityPath, c.cfg, c.sp, c.stderr)
 	}
 }
 
@@ -550,7 +551,7 @@ func (c *closeReleases) workDirInUse(store beads.Store, closed beads.Bead) bool 
 func newCloseReleases(w *World, alerts *strandedClaimAlerts, stderr io.Writer) *closeReleases {
 	c := &closeReleases{legs: w.WorkLegs, stores: w.LegStores, cityPath: w.CityPath, now: w.Now, alerts: alerts, stderr: stderr}
 	if w.Env != nil {
-		c.cfg = w.Env.Cfg
+		c.cfg, c.sp = w.Env.Cfg, w.Env.SP
 	}
 	if c.stderr == nil {
 		c.stderr = io.Discard

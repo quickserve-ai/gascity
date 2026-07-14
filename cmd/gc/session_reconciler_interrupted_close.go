@@ -128,7 +128,7 @@ func finishInterruptedClose(
 		return rollBackInterruptedClose(store, info, cause, trace, clk.Now(), stderr), false
 	}
 	if info.MetadataState == strandedRepairCloseReason || interruptedClosePassthroughCodes[info.MetadataState] {
-		pruneAgentHomeWorktreeIfSafeInfo(info, cityPath, cfg, stderr)
+		pruneAgentHomeWorktreeIfSafeInfo(info, cityPath, cfg, sp, stderr)
 	}
 	fmt.Fprintf(stderr, "WARN: reconciler: finished interrupted %q close of session bead %s — runtime not running\n", info.MetadataState, info.ID) //nolint:errcheck
 	recordInterruptedClose(trace, info, TraceOutcomeClosed, traceRecordPayload{
