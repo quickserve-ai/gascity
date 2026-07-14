@@ -1301,6 +1301,8 @@ func TestDoltStateAllocatePortCmdSkipsOccupiedSeedPort(t *testing.T) {
 
 func TestDoltStateAllocatePortCmdIgnoresInvalidProviderState(t *testing.T) {
 	cityPath := t.TempDir()
+	const fallbackPort = "4406"
+	t.Setenv("GC_DOLT_PORT", fallbackPort)
 	// portHeld puts a foreign listener on the recorded port: a recorded port
 	// of this city's own data dir is reused when free (the server died), so
 	// these cases are invalid only while something else holds it.
@@ -1347,8 +1349,8 @@ func TestDoltStateAllocatePortCmdIgnoresInvalidProviderState(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("run() = %d, stderr = %s", code, stderr.String())
 			}
-			if got := strings.TrimSpace(stdout.String()); got == strconv.Itoa(tc.state.Port) {
-				t.Fatalf("allocate-port reused invalid provider-state port %d", tc.state.Port)
+			if got := strings.TrimSpace(stdout.String()); got != fallbackPort {
+				t.Fatalf("allocate-port = %q, want environment fallback %s after rejecting invalid provider state port %d", got, fallbackPort, tc.state.Port)
 			}
 		})
 	}
