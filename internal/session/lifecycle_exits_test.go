@@ -388,6 +388,7 @@ func TestConversationResetPatch(t *testing.T) {
 		"resume_failures":            "",
 		"resume_launch":              "",
 		"started_config_hash":        "",
+		"resume_seeded":              "",
 		"continuation_reset_pending": "true",
 		ResetCommittedAtKey:          "",
 		// Priming markers share started_config_hash's lifetime (S19 Stage 2).
@@ -399,6 +400,7 @@ func TestConversationResetPatch(t *testing.T) {
 		"session_key":                "",
 		"resume_failures":            "",
 		"resume_launch":              "",
+		"resume_seeded":              "",
 		"continuation_reset_pending": "true",
 		ResetCommittedAtKey:          "",
 	})
