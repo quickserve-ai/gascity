@@ -18,6 +18,7 @@ import (
 	"github.com/gastownhall/gascity/internal/config"
 	"github.com/gastownhall/gascity/internal/formula"
 	"github.com/gastownhall/gascity/internal/molecule"
+	"github.com/gastownhall/gascity/internal/prguard"
 	"github.com/gastownhall/gascity/internal/sourceworkflow"
 )
 
@@ -94,13 +95,11 @@ type ProcessOptions struct {
 	// being assigned to the session. The control dispatcher always sets it;
 	// tests that route no session target may leave it zero.
 	Sessions beads.SessionStore
-	Tracef   func(format string, args ...any)
+	// PRCloseCheck overrides the unmerged-PR close guard. Nil uses the real checker.
+	PRCloseCheck func(metadata map[string]string) prguard.Result
+	Tracef       func(format string, args ...any)
 
-	// routeCfg lazily caches the city.toml used for attempt-time routing
-	// decisions so a single ProcessControl invocation parses it at most once
-	// (previously it was re-parsed per processed bead via loadAttemptRouteConfig,
-	// beadUsesMetadataPoolRoute, and retryPreservedAssignee). It is a pointer so
-	// the cache is shared across the by-value opts copies handed to sub-steps.
+	// routeCfg lazily caches the city.toml used for attempt-time routing.
 	routeCfg *routeConfigCache
 
 	// gateRoot is the workflow root closeOrphanedControl read for this
@@ -114,19 +113,13 @@ type ProcessOptions struct {
 	view *rootView
 }
 
-// routeConfigCache memoizes a single attempt-route config load (and its error)
-// for the lifetime of one ProcessControl invocation.
+// routeConfigCache memoizes a single attempt-route config load.
 type routeConfigCache struct {
 	once sync.Once
 	cfg  *config.City
 	err  error
 }
 
-// routeConfig returns the attempt-route config for this invocation, loading it
-// at most once. The load error is no longer swallowed: it is memoized, traced
-// once, and returned to callers so routing decisions can observe it. Callers
-// that bypass ProcessControl (direct-called sub-steps in tests) get a fresh
-// uncached load, preserving their prior behavior.
 func (opts ProcessOptions) routeConfig() (*config.City, error) {
 	cache := opts.routeCfg
 	if cache == nil {
@@ -1537,6 +1530,17 @@ func walkSourceBeadChain(rootStore beads.GraphStore, rootID string, opts Process
 				if loaded.Status == "closed" {
 					opts.tracef("close-source-chain root=%s skip reason=already_closed source=%s ref=%s", rootID, nextID, sourceChainStoreLabel(effectiveRef))
 				} else {
+					// qc-p45lz invariant: a source bead whose PR is confirmed
+					// unmerged stays OPEN when its workflow completes — the open
+					// bead is what drives the merge gate. Terminal metadata was
+					// already propagated above; only the close is withheld.
+					if guard := sourceBeadPRCloseGuard(opts, loaded.Metadata); guard.Verdict == prguard.Block {
+						opts.tracef("close-source-chain root=%s skip reason=pr_unmerged source=%s ref=%s pr=%s pr_state=%s", rootID, nextID, sourceChainStoreLabel(effectiveRef), guard.PRURL, guard.State)
+						stopWalk = true
+						return nil
+					} else if guard.Note != "" {
+						opts.tracef("close-source-chain root=%s pr-guard-note source=%s ref=%s note=%q", rootID, nextID, sourceChainStoreLabel(effectiveRef), guard.Note)
+					}
 					if err := closeSourceBeadPreservingOutcome(nextStore, loaded); err != nil {
 						return fmt.Errorf("closing source bead %s in %s: %w", nextID, sourceChainStoreLabel(effectiveRef), err)
 					}
@@ -1743,6 +1747,23 @@ func sourceChainRootIDs(roots []beads.Bead) string {
 // parents too.
 func sourceHoldsChain(source beads.Bead) bool {
 	return !beads.DependencySatisfied("closed", beads.ReadinessWorkOutcome(source.Metadata))
+}
+
+// sourceBeadPRCloseGuard applies the qc-p45lz unmerged-PR invariant to a
+// source bead about to be closed by workflow completion. Beads without
+// PR metadata Allow without any external call; the disabled kill switch
+// (GC_PR_CLOSE_GUARD=off) Allows everything.
+func sourceBeadPRCloseGuard(opts ProcessOptions, metadata map[string]string) prguard.Result {
+	if !prguard.Enabled() {
+		return prguard.Result{Verdict: prguard.Allow}
+	}
+	if prguard.MetadataPRURL(metadata) == "" {
+		return prguard.Result{Verdict: prguard.Allow}
+	}
+	if opts.PRCloseCheck != nil {
+		return opts.PRCloseCheck(metadata)
+	}
+	return prguard.CheckBeadClosable(metadata, nil, 5*time.Second)
 }
 
 func closeSourceBeadPreservingOutcome(store beads.Store, bead beads.Bead) error {
