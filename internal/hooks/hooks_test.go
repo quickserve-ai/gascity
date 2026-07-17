@@ -2463,6 +2463,24 @@ export default {
 	}
 }
 
+func TestInstallOMPHookPrioritizesManagedGCBinariesOverHomebrew(t *testing.T) {
+	fs := fsys.NewFake()
+
+	if err := Install(fs, "/city", "/work", []string{"omp"}); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+
+	data := string(fs.Files["/work/.omp/hooks/gc-hook.ts"])
+	managedIndex := strings.Index(data, `${process.env.HOME}/go/bin:${process.env.HOME}/.local/bin`)
+	homebrewIndex := strings.Index(data, "/opt/homebrew/bin")
+	if managedIndex == -1 || homebrewIndex == -1 {
+		t.Fatalf("OMP hook PATH missing managed or Homebrew entries:\n%s", data)
+	}
+	if managedIndex > homebrewIndex {
+		t.Fatalf("OMP hook resolves Homebrew before managed gc binaries:\n%s", data)
+	}
+}
+
 func TestOMPHookNeedsUpgradeComparesParsedVersion(t *testing.T) {
 	current := []byte(`// Gas City hooks for Oh My Pi (OMP).
 const GC_OMP_HOOK_VERSION = 3;

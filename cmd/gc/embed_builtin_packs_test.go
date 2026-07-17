@@ -366,6 +366,7 @@ func TestBundledOmpHookPublishesProviderSessionID(t *testing.T) {
 		`pendingPrimeContext = run(["prime", "--hook"], ctx.cwd, hookEnv(ctx, "SessionStart"))`,
 		`GC_MANAGED_SESSION_HOOK`,
 		`GC_HOOK_EVENT_NAME`,
+		`${process.env.HOME}/go/bin:${process.env.HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:`,
 		`export default function gascityOmpExtension(pi: ExtensionAPI)`,
 		`pi.on("session_start"`,
 		`pi.on("session_compact"`,

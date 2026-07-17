@@ -14,7 +14,7 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 
 const GC_OMP_HOOK_VERSION = 3;
 const PATH_PREFIX =
-  `/opt/homebrew/bin:/usr/local/bin:${process.env.HOME}/go/bin:${process.env.HOME}/.local/bin:`;
+  `${process.env.HOME}/go/bin:${process.env.HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:`;
 
 // `gc prime --hook` writes the session's startup context to stdout. OMP's
 // session_start cannot inject into the model's context, so the SessionStart
