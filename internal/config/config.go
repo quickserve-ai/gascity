@@ -1965,6 +1965,14 @@ type SessionConfig struct {
 	// providers ([providers.<p>.program_status]) and compares readings
 	// without changing any decision. "on" lets valid readings decide.
 	ProgramStatus string `toml:"program_status,omitempty" jsonschema:"enum=off,enum=shadow,enum=on,default=off"`
+	// DriftWaveNotify is the mail recipient for config-drift wave notices:
+	// when more sessions need config-drift restarts in one tick than the
+	// per-tick budget allows, the reconciler mails this address once per
+	// wave (plus periodic reminders while the wave keeps rolling) so a
+	// coordinator sees a roster-wide roll in progress. Empty disables the
+	// mail; the session.config_drift_wave event and stderr notice always
+	// fire regardless.
+	DriftWaveNotify string `toml:"drift_wave_notify,omitempty"`
 }
 
 // durationOr parses raw as a Go duration, returning def when raw is empty or
