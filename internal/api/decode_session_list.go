@@ -102,6 +102,15 @@ type SessionListView struct {
 	// ProgramStatus is the session program's own status report; nil means
 	// unknown, never idle.
 	ProgramStatus *SessionProgramStatus
+	// The navigator's classification fields: the server derives them from the
+	// session's typed Info and its configured agent, so a client classifies a
+	// row without name rules.
+	ConfiguredNamedSession bool
+	SessionOrigin          string
+	PoolManaged            bool
+	ControlPlane           bool
+	BaseState              string
+	NavigatorSchemaVersion string
 }
 
 // sessionListViewsFromGen translates one page of the generated session list
@@ -145,6 +154,13 @@ func sessionListViewFromGen(g genclient.SessionResponse) (SessionListView, error
 		Running:       g.Running,
 		LastOutput:    derefStr(g.LastOutput),
 		ProgramStatus: programStatusFromGen(g.ProgramStatus),
+
+		ConfiguredNamedSession: g.ConfiguredNamedSession,
+		SessionOrigin:          derefStr(g.SessionOrigin),
+		PoolManaged:            g.PoolManaged,
+		ControlPlane:           g.ControlPlane,
+		BaseState:              g.BaseState,
+		NavigatorSchemaVersion: g.NavigatorSchemaVersion,
 	}
 	var err error
 	if v.CreatedAt, err = parseSessionListTime(g.Id, "created_at", g.CreatedAt); err != nil {

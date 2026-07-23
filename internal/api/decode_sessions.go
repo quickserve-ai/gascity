@@ -22,21 +22,27 @@ type SessionView struct {
 	LastOutput  string `json:"last_output"`
 	// ProgramStatus is the session program's own status report, as the API
 	// reports it; absent means unknown, never idle.
-	ProgramStatus *SessionProgramStatus `json:"program_status,omitempty"`
+	ProgramStatus          *SessionProgramStatus `json:"program_status,omitempty"`
+	ConfiguredNamedSession bool                  `json:"configured_named_session"`
+	SessionOrigin          string                `json:"session_origin,omitempty"`
+	PoolManaged            bool                  `json:"pool_managed"`
+	ControlPlane           bool                  `json:"control_plane"`
+	BaseState              string                `json:"base_state"`
+	NavigatorSchemaVersion string                `json:"navigator_schema_version"`
 }
 
 // sessionViewFromGen translates one genclient.SessionResponse into a
 // SessionView. Optional pointer fields are dereferenced safely.
 func sessionViewFromGen(g genclient.SessionResponse) SessionView {
 	out := SessionView{
-		ID:          g.Id,
-		Template:    g.Template,
-		State:       g.State,
-		Title:       g.Title,
-		SessionName: g.SessionName,
-		CreatedAt:   g.CreatedAt,
-		Attached:    g.Attached,
-		Running:     g.Running,
+		ID: g.Id, Template: g.Template, State: g.State, Title: g.Title,
+		SessionName: g.SessionName, CreatedAt: g.CreatedAt, Attached: g.Attached,
+		Running: g.Running, ConfiguredNamedSession: g.ConfiguredNamedSession,
+		PoolManaged: g.PoolManaged, ControlPlane: g.ControlPlane, BaseState: g.BaseState,
+		NavigatorSchemaVersion: g.NavigatorSchemaVersion,
+	}
+	if g.SessionOrigin != nil {
+		out.SessionOrigin = *g.SessionOrigin
 	}
 	if g.WorkDir != nil {
 		out.WorkDir = *g.WorkDir

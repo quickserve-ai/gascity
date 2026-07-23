@@ -495,7 +495,8 @@ func (p *Provider) MarkRead(id string) error {
 // invisible to every inbox surface, so removing the label alone would
 // silently change nothing (ga-1kor).
 func (p *Provider) MarkUnread(id string) error {
-	if _, err := p.getMessageBead("mark-unread", id); err != nil {
+	b, err := p.getMessageBead("mark-unread", id)
+	if err != nil {
 		return err
 	}
 	if b.Status == "closed" {

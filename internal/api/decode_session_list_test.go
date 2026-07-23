@@ -369,3 +369,26 @@ func TestClientListSessionsAsksForWakeReasonsOnlyWhenTold(t *testing.T) {
 		t.Errorf("wake_reasons query per request = %q, want true then absent", asked)
 	}
 }
+
+func TestSessionListViewsFromGenPreservesNavigatorClassificationFields(t *testing.T) {
+	origin := "named"
+	item := genclient.SessionResponse{
+		Id:                     "gc-classified",
+		Template:               "crew/adolin",
+		State:                  "active",
+		Title:                  "Adolin",
+		SessionName:            "crew--adolin",
+		CreatedAt:              "2026-07-22T10:00:00Z",
+		ConfiguredNamedSession: true,
+		SessionOrigin:          &origin,
+		BaseState:              "active",
+		NavigatorSchemaVersion: "1",
+	}
+	got, err := sessionListViewsFromGen(&genclient.ListBodySessionResponse{Items: &[]genclient.SessionResponse{item}})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("sessionListViewsFromGen = %d rows, %v; want 1", len(got), err)
+	}
+	if !got[0].ConfiguredNamedSession || got[0].SessionOrigin != "named" || got[0].PoolManaged || got[0].ControlPlane || got[0].BaseState != "active" || got[0].NavigatorSchemaVersion != "1" {
+		t.Fatalf("classification fields = %+v", got[0])
+	}
+}

@@ -394,7 +394,7 @@ func TestSessionListRowStructsMatchSchema(t *testing.T) {
 			ID: "gc-1", Template: "worker", State: session.StateActive, Command: "x", SessionKey: "k",
 			CreatedAt: time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC),
 		}
-		r := sessionListJSONRows([]session.Info{info})[0]
+		r := sessionListJSONRows([]session.Info{info}, nil)[0]
 		if r.Running != nil || r.Reason != "" || r.LastOutput != "" || r.ProgramStatus != nil {
 			t.Fatalf("a local row carries an API-only field: %+v", r)
 		}

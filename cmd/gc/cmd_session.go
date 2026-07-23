@@ -1157,7 +1157,7 @@ func doSessionListFallback(stateFilter, templateFilter string, jsonOutput bool, 
 	sortSessionsCreatedDesc(sessions)
 
 	if jsonOutput {
-		return writeSessionListJSON(sessionListJSONRows(sessions), stateFilter, templateFilter, nil, stdout, stderr)
+		return writeSessionListJSON(sessionListJSONRows(sessions, providerCtx.cfg), stateFilter, templateFilter, nil, stdout, stderr)
 	}
 
 	// Build the per-session reason-projection index from the one snapshot (no
@@ -1243,20 +1243,20 @@ type sessionListJSONRow struct {
 	Transport string        `json:"transport,omitempty"`
 	Command   string        `json:"command,omitempty"`
 	WorkDir   string        `json:"work_dir,omitempty"`
-	// WorkerDir is the canonical agent process working directory (the raw
-	// worker_dir / gc.work_dir metadata, Info.WorkerDir). It is surfaced
-	// alongside the legacy WorkDir so consumers can reliably map an active
-	// session to the nested per-bead worktree it is actually working in — the
-	// legacy work_dir is stamped at create/dispatch and is often the agent
-	// home (depth-1) or empty, which is why the worktree reaper's liveness
-	// gate needs the canonical value (gastownhall/gascity#4492 accept-crit #1).
-	WorkerDir     string    `json:"worker_dir,omitempty"`
-	SessionName   string    `json:"session_name,omitempty"`
-	SessionKey    string    `json:"session_key,omitempty"`
-	ResumeFlag    string    `json:"resume_flag,omitempty"`
-	ResumeStyle   string    `json:"resume_style,omitempty"`
-	ResumeCommand string    `json:"resume_command,omitempty"`
-	CreatedAt     time.Time `json:"created_at"`
+	// WorkerDir is the canonical agent process working directory.
+	WorkerDir              string    `json:"worker_dir,omitempty"`
+	SessionName            string    `json:"session_name,omitempty"`
+	ConfiguredNamedSession bool      `json:"configured_named_session"`
+	SessionOrigin          string    `json:"session_origin,omitempty"`
+	PoolManaged            bool      `json:"pool_managed"`
+	ControlPlane           bool      `json:"control_plane"`
+	BaseState              string    `json:"base_state"`
+	NavigatorSchemaVersion string    `json:"navigator_schema_version"`
+	SessionKey             string    `json:"session_key,omitempty"`
+	ResumeFlag             string    `json:"resume_flag,omitempty"`
+	ResumeStyle            string    `json:"resume_style,omitempty"`
+	ResumeCommand          string    `json:"resume_command,omitempty"`
+	CreatedAt              time.Time `json:"created_at"`
 	// LastActive is RFC 3339 (sessionListLastActive), "" when the session has
 	// not been active.
 	LastActive           string     `json:"last_active"`
@@ -1350,36 +1350,58 @@ func writeSessionNewJSON(stdout, stderr io.Writer, result sessionNewJSON) error 
 // sessionListJSONRows builds the local read's rows. It fills the fields the
 // API redacts (command, session_key, resume_*) and leaves the API-only
 // fields empty.
-func sessionListJSONRows(sessions []session.Info) []sessionListJSONRow {
+func sessionListJSONRows(sessions []session.Info, cfg *config.City) []sessionListJSONRow {
 	rows := make([]sessionListJSONRow, len(sessions))
 	for i, s := range sessions {
 		rows[i] = sessionListJSONRow{
-			ID:                   s.ID,
-			Name:                 sessionListJSONName(s.Alias, s.SessionName, s.ID),
-			Template:             s.Template,
-			State:                sessionListJSONState(s.State, s.Closed),
-			Closed:               s.Closed,
-			Title:                s.Title,
-			Rig:                  sessionListJSONRig(s.Template, s.SessionName),
-			Alias:                s.Alias,
-			AgentName:            s.AgentName,
-			Provider:             s.Provider,
-			Transport:            s.Transport,
-			Command:              s.Command,
-			WorkDir:              s.WorkDir,
-			WorkerDir:            strings.TrimSpace(s.WorkerDir),
-			SessionName:          s.SessionName,
-			SessionKey:           s.SessionKey,
-			ResumeFlag:           s.ResumeFlag,
-			ResumeStyle:          s.ResumeStyle,
-			ResumeCommand:        s.ResumeCommand,
-			CreatedAt:            sessionListTime(s.CreatedAt),
-			LastActive:           sessionListLastActive(s.LastActive),
-			LastNudgeDeliveredAt: sessionListNudge(s.LastNudgeDeliveredAt),
-			Attached:             s.Attached,
+			ID:                     s.ID,
+			Name:                   sessionListJSONName(s.Alias, s.SessionName, s.ID),
+			Template:               s.Template,
+			State:                  sessionListJSONState(s.State, s.Closed),
+			Closed:                 s.Closed,
+			Title:                  s.Title,
+			Rig:                    sessionListJSONRig(s.Template, s.SessionName),
+			Alias:                  s.Alias,
+			AgentName:              s.AgentName,
+			Provider:               s.Provider,
+			Transport:              s.Transport,
+			Command:                s.Command,
+			WorkDir:                s.WorkDir,
+			WorkerDir:              strings.TrimSpace(s.WorkerDir),
+			SessionName:            s.SessionName,
+			ConfiguredNamedSession: s.ConfiguredNamedSession,
+			SessionOrigin:          s.SessionOrigin,
+			PoolManaged:            s.PoolManaged,
+			ControlPlane:           sessionListJSONControlPlane(s, cfg),
+			BaseState:              sessionListJSONBaseState(s),
+			NavigatorSchemaVersion: "1",
+			SessionKey:             s.SessionKey,
+			ResumeFlag:             s.ResumeFlag,
+			ResumeStyle:            s.ResumeStyle,
+			ResumeCommand:          s.ResumeCommand,
+			CreatedAt:              sessionListTime(s.CreatedAt),
+			LastActive:             sessionListLastActive(s.LastActive),
+			LastNudgeDeliveredAt:   sessionListNudge(s.LastNudgeDeliveredAt),
+			Attached:               s.Attached,
 		}
 	}
 	return rows
+}
+
+func sessionListJSONBaseState(info session.Info) string {
+	state := strings.TrimSpace(info.MetadataState)
+	if state != "" {
+		return state
+	}
+	return string(info.State)
+}
+
+func sessionListJSONControlPlane(info session.Info, cfg *config.City) bool {
+	if cfg == nil {
+		return false
+	}
+	agent := findAgentByTemplate(cfg, info.Template)
+	return agent != nil && config.IsDeterministicControlDispatcher(agent)
 }
 
 // sessionListJSONRowsFromAPI builds an API-served read's rows with the same
@@ -1391,28 +1413,34 @@ func sessionListJSONRowsFromAPI(views []api.SessionListView) []sessionListJSONRo
 	for i, v := range views {
 		running := v.Running
 		rows[i] = sessionListJSONRow{
-			ID:                   v.ID,
-			Name:                 sessionListJSONName(v.Alias, v.SessionName, v.ID),
-			Template:             v.Template,
-			State:                sessionListJSONState(session.State(v.State), v.Closed),
-			Closed:               v.Closed,
-			Title:                v.Title,
-			Rig:                  sessionListJSONRig(v.Template, v.SessionName),
-			Alias:                v.Alias,
-			AgentName:            v.AgentName,
-			Provider:             v.Provider,
-			Transport:            v.Transport,
-			WorkDir:              v.WorkDir,
-			WorkerDir:            strings.TrimSpace(v.WorkerDir),
-			SessionName:          v.SessionName,
-			CreatedAt:            sessionListTime(v.CreatedAt),
-			LastActive:           sessionListLastActive(v.LastActive),
-			LastNudgeDeliveredAt: sessionListNudge(v.LastNudgeDeliveredAt),
-			Attached:             v.Attached,
-			Running:              &running,
-			Reason:               v.Reason,
-			LastOutput:           v.LastOutput,
-			ProgramStatus:        v.ProgramStatus,
+			ID:                     v.ID,
+			Name:                   sessionListJSONName(v.Alias, v.SessionName, v.ID),
+			Template:               v.Template,
+			State:                  sessionListJSONState(session.State(v.State), v.Closed),
+			Closed:                 v.Closed,
+			Title:                  v.Title,
+			Rig:                    sessionListJSONRig(v.Template, v.SessionName),
+			Alias:                  v.Alias,
+			AgentName:              v.AgentName,
+			Provider:               v.Provider,
+			Transport:              v.Transport,
+			WorkDir:                v.WorkDir,
+			WorkerDir:              strings.TrimSpace(v.WorkerDir),
+			SessionName:            v.SessionName,
+			CreatedAt:              sessionListTime(v.CreatedAt),
+			LastActive:             sessionListLastActive(v.LastActive),
+			LastNudgeDeliveredAt:   sessionListNudge(v.LastNudgeDeliveredAt),
+			Attached:               v.Attached,
+			Running:                &running,
+			Reason:                 v.Reason,
+			LastOutput:             v.LastOutput,
+			ProgramStatus:          v.ProgramStatus,
+			ConfiguredNamedSession: v.ConfiguredNamedSession,
+			SessionOrigin:          v.SessionOrigin,
+			PoolManaged:            v.PoolManaged,
+			ControlPlane:           v.ControlPlane,
+			BaseState:              v.BaseState,
+			NavigatorSchemaVersion: v.NavigatorSchemaVersion,
 		}
 	}
 	return rows
