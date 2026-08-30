@@ -249,6 +249,7 @@ const (
 	FormulaContractMetadataKey           = "gc.formula_contract"
 	FormulaHashMetadataKey               = "gc.formula_hash"
 	FormulaNameMetadataKey               = "gc.formula_name"
+	FormulaPathAgnosticMetadataKey       = "gc.formula_path_agnostic"
 	FormulaSourceMetadataKey             = "gc.formula_source"
 	GateTypeMetadataKey                  = "gc.gate_type" // declared [steps.gate] type, stamped verbatim: gc stores have no gate-condition column
 	GCExemptMetadataKey                  = "gc.gc_exempt"
@@ -753,6 +754,7 @@ var KnownMetadataKeys = []string{
 	FormulaContractMetadataKey,
 	FormulaHashMetadataKey,
 	FormulaNameMetadataKey,
+	FormulaPathAgnosticMetadataKey,
 	FormulaSourceMetadataKey,
 	GateTypeMetadataKey,
 	GCExemptMetadataKey,
