@@ -2277,6 +2277,9 @@ type MailConfig struct {
 	// by ID, and is reclaimed only by the reaper's closed-wisp purge on bd 1.3.1
 	// or newer; on an older bd it is retained indefinitely.
 	UnreadRetentionTTL string `toml:"unread_retention_ttl,omitempty"`
+	// CrossCity enables city-qualified mail addressing (<city>/<address>).
+	// Absent means disabled: every recipient resolves exactly as today.
+	CrossCity *MailCrossCityConfig `toml:"crosscity,omitempty"`
 }
 
 // RetentionTTLDuration parses RetentionTTL as a Go time.Duration. Empty or
