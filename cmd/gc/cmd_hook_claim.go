@@ -44,12 +44,14 @@ const (
 
 // Drain-action reasons for the gc hook --claim result contract
 // (schemas/hook/result.schema.json). Every value here is a valid reason when
-// action is "drain": an idle store, an operational claim-write failure, a
+// action is "drain": an idle store, an operational claim-write failure, a pass
+// whose only claimable candidates were declined as foreign-instantiated, a
 // refused stale session, a refused non-turn invocation, or a seat whose session
 // row is already draining.
 const (
 	hookClaimReasonNoWork                     = "no_work"
 	hookClaimReasonClaimsErrored              = "claims_errored"
+	hookClaimReasonDeclinedForeign            = "declined_foreign"
 	hookClaimReasonStaleSession               = "stale_session"
 	hookClaimReasonNonTurnContext             = "non_turn_context"
 	hookClaimReasonDrainPending               = "drain_pending"
@@ -219,6 +221,10 @@ type hookClaimOptions struct {
 	// fence did not read the row, which turns the seat checks of the
 	// fresh-claim tier off (hookClaimSeatLeaves).
 	PoolSeat hookPoolSeat
+	// HostRoots are the filesystem roots this host instantiates formulas
+	// under, for the declined-foreign guard (ga-h4iqzr). Defaulted from
+	// hookClaimHostRoots() when nil; settable for tests.
+	HostRoots []string
 }
 
 // continuationPinAssignee returns the identity a continuation sibling is pinned
@@ -281,6 +287,10 @@ type hookClaimOps struct {
 	// candidate is skipped because its claim write failed: the controller's
 	// claim-loop guard counts these (claim_loop_guard.go). Best-effort.
 	EmitClaimFailed func(beadID string, opts hookClaimOptions, err error)
+	// OwnerSessionLive answers whether the session a candidate records as its
+	// executor is still live, for the declined-live-owner guard (ga-pzop1c).
+	// Nil disables the guard (non-session invocations and legacy callers).
+	OwnerSessionLive hookOwnerSessionProbe
 	// ResolveWorkBranch returns the git branch of the worker's worktree, stamped
 	// onto the bead as gc.work_branch at claim time. It is handed a tree that
 	// already carries the repository it resolved to, so the branch comes from the
@@ -466,6 +476,10 @@ type hookClaimJSONResult struct {
 	WorkDir              string   `json:"work_dir,omitempty"`
 	WorkBranch           string   `json:"work_branch,omitempty"`
 	DrainAcknowledged    bool     `json:"drain_acknowledged,omitempty"`
+	// DeclinedForeign counts routed candidates declined by the cross-town
+	// invariant (ga-h4iqzr) during the pass that ended in this drain. The
+	// feeder detector consumes this count; it is never silently dropped.
+	DeclinedForeign int `json:"declined_foreign,omitempty"`
 }
 
 type hookProvisionedWorktree struct {
@@ -498,6 +512,10 @@ type hookClaimResult struct {
 	// it only when the whole invocation claims nothing
 	// (reportHookClaimLeftToAnotherSession).
 	left []beads.Bead
+	// declinedForeign counts candidates declined by the cross-town invariant
+	// (ga-h4iqzr) on a NON-terminal result, so the shared drain can carry the
+	// countable declined-foreign fact instead of laundering it into no_work.
+	declinedForeign int
 }
 
 func doHookClaim(workQuery, dir string, opts hookClaimOptions, ops hookClaimOps, stdout, stderr io.Writer) int {
@@ -506,7 +524,7 @@ func doHookClaim(workQuery, dir string, opts hookClaimOptions, ops hookClaimOps,
 		return res.code
 	}
 	reportHookClaimLeftToAnotherSession(res.left, opts.PoolSeat, stderr)
-	return writeHookClaimNoWork(opts, ops, res.claimsErrored, dir, stdout, stderr)
+	return writeHookClaimNoWork(opts, ops, res.claimsErrored, res.declinedForeign, dir, stdout, stderr)
 }
 
 // tryHookClaim runs the work query for one store (dir, via ops.Runner) and
@@ -520,6 +538,9 @@ func tryHookClaim(workQuery, dir string, opts *hookClaimOptions, ops *hookClaimO
 	opts.Assignee = strings.TrimSpace(opts.Assignee)
 	opts.IdentityCandidates = hookClaimIdentityCandidates(append([]string{opts.Assignee}, opts.IdentityCandidates...)...)
 	opts.RouteTargets = hookClaimRouteTargets(opts.RouteTargets...)
+	if opts.HostRoots == nil {
+		opts.HostRoots = hookClaimHostRoots()
+	}
 	if opts.Assignee == "" {
 		fmt.Fprintln(stderr, "gc hook --claim: assignee not specified (set $GC_SESSION_NAME or $GC_SESSION_ID)") //nolint:errcheck
 		return hookClaimResult{terminal: true, code: 1}
@@ -1128,6 +1149,8 @@ func claimFirstEligibleHookCandidate(candidates []beads.Bead, opts hookClaimOpti
 	// The claimable candidates left to a session in another directory, named
 	// on stderr only if the invocation then claims nothing.
 	var leftToAnotherSession []beads.Bead
+	var declinedForeign []string
+	var declinedLiveOwner []string
 	for _, candidate := range candidates {
 		if hookClaimSeatLeaves(candidate, opts.PoolSeat, seatManaged) {
 			// Work placed for another directory belongs to the seat the
@@ -1139,23 +1162,56 @@ func claimFirstEligibleHookCandidate(candidates []beads.Bead, opts hookClaimOpti
 			}
 			continue
 		}
-		reclaimedFrom := ""
 		// gc.exclude_claimants is checked before the reclaim lane too: an
 		// excluded session must not even revert a stale lease it cannot take.
 		if hookClaimExcludesSession(candidate, opts) {
 			continue
 		}
+		// ga-7rj87d FR1/FR2: a route-matched candidate whose ONLY claim blocker
+		// is an existing (possibly stale) assignee gets a scoped, opt-in reclaim
+		// attempt before the claim below. Off by default (NFR4/NFR5): the flag
+		// check short-circuits before hookCandidateReclaimEligible or
+		// ops.ReclaimStale ever run, so the flag-off path is unchanged.
+		reclaim := false
 		if !hookCandidateClaimable(candidate, opts.RouteTargets, now) {
-			// ga-7rj87d FR1/FR2: a route-matched candidate whose ONLY claim
-			// blocker is an existing (possibly stale) assignee gets a scoped,
-			// opt-in reclaim attempt before being skipped. Off by default
-			// (NFR4/NFR5): the flag check short-circuits before
-			// hookCandidateReclaimEligible or ops.ReclaimStale ever run, so the
-			// flag-off path is byte-for-byte unchanged.
 			if !opts.AutoReclaimStaleClaims || !hookCandidateReclaimEligible(candidate, opts.RouteTargets, now) {
 				continue
 			}
+			reclaim = true
+		}
+		// The two declines below mutate nothing, so they run before EITHER
+		// mutation — the reclaim as much as the claim. A reclaim is itself a
+		// write: bd reverts a lease it judges stale the moment it is asked, so a
+		// decline that ran after it would leave a foreign or live-owned bead
+		// reverted to ready without this seat taking it.
+		//
+		// Cross-town invariant (ga-h4iqzr / R2a): never claim a molecule
+		// instantiated for another host unless its formula declares
+		// path_agnostic. Declined loudly and counted — never a silent skip.
+		if src, foreign := hookCandidateForeignSource(candidate, opts.HostRoots); foreign {
+			declinedForeign = append(declinedForeign, candidate.ID+"="+src)
+			continue
+		}
+		// Live-owner invariant (ga-pzop1c): a bead can read as unassigned (a
+		// reaper cleared assignee/status) while its gc.session_id still names a
+		// live session mid-work in the bead's worktree. Claiming it puts two
+		// live sessions in one worktree. Decline while the recorded session is
+		// live, and decline (fail closed) when its liveness cannot be read.
+		// The same guard gates the stale-assignment reclaim: bd judges a lease
+		// stale by its own TTL, which says nothing about whether the session
+		// recorded on the bead is still running, so a lapsed lease held by a
+		// live session is declined here rather than reclaimed.
+		if owner := hookCandidateRecordedSession(candidate, hookClaimSessionID(opts.Env)); owner != "" && ops.OwnerSessionLive != nil {
+			if verdict, reason := ops.OwnerSessionLive(owner); verdict != hookOwnerSessionGone {
+				declinedLiveOwner = append(declinedLiveOwner, fmt.Sprintf("%s=%s (%s)", candidate.ID, owner, reason))
+				continue
+			}
+		}
+		reclaimedFrom := ""
+		if reclaim {
 			if ops.claimWindowSpent() {
+				reportDeclinedForeign(stderr, declinedForeign)
+				reportDeclinedLiveOwner(stderr, declinedLiveOwner)
 				return refuseExpiredHookClaimWindow(candidate.ID, ops, stderr)
 			}
 			if ctx.Err() != nil {
@@ -1171,8 +1227,12 @@ func claimFirstEligibleHookCandidate(candidates []beads.Bead, opts hookClaimOpti
 			reclaimedFrom = previousOwner
 		}
 		// F-B. The fresh-claim CAS is the mutation that mints a new obligation,
-		// so it is the one the turn-binding window most directly guards.
+		// so it is the one the turn-binding window most directly guards. The
+		// declines above mutate nothing, so they run first and are still
+		// reported when the window refuses.
 		if ops.claimWindowSpent() {
+			reportDeclinedForeign(stderr, declinedForeign)
+			reportDeclinedLiveOwner(stderr, declinedLiveOwner)
 			return refuseExpiredHookClaimWindow(candidate.ID, ops, stderr)
 		}
 		if ctx.Err() != nil {
@@ -1282,10 +1342,14 @@ func claimFirstEligibleHookCandidate(candidates []beads.Bead, opts hookClaimOpti
 			// since the bead was never ours to begin with.
 			ops.EmitHookClaimReclaimedStale(result.BeadID, reclaimedFrom, result.Assignee)
 		}
+		reportDeclinedForeign(stderr, declinedForeign)
+		reportDeclinedLiveOwner(stderr, declinedLiveOwner)
 		return hookClaimResult{terminal: true, code: writeHookClaimWorkResultForBead(result, claimed, opts, ops, dir, hookClaimMinted, landedAt, stdout, stderr)}
 	}
 
-	return hookClaimResult{claimsErrored: claimsErrored, left: leftToAnotherSession}
+	reportDeclinedForeign(stderr, declinedForeign)
+	reportDeclinedLiveOwner(stderr, declinedLiveOwner)
+	return hookClaimResult{claimsErrored: claimsErrored, declinedForeign: len(declinedForeign), left: leftToAnotherSession}
 }
 
 // mergeHookClaimCandidateMetadata retains work-query metadata when bd update
@@ -1595,30 +1659,6 @@ func hookClaimExistingAssignment(candidates []beads.Bead, opts hookClaimOptions)
 	return hookClaimJSONResult{}, beads.Bead{}, false
 }
 
-func hookClaimExistingOrAssigned(candidates []beads.Bead, opts hookClaimOptions) (hookClaimJSONResult, beads.Bead, bool) {
-	if result, candidate, ok := hookClaimExistingAssignment(candidates, opts); ok {
-		return result, candidate, true
-	}
-	for _, candidate := range candidates {
-		if hookClaimCandidateIsMessage(candidate) {
-			continue
-		}
-		if strings.EqualFold(strings.TrimSpace(candidate.Status), "open") && hookClaimHasIdentity(candidate.Assignee, opts.IdentityCandidates) {
-			return hookClaimJSONResult{
-				SchemaVersion: "1",
-				OK:            true,
-				Command:       hookClaimCommandName,
-				Action:        "work",
-				Reason:        "ready_assignment",
-				BeadID:        candidate.ID,
-				Assignee:      candidate.Assignee,
-				Route:         hookClaimRoute(candidate),
-			}, candidate, true
-		}
-	}
-	return hookClaimJSONResult{}, beads.Bead{}, false
-}
-
 // hookClaimCandidateIsMessage reports whether candidate is a mail message
 // bead (issue_type="message"). Mail is read, not claimed as work: a message
 // bead addressed to this session's identity has the same
@@ -1709,7 +1749,7 @@ func writeHookClaimWorkResultForBead(result hookClaimJSONResult, bead beads.Bead
 		if minted {
 			unwindUndeliveredHookClaim(hookClaimReleaseReasonUndelivered, fmt.Sprintf("refusing to hand %s to a closed session; giving it back", bead.ID), bead, opts, ops, dir, started, stderr)
 		}
-		return writeHookClaimDrain(hookClaimLabel, hookClaimReasonStaleSession, opts.JSON, opts.DrainAck, tolerateDrainAckRefusal(ops.DrainAck), stdout, stderr)
+		return writeHookClaimDrain(hookClaimLabel, hookClaimReasonStaleSession, 0, opts.JSON, opts.DrainAck, tolerateDrainAckRefusal(ops.DrainAck), stdout, stderr)
 	case hookStartedStale:
 		// As for a closed row: no turn of another incarnation runs the claim.
 		// A generation-only mismatch passes the pre-claim identity fence, so
@@ -1720,7 +1760,7 @@ func writeHookClaimWorkResultForBead(result hookClaimJSONResult, bead beads.Bead
 		} else {
 			fmt.Fprintf(stderr, "gc hook --claim: %s\n", cause) //nolint:errcheck
 		}
-		return writeHookClaimDrain(hookClaimLabel, hookClaimReasonStaleSession, opts.JSON, opts.DrainAck, tolerateDrainAckRefusal(ops.DrainAck), stdout, stderr)
+		return writeHookClaimDrain(hookClaimLabel, hookClaimReasonStaleSession, 0, opts.JSON, opts.DrainAck, tolerateDrainAckRefusal(ops.DrainAck), stdout, stderr)
 	}
 	if stamped && hookClaimLifecycleCandidate(durable, opts) {
 		ops.EmitExecutionStepStarted(durable, dir, opts.Env, opts.Assignee)
@@ -1991,20 +2031,28 @@ func hookStartedKeyFor(ops hookClaimOps, dir, beadID string, verdict hookAdoptio
 // "claims_errored" when claimsErrored is set — ready work existed but every
 // eligible claim mutation errored — so an operational write failure stays
 // distinguishable from idle even though both still drain and reclaim next tick.
+// It is "declined_foreign" when declinedForeign candidates were refused by the
+// cross-town invariant (ga-h4iqzr) and no claim errored; the count rides on the
+// drain record either way.
 //
 // dir is the store context the diagnostics classification reads through; it is
 // used ONLY after the drain has been written. See recordDemandClaimDivergence:
 // a demand-spawned seat draining empty is either correct pull or a broken
 // agreement invariant, and the drain itself cannot tell an operator which.
-func writeHookClaimNoWork(opts hookClaimOptions, ops hookClaimOps, claimsErrored bool, dir string, stdout, stderr io.Writer) int {
+func writeHookClaimNoWork(opts hookClaimOptions, ops hookClaimOps, claimsErrored bool, declinedForeign int, dir string, stdout, stderr io.Writer) int {
+	// Reason precedence: an operational write failure outranks the invariant
+	// decline (it needs a responder), and both outrank a healthy no_work.
 	reason := hookClaimReasonNoWork
+	if declinedForeign > 0 {
+		reason = hookClaimReasonDeclinedForeign
+	}
 	if claimsErrored {
 		reason = hookClaimReasonClaimsErrored
 	}
-	if code, fenced := fenceHookDrainAck(hookClaimLabel, reason, opts, ops, dir, stdout, stderr); fenced {
+	if code, fenced := fenceHookDrainAck(hookClaimLabel, reason, declinedForeign, opts, ops, dir, stdout, stderr); fenced {
 		return code
 	}
-	code := writeHookClaimDrain(hookClaimLabel, reason, opts.JSON, opts.DrainAck, ops.DrainAck, stdout, stderr)
+	code := writeHookClaimDrain(hookClaimLabel, reason, declinedForeign, opts.JSON, opts.DrainAck, ops.DrainAck, stdout, stderr)
 	// Strictly after the result: the drain is already written and its exit code
 	// is already decided, so nothing below can influence either.
 	if reason == hookClaimReasonNoWork {
@@ -2065,7 +2113,7 @@ func writeHookClaimNonTurnDrain(marker string, opts hookClaimOptions, stdout, st
 // know which one answered. The JSON record is identical either way: the command
 // is "hook" for both, and a consumer should not have to care.
 func writeHookClaimDrainPending(label, sessionID string, opts hookClaimOptions, ops hookClaimOps, dir string, stdout, stderr io.Writer) int {
-	if code, fenced := fenceHookDrainAck(label, hookClaimReasonDrainPending, opts, ops, dir, stdout, stderr); fenced {
+	if code, fenced := fenceHookDrainAck(label, hookClaimReasonDrainPending, 0, opts, ops, dir, stdout, stderr); fenced {
 		return code
 	}
 	operatorHint := ""
@@ -2076,7 +2124,7 @@ func writeHookClaimDrainPending(label, sessionID string, opts hookClaimOptions, 
 		"%s: drain pending for this session; run: gc runtime drain-ack %s — then exit%s\n",
 		label, sessionID, operatorHint)
 
-	return writeHookClaimDrain(label, hookClaimReasonDrainPending, opts.JSON, opts.DrainAck, tolerateDrainAckRefusal(ops.DrainAck), stdout, stderr)
+	return writeHookClaimDrain(label, hookClaimReasonDrainPending, 0, opts.JSON, opts.DrainAck, tolerateDrainAckRefusal(ops.DrainAck), stdout, stderr)
 }
 
 // fenceHookDrainAck is the hook's drain-ack fence (OD9, PHASE1-2 §6.5), run
@@ -2090,7 +2138,7 @@ func writeHookClaimDrainPending(label, sessionID string, opts hookClaimOptions, 
 // the row, the cell or a bead, fails SAFE: the drain is answered without the
 // ack. fenced reports that the answer was written here; without --drain-ack,
 // or with no session row, the fence does nothing.
-func fenceHookDrainAck(label, reason string, opts hookClaimOptions, ops hookClaimOps, dir string, stdout, stderr io.Writer) (int, bool) {
+func fenceHookDrainAck(label, reason string, declinedForeign int, opts hookClaimOptions, ops hookClaimOps, dir string, stdout, stderr io.Writer) (int, bool) {
 	sessionID := hookClaimSessionID(opts.Env)
 	if !opts.DrainAck || sessionID == "" {
 		return 0, false
@@ -2122,7 +2170,7 @@ func fenceHookDrainAck(label, reason string, opts hookClaimOptions, ops hookClai
 		return 0, true
 	case err != nil:
 		fmt.Fprintf(stderr, "%s: drain not acknowledged: cannot prove this session holds no started claim: %v\n", label, err) //nolint:errcheck
-		return writeHookClaimDrain(label, reason, opts.JSON, false, nil, stdout, stderr), true
+		return writeHookClaimDrain(label, reason, declinedForeign, opts.JSON, false, nil, stdout, stderr), true
 	}
 	return 0, false
 }
@@ -2188,7 +2236,7 @@ func hookHeldStartedClaim(sessionID string, opts hookClaimOptions, ops hookClaim
 // acknowledges drain and exits cleanly rather than seeing a bare exit 1 and
 // retrying the refusal forever.
 func writeHookClaimStaleSessionDrain(opts hookCommandOptions, stdout, stderr io.Writer) int {
-	return writeHookClaimDrain(hookClaimLabel, hookClaimReasonStaleSession, opts.JSON, opts.DrainAck, tolerateDrainAckRefusal(opts.drainAckFn()), stdout, stderr)
+	return writeHookClaimDrain(hookClaimLabel, hookClaimReasonStaleSession, 0, opts.JSON, opts.DrainAck, tolerateDrainAckRefusal(opts.drainAckFn()), stdout, stderr)
 }
 
 // drainAckFn returns the injected drain-ack, or the runtime one.
@@ -2200,7 +2248,7 @@ func (opts hookCommandOptions) drainAckFn() hookDrainAckFunc {
 }
 
 func writeHookClaimSuspensionDrain(reason string, opts hookCommandOptions, stdout, stderr io.Writer) int {
-	return writeHookClaimDrain(hookClaimLabel, reason, opts.JSON, opts.DrainAck, opts.drainAckFn(), stdout, stderr)
+	return writeHookClaimDrain(hookClaimLabel, reason, 0, opts.JSON, opts.DrainAck, opts.drainAckFn(), stdout, stderr)
 }
 
 // writeHookClaimMissingSessionRegistrationDrain emits the terminal result for a
@@ -2211,7 +2259,7 @@ func writeHookClaimSuspensionDrain(reason string, opts hookCommandOptions, stdou
 // distinct reason so a wrapper or dashboard can tell "never registered" apart
 // from "registered, then went stale."
 func writeHookClaimMissingSessionRegistrationDrain(opts hookCommandOptions, stdout, stderr io.Writer) int {
-	return writeHookClaimDrain(hookClaimLabel, hookClaimReasonMissingSessionRegistration, opts.JSON, opts.DrainAck, tolerateDrainAckRefusal(opts.drainAckFn()), stdout, stderr)
+	return writeHookClaimDrain(hookClaimLabel, hookClaimReasonMissingSessionRegistration, 0, opts.JSON, opts.DrainAck, tolerateDrainAckRefusal(opts.drainAckFn()), stdout, stderr)
 }
 
 // writeHookClaimDrain writes the single structured drain result shared by every
@@ -2226,13 +2274,17 @@ func writeHookClaimMissingSessionRegistrationDrain(opts hookCommandOptions, stdo
 // caller but the drain-pending fence is claim-only, but that fence is reachable
 // through the DISCOVERY door too, and a hardcoded prefix would report the wrong
 // command to the operator reading the pane.
-func writeHookClaimDrain(label, reason string, jsonOut, drainAck bool, drainAckFn hookDrainAckFunc, stdout, stderr io.Writer) int {
+//
+// declinedForeign is the cross-town decline count (ga-h4iqzr) the record
+// carries; only the no-work drain can have a nonzero one.
+func writeHookClaimDrain(label, reason string, declinedForeign int, jsonOut, drainAck bool, drainAckFn hookDrainAckFunc, stdout, stderr io.Writer) int {
 	result := hookClaimJSONResult{
-		SchemaVersion: "1",
-		OK:            true,
-		Command:       hookClaimCommandName,
-		Action:        "drain",
-		Reason:        reason,
+		SchemaVersion:   "1",
+		OK:              true,
+		Command:         hookClaimCommandName,
+		Action:          "drain",
+		Reason:          reason,
+		DeclinedForeign: declinedForeign,
 	}
 	// A FAILED ack no longer swallows the drain record.
 	//
@@ -2795,8 +2847,15 @@ func hookClaimIdentityPatch(bead beads.Bead, opts hookClaimOptions, ops hookClai
 		patch[beadmeta.WorkBranchMetadataKey] = branch
 	}
 	if sessionID != "" && !isControl {
-		if strings.TrimSpace(bead.Metadata[beadmeta.SessionIDMetadataKey]) != sessionID {
+		if prior := strings.TrimSpace(bead.Metadata[beadmeta.SessionIDMetadataKey]); prior != sessionID {
 			patch[beadmeta.SessionIDMetadataKey] = sessionID
+			// Takeover of a bead another session executed: preserve the
+			// displaced back-reference so recovery can detect the handover
+			// instead of finding the prior owner erased (ga-pzop1c). The
+			// live-owner guard has already established that session is gone.
+			if prior != "" {
+				patch[beadmeta.PrevSessionIDMetadataKey] = prior
+			}
 		}
 		if sessionName := hookClaimSessionName(opts.Env); sessionName != "" &&
 			strings.TrimSpace(bead.Metadata[beadmeta.SessionNameMetadataKey]) != sessionName {
