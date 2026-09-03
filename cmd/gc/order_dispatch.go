@@ -1109,6 +1109,14 @@ func (m *memoryOrderDispatcher) fireCandidate(ctx context.Context, cand *orderDi
 		if a.Trigger == "condition" && result.TimedOut {
 			logDispatchError(m.stderr, "gc: order dispatch: %s %s — raise check_timeout if the check needs a slow store read", a.ScopedName(), result.Reason)
 		}
+		// Exit 1 means "condition not met" and stays quiet; anything
+		// else (exit >= 2, spawn failure) is the probe itself broken —
+		// the order can NEVER fire until the check command is fixed, and
+		// without this line that reads as an ordinary quiet "not due"
+		// (ga-44iyd).
+		if a.Trigger == "condition" && !result.TimedOut && strings.HasPrefix(result.Reason, orders.ConditionProbeErrorMarker) {
+			logDispatchError(m.stderr, "gc: order dispatch: %s %s — condition probe is BROKEN (not the exit-1 not-met convention); the order cannot fire until the check command is fixed", a.ScopedName(), result.Reason)
+		}
 		// An event check that could not read the log never proves that no
 		// event matched: it is reported and moves nothing, and the next pass
 		// reads the same events again.
@@ -1161,6 +1169,14 @@ func (m *memoryOrderDispatcher) fireCandidate(ctx context.Context, cand *orderDi
 		return false
 	}
 	m.rememberLastRun(scoped, storeKeysForGate, trackingBead.CreatedAt)
+	// A Late fire means cycles were silently skipped (coalesced ticks,
+	// starvation, a stalled store). This line is the durable record of
+	// the miss — run history only shows the fires that happened, so
+	// without it a 2h patrol hole is reconstructable only by diffing
+	// run-history gaps after the fact (ga-44iyd).
+	if result.Late {
+		logDispatchError(m.stderr, "gc: order dispatch: %s fired LATE — %s (missed cycles; trend: ga-44iyd)", scoped, result.Reason)
+	}
 	return true
 }
 
