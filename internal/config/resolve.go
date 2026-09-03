@@ -95,6 +95,7 @@ func ResolveProvider(agent *Agent, ws *Workspace, cityProviders map[string]Provi
 	// §Kind / provider-family propagation.
 	resolved.BuiltinAncestor = BuiltinFamily(name, cityProviders)
 	resolved.ACPOmittedArgs = omittedACPArgs
+	resolved.SessionDisplayName = agent.QualifiedName()
 	mergeAgentOverrides(resolved, agent)
 	if agent.ResumeCommand == "" {
 		completeResolvedProviderResumeCommand(resolved)
