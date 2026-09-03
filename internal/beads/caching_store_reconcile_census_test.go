@@ -128,7 +128,8 @@ func TestMergeOracleFieldCoverage(t *testing.T) {
 		"now":             true, // the clock (WithClock), fixed at construction
 		"logger":          true, // the log sink (WithLogger), fixed at construction
 		"onChange":        true, "problemf": true, "problemLog": true,
-		"lastReconcileLogAt": true, "primeMu": true, "primeRunning": true,
+		"lastReconcileLogAt": true, "lastOverdueLogAt": true,
+		"primeMu": true, "primeRunning": true,
 		"primeCycle": true, "lastFullPrimeStartedAt": true, "primeRetryDelay": true,
 		"lifecycleMu": true, "lifecycleWG": true, "cancelFn": true, "stopCh": true,
 		"stopped": true, "latencyWindow": true, "latencyDriverActive": true,
@@ -194,6 +195,13 @@ func TestMergeOracleFieldCoverage(t *testing.T) {
 		"ReconcileRequests": true, // counts RequestReconcile calls, not merge outcome
 		// read from the reconcile gate by Stats; the merge neither reads nor writes it
 		"ReconcilePaused": true,
+		// The reconcile watchdog's own fields: ReconcilerArmedAt is stamped by
+		// StartReconciler, the other two by checkReconcileOverdue. The merge
+		// seam never writes any of them, exactly like StaggerOffsetMs above.
+		// They are deliberately separate from ProblemCount/LastProblemAt,
+		// because LastProblemAt is the reconciler's retry-backoff anchor.
+		"ReconcilerArmedAt": true, "ReconcileOverdueCount": true,
+		"LastReconcileOverdueAt": true,
 	}
 	assertFieldsClassified(t, reflect.TypeOf(CacheStats{}), comparedStats, excludedStats)
 }
