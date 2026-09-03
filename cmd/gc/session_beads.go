@@ -569,6 +569,11 @@ func reopenClosedConfiguredNamedSessionBead(
 		// (ga-igcny0.1.1). The Tx wrapper is kept only for the labeled commit.
 		// Where the store fences, the write is conditional on the re-read's
 		// revision, as v2's reopenNamed writes; a lost fence is no reopen.
+		//
+		// batch carries session-liveness keys, which inside a Tx stay VERSIONED
+		// (see beadPolicyStore.Tx) precisely so this one-write property survives:
+		// routing them to the liveness table would make the reopen observable
+		// split across two stores, which is the case this comment rules out.
 		open := "open"
 		opts := beads.UpdateOpts{Status: &open, Metadata: batch}
 		var lockedErr error
@@ -4499,6 +4504,12 @@ func closeBeadPreservingAssignees(store beads.Store, sw *SeatWork, expected sess
 	// Close fails or never runs; the helper then reports failure and the open
 	// row carries the close code as its state. The reconciler finishes that
 	// interrupted close on a later tick (finishInterruptedClose).
+	//
+	// ClosePatch carries session-liveness keys (state, slept_at, ...). On the
+	// terminal write those deliberately stay VERSIONED rather than splitting to
+	// the liveness table (ga-lys454; see beadPolicyStore.Tx): the terminal state
+	// and the Close must land in one store, fenced, so no stale table row can
+	// shadow the committed terminal state.
 	if commitLegacyClose(sessionFrontDoor(store), expected, session.ClosePatch(now, reason), now, stderr, "session") != session.CommitLanded {
 		return false
 	}
