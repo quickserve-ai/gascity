@@ -362,7 +362,7 @@ func TestBundledOmpHookPublishesProviderSessionID(t *testing.T) {
 	data := readBundledPackFileForTest(t, "core", "overlay/per-provider/omp/.omp/hooks/gc-hook.ts")
 	for _, want := range []string{
 		`import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent"`,
-		`const GC_OMP_HOOK_VERSION = 3`,
+		`const GC_OMP_HOOK_VERSION = 4`,
 		`pendingPrimeContext = run(["prime", "--hook"], ctx.cwd, hookEnv(ctx, "SessionStart"))`,
 		`GC_MANAGED_SESSION_HOOK`,
 		`GC_HOOK_EVENT_NAME`,

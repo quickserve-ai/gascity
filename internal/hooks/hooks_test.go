@@ -2441,7 +2441,7 @@ export default {
 		t.Fatal("legacy OMP object-export hook was preserved; expected managed upgrade")
 	}
 	for _, want := range []string{
-		"const GC_OMP_HOOK_VERSION = 3",
+		"const GC_OMP_HOOK_VERSION = 4",
 		"pendingPrimeContext",
 		`hookEnv(ctx, "SessionStart")`,
 		`export default function gascityOmpExtension(pi: ExtensionAPI)`,

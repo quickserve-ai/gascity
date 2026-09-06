@@ -6,13 +6,14 @@
 // Events:
 //   session_start       → gc prime --hook (capture OMP session id); its output is parked
 //                         and injected by the next before_agent_start
-//   session_compact     → gc prime --hook (reload after compaction)
+//   session_compact     → gc prime --hook (reload after compaction), parked the same way
+//                         (ga-vat7sn)
 //   before_agent_start  → inject the parked prime output + queued nudges + unread mail
 
 import { execFileSync } from "node:child_process";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 
-const GC_OMP_HOOK_VERSION = 3;
+const GC_OMP_HOOK_VERSION = 4;
 const PATH_PREFIX =
   `${process.env.HOME}/go/bin:${process.env.HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:`;
 
@@ -97,7 +98,7 @@ export default function gascityOmpExtension(pi: ExtensionAPI) {
   });
 
   pi.on("session_compact", (_event, ctx) => {
-    run(["prime", "--hook"], ctx.cwd, providerSessionEnv(ctx));
+    pendingPrimeContext = run(["prime", "--hook"], ctx.cwd, providerSessionEnv(ctx));
   });
 
   pi.on("before_agent_start", (event, ctx) => {
