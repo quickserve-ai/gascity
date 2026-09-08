@@ -20,6 +20,7 @@ import (
 	"github.com/gastownhall/gascity/internal/api"
 	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/config"
+	"github.com/gastownhall/gascity/internal/notify"
 	"github.com/gastownhall/gascity/internal/reconcilekey"
 	"github.com/gastownhall/gascity/internal/runtime"
 	"github.com/gastownhall/gascity/internal/runtime/tmux"
@@ -3186,9 +3187,9 @@ func TestDeliverMailNotifyRegisteredCitySupervisorDownRequestsWake(t *testing.T)
 		t.Fatalf("resolveNudgeTargetInStore: %v", err)
 	}
 
-	queued, err := deliverMailNotifyLegacy(target, nudges.Store, runtime.NewFake(), mailNotifyText("human"), "")
-	if err != nil || !queued {
-		t.Fatalf("deliverMailNotifyLegacy = (%v, %v), want (true, nil)", queued, err)
+	outcome, err := deliverSessionNotification(target, nudges.Store, runtime.NewFake(), notify.Notification{Kind: notify.KindMailArrival, Sender: "human"})
+	if err != nil || outcome != notify.OutcomeQueuedLocal {
+		t.Fatalf("deliverSessionNotification = (%q, %v), want queued", outcome, err)
 	}
 	b := onlySessionBead(t, cityDir)
 	if b.ID != id {

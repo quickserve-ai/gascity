@@ -11,6 +11,7 @@ import (
 
 	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/config"
+	"github.com/gastownhall/gascity/internal/notify"
 	"github.com/gastownhall/gascity/internal/runtime"
 	"github.com/gastownhall/gascity/internal/session"
 )
@@ -234,9 +235,9 @@ func TestSlingNudgeEnqueuesWithoutWaitBehindPending(t *testing.T) {
 // for an idle boundary.
 func TestMailNotifyEnqueuesWithoutWaitBehindPending(t *testing.T) {
 	target, store, fake, dir := pendingNudgeSessionTarget(t)
-	queued, err := deliverMailNotifyLegacy(target, store, fake, mailNotifyText("human"), "")
-	if err != nil || !queued {
-		t.Fatalf("deliverMailNotifyLegacy = %t, %v; want queued", queued, err)
+	outcome, err := deliverSessionNotification(target, store, fake, notify.Notification{Kind: notify.KindMailArrival, Sender: "human"})
+	if err != nil || outcome != notify.OutcomeQueuedLocal {
+		t.Fatalf("deliverSessionNotification = %q, %v; want queued", outcome, err)
 	}
 	assertQueuedWithoutWait(t, target, fake, dir)
 }
