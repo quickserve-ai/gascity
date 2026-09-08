@@ -37,7 +37,10 @@ const (
 	managedPiHookVersion       = 10
 	managedOpenCodeHookVersion = 8
 	managedMimoCodeHookVersion = 4
-	managedOmpHookVersion      = 3
+	// NOTE: this constant must move WITH the template's GC_OMP_HOOK_VERSION —
+	// the v4 template shipped while this stayed 3, so v4 (the ga-vat7sn
+	// pendingPrime fix) never triggered an upgrade of installed v3 hooks.
+	managedOmpHookVersion = 5
 )
 
 // hookSource is a managed hook file in the normalized form its upgrade markers
