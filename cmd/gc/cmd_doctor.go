@@ -290,6 +290,7 @@ func buildDoctorChecks(cityPath string, cfg *config.City, cfgErr error, opts bui
 	}
 	register(newProviderCatalogDoctorCheck(cityPath))
 	register(newProviderCatalogReadinessAdvisoryCheck(cityPath))
+	register(newClaudeAccountDeclarationDoctorCheck(cityPath))
 	register(expandedConfigLoadCheck{})
 	register(&doctor.ImplicitImportCacheCheck{})
 	register(&doctor.DeprecatedAttachmentFieldsCheck{})
@@ -381,6 +382,7 @@ func buildDoctorChecks(cityPath string, cfg *config.City, cfgErr error, opts bui
 			doctor.WithOrderDispatchFloorInapplicableFunc(func(a orders.Order) (string, bool) {
 				return orderInapplicableBackend(cityPath, cfg, a)
 			})))
+		register(doctor.NewOrderExecTargetCheck(cfg, cityPath))
 		register(newCodexHooksDriftCheck(cityPath, codexHookWorkDirs(cityPath, cfg)))
 		register(doctor.NewRigPackCoverageCheck(cfg, cityPath))
 		register(newPackRuntimesDoctorCheck(cfg))
@@ -517,67 +519,72 @@ func buildDoctorChecks(cityPath string, cfg *config.City, cfgErr error, opts bui
 		}
 	}
 
-	// Data checks.
+	// Data checks. Store schema compatibility stays checkable from the raw
+	// city config even when expanded imports fail to load: storeOK is only
+	// cleared by a preflight that ran against a loaded config.
 	if cfgErr == nil && cfg != nil {
 		register(doctor.NewBDSplitStoreCheck(cityPath))
-		if storeOK {
-			registerCityStoreCheck(doctor.NewBeadsStoreCheck(cityPath, openStoreResultForCity(cityPath)))
-			registerCityStoreCheck(newV2RoutedToNamespaceCheck(cfg, cityPath, storeFactory))
-			registerCityStoreCheck(newExecutorIdentityResidueCheck(cfg, cityPath, storeFactory))
-			registerCityStoreCheck(newCensusOwnerLivenessCheck(cfg, cityPath, storeFactory))
-			registerCityStoreCheck(newRunTargetRoutedToBackfillCheck(cfg, cityPath, storeFactory))
-			registerCityStoreCheck(newRouteRecoveryQuarantineCheck(cfg, cityPath, storeFactory))
-			registerCityStoreCheck(newCrossStoreGatesCheck(cfg, cityPath, storeFactory))
-			registerCityStoreCheck(newStorageRigsCheck(cfg, cityPath))
-			registerCityStoreCheck(newStorageSplitCheck(cfg, cityPath))
-			registerCityStoreCheck(newDanglingBlockingEdgesCheck(cfg, cityPath, storeFactory))
-			registerCityStoreCheck(newHoldLabelRoutedToCheck(cfg, cityPath, storeFactory))
-			registerCityStoreCheck(newPoolIdleRoutedWorkCheck(cfg, cityPath, storeFactory))
-			registerCityStoreCheck(newUnreachableRoutedWorkCheck(cfg, cityPath, func(path string, q beads.ListQuery) ([]beads.Bead, error) {
-				store, err := storeFactory(path)
-				if err != nil {
-					return nil, fmt.Errorf("opening bead store: %w", err)
-				}
-				return store.List(q)
-			}))
-			registerCityStoreCheck(newV2DemandMigrationsCheck(cfg, cityPath, storeFactory))
-			registerCityStoreCheck(newV2SessionMigrationCheck(cfg, cityPath))
-			registerCityStoreCheck(newExecRuntimeIdentityCheck(cfg, cityPath, sessionSP, sessionSPErr))
-			if !cityStoreStopped {
-				reconcilerCheck.capabilities = func() ([]v2StoreCapability, error) {
-					store, err := storeFactory(cityPath)
-					if err != nil {
-						return nil, err
-					}
-					routes := cliStorageRoutes(cityPath)
-					return v2ClassStoreCapabilities(resolveSessionStore(routes, store, cfg, cityPath, nil), resolveGraphStore(routes, store, cfg, cityPath, nil), true), nil
-				}
+	}
+	if storeOK {
+		registerCityStoreCheck(doctor.NewBeadsStoreCheck(cityPath, openStoreResultForCity(cityPath)))
+	}
+	if cfgErr == nil && cfg != nil && storeOK {
+		registerCityStoreCheck(newV2RoutedToNamespaceCheck(cfg, cityPath, storeFactory))
+		registerCityStoreCheck(newExecutorIdentityResidueCheck(cfg, cityPath, storeFactory))
+		registerCityStoreCheck(newCensusOwnerLivenessCheck(cfg, cityPath, storeFactory))
+		registerCityStoreCheck(newRunTargetRoutedToBackfillCheck(cfg, cityPath, storeFactory))
+		registerCityStoreCheck(newRouteRecoveryQuarantineCheck(cfg, cityPath, storeFactory))
+		registerCityStoreCheck(newCrossStoreGatesCheck(cfg, cityPath, storeFactory))
+		registerCityStoreCheck(newStorageRigsCheck(cfg, cityPath))
+		registerCityStoreCheck(newStorageSplitCheck(cfg, cityPath))
+		registerCityStoreCheck(newDanglingBlockingEdgesCheck(cfg, cityPath, storeFactory))
+		registerCityStoreCheck(newHoldLabelRoutedToCheck(cfg, cityPath, storeFactory))
+		registerCityStoreCheck(newPoolIdleRoutedWorkCheck(cfg, cityPath, storeFactory))
+		registerCityStoreCheck(newUnreachableRoutedWorkCheck(cfg, cityPath, func(path string, q beads.ListQuery) ([]beads.Bead, error) {
+			store, err := storeFactory(path)
+			if err != nil {
+				return nil, fmt.Errorf("opening bead store: %w", err)
 			}
-			registerCityStoreCheck(newWorkOptionMetadataMigrationCheck(cfg, cityPath, storeFactory))
-			registerCityStoreCheck(newBacklogDepthCheck(cityPath, storeFactory))
-			registerCityStoreCheck(newOrderTrackingRetentionCheck(cityPath, storeFactory))
-			registerCityStoreCheck(&sessionModelDoctorCheck{cfg: cfg, cityPath: cityPath, newStore: storeFactory})
-			registerCityStoreCheck(newStartupHealthEpisodesCheck(cfg, cityPath, storeFactory))
-			registerCityStoreCheck(newOwnerlessRuntimesCheck(cfg, cityPath, storeFactory, sessionSP, sessionSPErr))
-			registerCityStoreCheck(newProgramCaptureDoctorCheck(cfg, func() (*sessionBeadSnapshot, error) {
+			return store.List(q)
+		}))
+		registerCityStoreCheck(newV2DemandMigrationsCheck(cfg, cityPath, storeFactory))
+		registerCityStoreCheck(newV2SessionMigrationCheck(cfg, cityPath))
+		registerCityStoreCheck(newExecRuntimeIdentityCheck(cfg, cityPath, sessionSP, sessionSPErr))
+		if !cityStoreStopped {
+			reconcilerCheck.capabilities = func() ([]v2StoreCapability, error) {
 				store, err := storeFactory(cityPath)
 				if err != nil {
-					return nil, fmt.Errorf("opening the city bead store: %w", err)
+					return nil, err
 				}
-				return loadSessionBeadSnapshot(cliSessionStore(store, cfg, cityPath))
-			}, sessionSP, sessionSPErr))
-			// Differential probe: the preflight above just proved the store
-			// reachable with the controller's environment, so a read that
-			// fails under the gate sandbox isolates the sandbox (ga-pqlgh).
-			// The check's message asserts that control ("the same read
-			// succeeded for the controller"), so it needs the preflight to
-			// have actually run and passed — storeOK alone also holds when the
-			// probe was skipped or failed in a non-outage shape, and in both
-			// of those the assertion would be false. On a stopped proxied city
-			// it is listed as not checked, like every other store read.
-			if storePreflightPassed || cityStoreStopped {
-				registerCityStoreCheck(newGateSandboxReadCheck(cityPath))
+				routes := cliStorageRoutes(cityPath)
+				return v2ClassStoreCapabilities(resolveSessionStore(routes, store, cfg, cityPath, nil), resolveGraphStore(routes, store, cfg, cityPath, nil), true), nil
 			}
+		}
+		registerCityStoreCheck(newWorkOptionMetadataMigrationCheck(cfg, cityPath, storeFactory))
+		registerCityStoreCheck(newBacklogDepthCheck(cityPath, storeFactory))
+		registerCityStoreCheck(newOrderTrackingRetentionCheck(cityPath, storeFactory))
+		registerCityStoreCheck(&sessionModelDoctorCheck{cfg: cfg, cityPath: cityPath, newStore: storeFactory})
+		registerCityStoreCheck(&cloudWakeDoctorCheck{cfg: cfg, cityPath: cityPath, newStore: storeFactory})
+		registerCityStoreCheck(newStartupHealthEpisodesCheck(cfg, cityPath, storeFactory))
+		registerCityStoreCheck(newOwnerlessRuntimesCheck(cfg, cityPath, storeFactory, sessionSP, sessionSPErr))
+		registerCityStoreCheck(newProgramCaptureDoctorCheck(cfg, func() (*sessionBeadSnapshot, error) {
+			store, err := storeFactory(cityPath)
+			if err != nil {
+				return nil, fmt.Errorf("opening the city bead store: %w", err)
+			}
+			return loadSessionBeadSnapshot(cliSessionStore(store, cfg, cityPath))
+		}, sessionSP, sessionSPErr))
+		// Differential probe: the preflight above just proved the store
+		// reachable with the controller's environment, so a read that
+		// fails under the gate sandbox isolates the sandbox (ga-pqlgh).
+		// The check's message asserts that control ("the same read
+		// succeeded for the controller"), so it needs the preflight to
+		// have actually run and passed — storeOK alone also holds when the
+		// probe was skipped or failed in a non-outage shape, and in both
+		// of those the assertion would be false. On a stopped proxied city
+		// it is listed as not checked, like every other store read.
+		if storePreflightPassed || cityStoreStopped {
+			registerCityStoreCheck(newGateSandboxReadCheck(cityPath))
 		}
 	}
 	register(newDoctorDoltServerCheck(cityPath, opts.SkipCityDoltCheck))

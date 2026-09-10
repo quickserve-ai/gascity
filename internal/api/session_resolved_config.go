@@ -52,7 +52,10 @@ func resolvedSessionConfigForProvider(
 	}
 	command = firstNonEmptyString(command, resolvedCommand, resolved.Name)
 	programStatusArm, providerEnv := sessionProgramStatus(programStatus, resolved, transport)
-	sessionEnv := cityAnchoredSessionEnv(cityPath, workspaceEnv, providerEnv)
+	sessionEnv, err := checkedCityAnchoredSessionEnv(cityPath, workspaceEnv, resolved, providerEnv)
+	if err != nil {
+		return worker.ResolvedSessionConfig{}, err
+	}
 	if model := config.LaunchModelFromCommand(command); model != "" {
 		sessionEnv["GC_CONTEXT_LAUNCH_MODEL"] = model
 	}

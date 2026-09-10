@@ -501,7 +501,10 @@ func (s *Server) materializeNamedSessionWithContext(ctx context.Context, store b
 		}
 	}
 	programStatusArm, providerEnv := sessionProgramStatus(configuredProgramStatusMode(s.state.Config()), resolved, transport)
-	sessionEnv := cityAnchoredSessionEnv(s.state.CityPath(), configuredWorkspaceSessionEnv(s.state.Config()), providerEnv)
+	sessionEnv, err := checkedCityAnchoredSessionEnv(s.state.CityPath(), configuredWorkspaceSessionEnv(s.state.Config()), resolved, providerEnv)
+	if err != nil {
+		return "", err
+	}
 	hints := withOperatorEnv(sessionCreateHints(resolved, sessionEnv, mcpServers, programStatusArm), configuredWorkspaceSessionEnv(s.state.Config()), resolved)
 	// Route the named-session create through the worker.Handle boundary
 	// (worker-boundary migration) rather than calling session.Manager directly.

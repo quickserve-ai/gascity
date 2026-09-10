@@ -125,6 +125,21 @@ func withOperatorEnv(hints runtime.Config, workspaceEnv map[string]string, resol
 	return hints
 }
 
+// checkedCityAnchoredSessionEnv builds the city-anchored session env and
+// enforces the declared-account guard for claude-family providers: the
+// passthrough baseline resets the controller's ambient CLAUDE_CONFIG_DIR, so a
+// claude session whose config layers declare no account of their own is
+// refused loudly instead of silently inheriting the controller's (ga-ai7gz2).
+// providerEnv is resolved's env with the program-status arm's keys merged in
+// (sessionProgramStatus).
+func checkedCityAnchoredSessionEnv(cityPath string, workspaceEnv map[string]string, resolved *config.ResolvedProvider, providerEnv map[string]string) (map[string]string, error) {
+	sessionEnv := cityAnchoredSessionEnv(cityPath, workspaceEnv, providerEnv)
+	if err := processenv.RequireDeclaredClaudeAccount(resolved.Name, resolved.AccountFamily(), sessionEnv); err != nil {
+		return nil, err
+	}
+	return sessionEnv, nil
+}
+
 func configuredWorkspaceSessionEnv(cfg *config.City) map[string]string {
 	if cfg == nil {
 		return nil
@@ -465,7 +480,10 @@ func (s *Server) buildSessionResume(info session.Info) (string, runtime.Config, 
 	resolvedInfo.ResumeStyle = resolved.ResumeStyle
 	resolvedInfo.ResumeCommand = resumeCommand
 	programStatusArm, providerEnv := sessionProgramStatus(configuredProgramStatusMode(s.state.Config()), resolved, transport)
-	sessionEnv := cityAnchoredSessionEnv(s.state.CityPath(), configuredWorkspaceSessionEnv(s.state.Config()), providerEnv)
+	sessionEnv, err := checkedCityAnchoredSessionEnv(s.state.CityPath(), configuredWorkspaceSessionEnv(s.state.Config()), resolved, providerEnv)
+	if err != nil {
+		return "", runtime.Config{}, err
+	}
 	return session.BuildResumeCommand(resolvedInfo), withOperatorEnv(sessionResumeHints(resolved, workDir, sessionEnv, mcpServers, sessionResumeInteractive(metadata), programStatusArm), configuredWorkspaceSessionEnv(s.state.Config()), resolved), nil
 }
 
@@ -584,7 +602,10 @@ func (s *Server) resolveWorkerSessionRuntimeWithMetadata(info session.Info, _ st
 		}
 	}
 	programStatusArm, providerEnv := sessionProgramStatus(configuredProgramStatusMode(s.state.Config()), resolved, transport)
-	sessionEnv := cityAnchoredSessionEnv(s.state.CityPath(), configuredWorkspaceSessionEnv(s.state.Config()), providerEnv)
+	sessionEnv, err := checkedCityAnchoredSessionEnv(s.state.CityPath(), configuredWorkspaceSessionEnv(s.state.Config()), resolved, providerEnv)
+	if err != nil {
+		return nil, err
+	}
 	// This resolver builds the launch hints for every API resume, so the startup
 	// prompt must be delivered through them: without a payload and the delivered
 	// marker, the SessionStart hook is the only carrier and the provider
