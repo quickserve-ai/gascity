@@ -230,7 +230,7 @@ func TestFilterAssignedWorkBeadsForPoolDemandKeepsDirectAssigneeAfterTemplateFal
 		Metadata: map[string]string{},
 	}}
 
-	got, _ := filterAssignedWorkBeadsForPoolDemand(cfg, "", nil, sessionInfosFromBeads(sessions), work, []string{""})
+	got, _ := filterAssignedWorkBeadsForPoolDemand(cfg, "", nil, sessionInfosFromBeads(sessions), work, []string{""}, nil)
 
 	if len(got) != 1 || got[0].ID != "direct-assigned" {
 		t.Fatalf("filtered work = %#v, want direct-assigned work preserved through template fallback", got)
@@ -253,7 +253,7 @@ func TestFilterAssignedWorkBeadsForPoolDemandKeepsLegacyWorkflowRunTarget(t *tes
 		},
 	}}
 
-	got, _ := filterAssignedWorkBeadsForPoolDemand(cfg, "", nil, nil, work, []string{""})
+	got, _ := filterAssignedWorkBeadsForPoolDemand(cfg, "", nil, nil, work, []string{""}, nil)
 
 	if len(got) != 1 || got[0].ID != "legacy-workflow-root" {
 		t.Fatalf("filtered work = %#v, want legacy workflow root preserved through run_target fallback", got)
@@ -289,7 +289,7 @@ func TestFilterAssignedWorkBeadsForPoolDemandKeepsPersistedBoundRoute(t *testing
 		},
 	}}
 
-	got, _ := filterAssignedWorkBeadsForPoolDemand(cfg, cityPath, nil, sessionInfosFromBeads(sessions), work, []string{"gascity-packs"})
+	got, _ := filterAssignedWorkBeadsForPoolDemand(cfg, cityPath, nil, sessionInfosFromBeads(sessions), work, []string{"gascity-packs"}, nil)
 
 	if len(got) != 1 || got[0].ID != "gp-qx0o" {
 		t.Fatalf("filtered work = %#v, want persisted bound route preserved", got)
@@ -313,7 +313,7 @@ func TestFilterAssignedWorkBeadsForPoolDemandNormalizesInstanceSuffixedRouteTarg
 		},
 	}}
 
-	got, _ := filterAssignedWorkBeadsForPoolDemand(cfg, "", nil, nil, work, []string{""})
+	got, _ := filterAssignedWorkBeadsForPoolDemand(cfg, "", nil, nil, work, []string{""}, nil)
 
 	if len(got) != 1 || got[0].ID != "instance-routed" {
 		t.Fatalf("filtered work = %#v, want instance-suffixed route target normalized to the base template and kept", got)
@@ -337,7 +337,7 @@ func TestFilterAssignedWorkBeadsForPoolDemandLeavesUnmatchedInstanceSuffixAlone(
 		},
 	}}
 
-	got, _ := filterAssignedWorkBeadsForPoolDemand(cfg, "", nil, nil, work, []string{""})
+	got, _ := filterAssignedWorkBeadsForPoolDemand(cfg, "", nil, nil, work, []string{""}, nil)
 
 	if len(got) != 0 {
 		t.Fatalf("filtered work = %#v, want out-of-range instance suffix left unmatched and dropped", got)
@@ -375,7 +375,7 @@ func TestFilterAssignedWorkBeadsForPoolDemandDropsDeferredRoutedBead(t *testing.
 		},
 	}
 
-	got, _ := filterAssignedWorkBeadsForPoolDemand(cfg, "", nil, nil, work, []string{"", ""})
+	got, _ := filterAssignedWorkBeadsForPoolDemand(cfg, "", nil, nil, work, []string{"", ""}, nil)
 
 	if len(got) != 1 || got[0].ID != "live-routed-work" {
 		t.Fatalf("filtered work = %#v, want only live-routed-work (deferred anchor dropped)", got)
@@ -401,7 +401,7 @@ func TestFilterAssignedWorkBeadsForPoolDemandKeepsElapsedDeferRoutedBead(t *test
 		DeferUntil: &past,
 	}}
 
-	got, _ := filterAssignedWorkBeadsForPoolDemand(cfg, "", nil, nil, work, []string{""})
+	got, _ := filterAssignedWorkBeadsForPoolDemand(cfg, "", nil, nil, work, []string{""}, nil)
 
 	if len(got) != 1 || got[0].ID != "elapsed-defer-work" {
 		t.Fatalf("filtered work = %#v, want elapsed-defer bead preserved as demand", got)
@@ -429,7 +429,7 @@ func TestFilterAssignedWorkBeadsForPoolDemandDropsElapsedBdDeferredRoutedBead(t 
 		return b
 	}
 	demandRequests := func(work []beads.Bead) []SessionRequest {
-		filtered, _ := filterAssignedWorkBeadsForPoolDemand(cfg, "", nil, nil, work, make([]string, len(work)))
+		filtered, _ := filterAssignedWorkBeadsForPoolDemand(cfg, "", nil, nil, work, make([]string, len(work)), nil)
 		var requests []SessionRequest
 		for _, ds := range ComputePoolDesiredStates(cfg, filtered, nil, nil) {
 			requests = append(requests, ds.Requests...)
@@ -445,7 +445,7 @@ func TestFilterAssignedWorkBeadsForPoolDemandDropsElapsedBdDeferredRoutedBead(t 
 	}
 
 	parked := decode(t, `{"id":"routed-work","status":"deferred","defer_until":"2020-01-01T00:00:00Z","issue_type":"task","assignee":"worker","metadata":{"gc.routed_to":"worker"}}`)
-	if got, _ := filterAssignedWorkBeadsForPoolDemand(cfg, "", nil, nil, []beads.Bead{parked}, []string{""}); len(got) != 0 {
+	if got, _ := filterAssignedWorkBeadsForPoolDemand(cfg, "", nil, nil, []beads.Bead{parked}, []string{""}, nil); len(got) != 0 {
 		t.Fatalf("filtered work = %#v, want the store-deferred row with an elapsed date dropped from pool demand", got)
 	}
 	if got := demandRequests([]beads.Bead{parked}); len(got) != 0 {
@@ -481,7 +481,7 @@ func TestFilterAssignedWorkBeadsForPoolDemandDropsDirectAssigneeFromUnreachableS
 		Metadata: map[string]string{},
 	}}
 
-	got, _ := filterAssignedWorkBeadsForPoolDemand(cfg, cityPath, nil, sessionInfosFromBeads(sessions), work, []string{"riga"})
+	got, _ := filterAssignedWorkBeadsForPoolDemand(cfg, cityPath, nil, sessionInfosFromBeads(sessions), work, []string{"riga"}, nil)
 
 	if len(got) != 0 {
 		t.Fatalf("filtered work = %#v, want unreachable rig-store direct assignment dropped", got)
@@ -1103,7 +1103,7 @@ func TestFilterAssignedWorkBeadsForPoolDemandReturnsAlignedStoreRefs(t *testing.
 	t.Run("interleaved kept and dropped rows", func(t *testing.T) {
 		work := []beads.Bead{routed("a"), deferred, routed("b"), unroutable, routed("c")}
 		refs := []string{"", "riga", "riga", "rigb", "rigb"}
-		got, gotRefs := filterAssignedWorkBeadsForPoolDemandAt(cfg, "", nil, nil, work, refs, now)
+		got, gotRefs := filterAssignedWorkBeadsForPoolDemandAt(cfg, "", nil, nil, work, refs, nil, now)
 		if ids := beadIDs(got); !slices.Equal(ids, []string{"a", "b", "c"}) {
 			t.Fatalf("kept IDs = %v, want [a b c]", ids)
 		}
@@ -1112,14 +1112,14 @@ func TestFilterAssignedWorkBeadsForPoolDemandReturnsAlignedStoreRefs(t *testing.
 		}
 	})
 	t.Run("short refs drop the uncovered row", func(t *testing.T) {
-		got, gotRefs := filterAssignedWorkBeadsForPoolDemandAt(cfg, "", nil, nil, []beads.Bead{routed("a"), routed("b")}, []string{"riga"}, now)
+		got, gotRefs := filterAssignedWorkBeadsForPoolDemandAt(cfg, "", nil, nil, []beads.Bead{routed("a"), routed("b")}, []string{"riga"}, nil, now)
 		if ids := beadIDs(got); !slices.Equal(ids, []string{"a"}) || !slices.Equal(gotRefs, []string{"riga"}) {
 			t.Fatalf("kept = %v refs %q, want [a] [riga]", ids, gotRefs)
 		}
 	})
 	t.Run("no refs pass rows through unresolved", func(t *testing.T) {
 		work := []beads.Bead{routed("a")}
-		got, gotRefs := filterAssignedWorkBeadsForPoolDemandAt(cfg, "", nil, nil, work, nil, now)
+		got, gotRefs := filterAssignedWorkBeadsForPoolDemandAt(cfg, "", nil, nil, work, nil, nil, now)
 		if len(got) != 1 || len(gotRefs) != 0 {
 			t.Fatalf("kept = %v refs %q, want the row with no refs", beadIDs(got), gotRefs)
 		}
@@ -1183,7 +1183,7 @@ func TestFreshWakeDemandUsesEachRowsOwnStoreReadiness(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			readyAssigned := map[storeScopedBeadKey]bool{{StoreRef: tc.readyRef, ID: "step-1"}: true}
-			kept, keptRefs := filterAssignedWorkBeadsForPoolDemandAt(cfg, "", nil, sessions, tc.work, tc.refs, now)
+			kept, keptRefs := filterAssignedWorkBeadsForPoolDemandAt(cfg, "", nil, sessions, tc.work, tc.refs, nil, now)
 			flags := readyAssignedFlagsForBeads(readyAssigned, kept, keptRefs)
 			if !slices.Equal(flags, tc.wantFlags) {
 				t.Fatalf("flags = %v, want %v", flags, tc.wantFlags)
