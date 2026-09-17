@@ -2855,6 +2855,9 @@ arguments, or as one whitespace-separated argument such as an unsplit "$IDS"),
 each is marked in input order; a failure on one is reported and the rest are
 still marked.
 
+With --context/--city-url the message is marked read in a REMOTE city (the
+id is that city's message id); mark-unread reverses it.
+
 ```
 gc mail mark-read <id>... [flags]
 ```

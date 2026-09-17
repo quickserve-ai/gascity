@@ -2098,7 +2098,10 @@ func newMailMarkReadCmd(stdout, stderr io.Writer) *cobra.Command {
 longer appear in inbox results. When multiple IDs are passed (as separate
 arguments, or as one whitespace-separated argument such as an unsplit "$IDS"),
 each is marked in input order; a failure on one is reported and the rest are
-still marked.`,
+still marked.
+
+With --context/--city-url the messages are marked read in a REMOTE city (the
+ids are that city's message ids); mark-unread reverses it.`,
 		Args: cobra.ArbitraryArgs,
 		RunE: func(_ *cobra.Command, args []string) error {
 			code := 0
@@ -2939,6 +2942,16 @@ func cmdMailMarkRead(args []string, stdout, stderr io.Writer) int {
 }
 
 func cmdMailMarkReadJSON(args []string, jsonOut bool, stdout, stderr io.Writer) int {
+	// Remote city: mark the far-side message read over the control plane (see
+	// mail_remote.go). Same resolution contract as send/reply: a "no city
+	// discoverable" error defers to the local path; any other resolution error
+	// fails now, non-fallbackably.
+	if remoteC, isRemote, remoteTgt, rerr := resolveWriteTarget(); rerr != nil && !isCityDiscoveryNotFound(rerr) {
+		fmt.Fprintf(stderr, "gc mail mark-read: %v\n", rerr) //nolint:errcheck // best-effort stderr
+		return 1
+	} else if isRemote {
+		return cmdMailMarkReadRemote(remoteC, remoteTgt, args, jsonOut, stdout, stderr)
+	}
 	mp, code := openCityMailProvider(stderr, "gc mail mark-read")
 	if mp == nil {
 		return code
