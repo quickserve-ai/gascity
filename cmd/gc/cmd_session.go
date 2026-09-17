@@ -2217,6 +2217,14 @@ drains the hold, so the runtime can still be running when the command exits.
 A "gc session wake" before that stop cancels the suspend and the runtime keeps
 running. Without a controller, suspend stops the runtime process itself.
 
+The hold is durable: a suspended session that still owns assigned work stays
+asleep rather than being restarted to serve it, and its pool slot and claim are
+left alone. It comes back on ` + "`gc session wake`" + `, or when the hold expires.
+
+Where session liveness is kept in a separate store, this holds only while that
+store can be read: a reconciler tick that cannot read it may still restart a
+held session that owns assigned work.
+
 Accepts a session ID (e.g., gc-42) or session alias (e.g., mayor).`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
