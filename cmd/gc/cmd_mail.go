@@ -2101,7 +2101,8 @@ each is marked in input order; a failure on one is reported and the rest are
 still marked.
 
 With --context/--city-url the messages are marked read in a REMOTE city (the
-ids are that city's message ids); mark-unread reverses it.`,
+ids are that city's message ids). There is no remote mark-unread yet; the
+hub's POST /v0/city/{city}/mail/{id}/mark-unread endpoint can reverse it.`,
 		Args: cobra.ArbitraryArgs,
 		RunE: func(_ *cobra.Command, args []string) error {
 			code := 0

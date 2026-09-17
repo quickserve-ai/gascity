@@ -2856,7 +2856,8 @@ each is marked in input order; a failure on one is reported and the rest are
 still marked.
 
 With --context/--city-url the message is marked read in a REMOTE city (the
-id is that city's message id); mark-unread reverses it.
+id is that city's message id). There is no remote mark-unread yet; the
+hub's POST /v0/city/&#123;city&#125;/mail/&#123;id&#125;/mark-unread endpoint can reverse it.
 
 ```
 gc mail mark-read <id>... [flags]
