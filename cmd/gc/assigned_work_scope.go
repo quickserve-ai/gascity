@@ -297,19 +297,22 @@ func filterAssignedWorkBeadsForPoolDemandAt(
 		// and every seat it spawns finds an empty hook (#6207, parent #4114).
 		// Ask the serve side's own predicate instead — after the target template
 		// is resolved, because whether that predicate is even the right one is a
-		// property of the agent (see vetoesWakeCandidate).
+		// property of the agent (see vetoesWakeCandidate), and after the
+		// reachability check, so the record names only rows this gate removed.
+		if !assignedWorkIndexReachableFromAgentOnClaimRefs(cityPath, cfg, agentCfg, assignedWorkStoreRefs, i, claimRefs) {
+			continue
+		}
 		if i < len(assignedWorkStoreRefs) {
 			_, claimantLive := eligibleClaimants[strings.TrimSpace(wb.Assignee)]
 			if wakeReady.vetoesWakeCandidate(wb, agentCfg, claimantLive, assignedWorkStoreRefs[i]) {
+				wakeReady.reportWithheld(assignedWorkStoreRefs[i], wb, template)
 				continue
 			}
 		}
 		// Reachability holds only for an index the refs cover, so a kept row
 		// always has its own ref.
-		if assignedWorkIndexReachableFromAgentOnClaimRefs(cityPath, cfg, agentCfg, assignedWorkStoreRefs, i, claimRefs) {
-			filtered = append(filtered, wb)
-			filteredRefs = append(filteredRefs, assignedWorkStoreRefs[i])
-		}
+		filtered = append(filtered, wb)
+		filteredRefs = append(filteredRefs, assignedWorkStoreRefs[i])
 	}
 	return filtered, filteredRefs
 }
