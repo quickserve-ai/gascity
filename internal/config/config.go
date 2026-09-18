@@ -3368,7 +3368,8 @@ type DaemonConfig struct {
 	// AutoReapClosedBeadWorktrees controls whether the reconciler patrol
 	// automatically removes per-bead git worktrees once their associated
 	// work bead reaches closed status. Only worktrees with a clean working
-	// tree and no commits that removal would orphan — commits
+	// tree (gc's own provisioning files do not count) and no commits that
+	// removal would orphan — commits
 	// reachable from no branch, tag, or remote-tracking ref — are removed;
 	// push state is deliberately not the test, since `git worktree remove`
 	// deletes the checkout and not refs/heads. Unsafe worktrees are logged
@@ -3406,8 +3407,9 @@ type DaemonConfig struct {
 	// AutoReapStoppedAgentHomes controls whether the reconciler removes closed,
 	// stopped configured named/namepool worktree homes. The reaper fails closed
 	// unless runtime/session and assignment snapshots are available, and requires
-	// a clean registered worktree with no unpushed commits, stashes, or nested
-	// registered worktrees. Defaults to false.
+	// a clean registered worktree with no unpushed commits or nested registered
+	// worktrees. A repository stash is not a gate: it lives in the common repo,
+	// which removing a worktree never touches. Defaults to false.
 	AutoReapStoppedAgentHomes *bool `toml:"auto_reap_stopped_agent_homes,omitempty" jsonschema:"default=false"`
 	// StartReadyTimeout is how long `gc start` and `gc register` wait for
 	// the supervisor to report the city as Running. Cities with many
@@ -3433,8 +3435,9 @@ type DaemonConfig struct {
 	// pool-managed session's worker_dir (agent worktree) after the session
 	// bead is closed. Removal is gated on: path lives under the city's
 	// .gc/worktrees/ tree, not a managed worktree (one gc worktree ensure
-	// provisioned, which only its owner removes), clean working tree, no
-	// unpushed commits. Nil (unset) defaults to true so pool worktrees do not
+	// provisioned, which only its owner removes), clean working tree (gc's own
+	// provisioning files and .worktree-stale marker do not count), no unpushed
+	// commits. A repository stash is not a gate. Nil (unset) defaults to true so pool worktrees do not
 	// accumulate without bound across pool recycles. Set to false to
 	// retain worktrees for post-session diagnostics.
 	AutoPruneWorkerDir *bool `toml:"auto_prune_worker_dir,omitempty" jsonschema:"default=true"`

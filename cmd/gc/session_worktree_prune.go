@@ -29,6 +29,7 @@ type gitProbe interface {
 	GitDir() (string, error)
 	CurrentBranch() (string, error)
 	HasUncommittedWork() bool
+	StatusPorcelain() (string, error)
 	HasUnpushedCommitsResult() (bool, error)
 	StatusPorcelain() (string, error)
 	WorktreeRemove(path string, force bool) error
@@ -69,6 +70,22 @@ const (
 	worktreeStaleReasonUncommittedWork = "uncommitted-work"
 	worktreeStaleReasonUnpushedCommits = "unpushed-commits"
 )
+
+// writeWorktreeStaleMarker records why workerDir was left in place instead of
+
+// workerDirHasAuthoredChanges reports whether workerDir holds uncommitted work
+// other than gc's own provisioning sediment, using the closed-bead reaper's
+// filter (nonSedimentStatusLines, ga-pi0rzc). A raw dirty check reads that
+// sediment as work, and it also reads the .worktree-stale marker this file
+// writes whenever it skips a tree, so a worker_dir skipped once was skipped
+// forever (ga-bjenxa). A probe error counts as dirty.
+func workerDirHasAuthoredChanges(gp gitProbe) bool {
+	porcelain, err := gp.StatusPorcelain()
+	if err != nil {
+		return true
+	}
+	return len(nonSedimentStatusLines(porcelain)) > 0
+}
 
 // writeWorktreeStaleMarker records why workerDir was left in place instead of
 // pruned, so cleanupClosedBeadAgentHomeWorktrees (agent_home_worktree_cleanup.go)
@@ -328,7 +345,7 @@ func pruneAgentHomeWorktreeIfSafe(session beads.Bead, cityPath string, cfg *conf
 		fmt.Fprintf(stderr, "session reconciler: not pruning worker_dir %s: %s\n", workerDir, reason) //nolint:errcheck
 		return false
 	}
-	if gp.HasUncommittedWork() {
+	if workerDirHasAuthoredChanges(gp) {
 		fmt.Fprintf(stderr, "session reconciler: not pruning worker_dir %s: has uncommitted changes\n", workerDir) //nolint:errcheck
 		writeWorktreeStaleMarker(gp, workerDir, worktreeStaleReasonUncommittedWork, stderr)
 		return false
@@ -427,7 +444,7 @@ func pruneAgentHomeWorktreeIfSafeInfo(info sessionpkg.Info, cityPath string, cfg
 		fmt.Fprintf(stderr, "session reconciler: not pruning worker_dir %s: %s\n", workerDir, reason) //nolint:errcheck
 		return
 	}
-	if gp.HasUncommittedWork() {
+	if workerDirHasAuthoredChanges(gp) {
 		fmt.Fprintf(stderr, "session reconciler: not pruning worker_dir %s: has uncommitted changes\n", workerDir) //nolint:errcheck
 		writeWorktreeStaleMarker(gp, workerDir, worktreeStaleReasonUncommittedWork, stderr)
 		return

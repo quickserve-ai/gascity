@@ -1615,7 +1615,7 @@
         },
         "auto_reap_stopped_agent_homes": {
           "type": "boolean",
-          "description": "AutoReapStoppedAgentHomes controls whether the reconciler removes closed,\nstopped configured named/namepool worktree homes. The reaper fails closed\nunless runtime/session and assignment snapshots are available, and requires\na clean registered worktree with no unpushed commits, stashes, or nested\nregistered worktrees. Defaults to false.",
+          "description": "AutoReapStoppedAgentHomes controls whether the reconciler removes closed,\nstopped configured named/namepool worktree homes. The reaper fails closed\nunless runtime/session and assignment snapshots are available, and requires\na clean registered worktree with no unpushed commits or nested registered\nworktrees. A repository stash is not a gate: it lives in the common repo,\nwhich removing a worktree never touches. Defaults to false.",
           "default": false
         },
         "start_ready_timeout": {
