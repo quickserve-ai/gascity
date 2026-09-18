@@ -326,17 +326,18 @@ func TestHandoffAutoOpensNoOpStore(t *testing.T) {
 	}
 }
 
-// TestHandoffTargetAndUnrestartableRecordNothing (O6): --target and a self
-// handoff of a session the controller does not restart record no ops.
-func TestHandoffTargetAndUnrestartableRecordNothing(t *testing.T) {
-	t.Run("unrestartable", func(t *testing.T) {
+// TestHandoffTargetRecordsNothingAndOnDemandRecordsOps (O6): --target records
+// no ops. A self handoff of an on-demand named seat restarts it (ga-cctcju),
+// so it records them.
+func TestHandoffTargetRecordsNothingAndOnDemandRecordsOps(t *testing.T) {
+	t.Run("on-demand", func(t *testing.T) {
 		h, c := restartOpsCity(t, restartOpsEnv(), map[string]string{namedSessionModeMetadata: "on_demand"})
 		r := runHandoffForTest(c, "")
-		if r.code != 0 || !strings.Contains(r.stdout, "restart skipped") {
+		if r.code != 0 || !strings.Contains(r.stdout, "requesting restart") {
 			t.Fatalf("handoff = %d stdout %q; stderr=%s", r.code, r.stdout, r.stderr)
 		}
-		if ops := cliOpRows(t, h.opStore); len(ops) != 0 {
-			t.Fatalf("ops = %+v, want none", ops)
+		if ops := cliOpRows(t, h.opStore); len(ops) == 0 {
+			t.Fatal("ops = none, want the restart recorded")
 		}
 	})
 	t.Run("target", func(t *testing.T) {
@@ -914,39 +915,6 @@ func TestHandoffJSONMailFailureWritesOneRecord(t *testing.T) {
 	if record.OpID != restart[0].ID {
 		t.Fatalf("record op_id = %q, want the restart op %q", record.OpID, restart[0].ID)
 	}
-}
-
-// TestHandoffKeyOnASessionTheControllerDoesNotRestartWarns: a self handoff
-// of a session the controller does not restart records no ops, so its --key
-// is not recorded; the run says so, and a rerun sends the mail again. With
-// every ops gate off the key is ignored, as the flag says, and nothing warns.
-func TestHandoffKeyOnASessionTheControllerDoesNotRestartWarns(t *testing.T) {
-	unrestartable := map[string]string{namedSessionModeMetadata: "on_demand"}
-	t.Run("gate records", func(t *testing.T) {
-		h, c := restartOpsCity(t, restartOpsEnv(), unrestartable)
-		const want = "gc handoff: warning: --key not recorded (the controller does not restart this session, so the handoff records no ops); a rerun sends the mail again"
-		for i := range 2 {
-			r := runHandoffForTest(c, "k-unrestartable")
-			if r.code != 0 || !strings.Contains(r.stderr, want) {
-				t.Fatalf("run %d: exit %d, stderr %q; want 0 and %q", i+1, r.code, r.stderr, want)
-			}
-		}
-		if mails := listOpenMessagesBothTiers(t, c.reloadMail(t)); len(mails) != 2 {
-			t.Fatalf("mails = %d, want 2 (nothing dedups an unrecorded key)", len(mails))
-		}
-		if rows := cliOpRows(t, h.opStore); len(rows) != 0 {
-			t.Fatalf("ops = %d, want none", len(rows))
-		}
-		if r := runHandoffForTest(c, ""); strings.Contains(r.stderr, "--key") {
-			t.Fatalf("stderr = %q, want no --key warning without --key", r.stderr)
-		}
-	})
-	t.Run("gates off", func(t *testing.T) {
-		_, c := restartOpsCity(t, map[string]string{"GC_OPS_LIFECYCLE": "off", "GC_OPS_CONTENT": "off", "GC_OPS_CONTROL": "off"}, unrestartable)
-		if r := runHandoffForTest(c, "k-unrestartable"); r.code != 0 || strings.Contains(r.stderr, "--key") {
-			t.Fatalf("exit %d, stderr %q; want 0 and no --key warning with the gates off", r.code, r.stderr)
-		}
-	})
 }
 
 // TestHandoffContentRequireRidesAnUnrecordedRestart pins the documented "N

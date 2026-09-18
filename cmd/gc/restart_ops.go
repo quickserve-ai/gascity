@@ -393,22 +393,6 @@ func (o *restartOps) end() {
 	o.restart.end()
 }
 
-// unrecordedKey warns that --key is not recorded on a self handoff of a
-// session the controller does not restart, which records no ops, when R's
-// gate records: with it off the flag says --key is ignored. The gate is
-// resolved quietly, since no op is proposed.
-func (o *restartOps) unrecordedKey(verb string) {
-	if o == nil || o.key == "" {
-		return
-	}
-	req := o.restartRequest(verb, legacyop.KeyNamespaceHandoff, nil)
-	req.cfgErr, req.stderr = nil, io.Discard
-	if !newCLIOp(o.cfg, o.sessStore, req).recording() {
-		return
-	}
-	fmt.Fprintf(o.stderr, "%s: warning: --key not recorded (the controller does not restart this session, so the handoff records no ops); a rerun sends the mail again\n", verb) //nolint:errcheck // best-effort stderr
-}
-
 // handoffOpFields are the op fields of a handoff's JSON result.
 type handoffOpFields struct {
 	opID, noticeOpID, key string

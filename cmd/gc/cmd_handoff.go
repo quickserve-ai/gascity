@@ -31,16 +31,14 @@ func newHandoffCmd(stdout, stderr io.Writer) *cobra.Command {
 		Short: "Send handoff mail and restart controller-managed sessions",
 		Long: `Convenience command for context handoff.
 
-Self-handoff (default): sends mail to self. If the current session is
-controller-restartable, requests a restart, pokes the controller for an
-immediate reconcile tick, and returns without waiting for the controller to
-act. For on-demand configured named sessions, sends mail and returns without
-requesting restart: handoff intentionally leaves the user-attended session
-running instead of restarting it out from under the user. The controller can
-restart such a session via gc runtime request-restart; handoff deliberately
-does not.
+Self-handoff (default): sends mail to self, requests a restart, pokes the
+controller for an immediate reconcile tick, and returns without waiting for the
+controller to act. This covers every session class, on-demand configured named
+sessions included (ga-cctcju): the seat asking to be cycled is the
+authorization, and the reconciler's restart consume records the reset-pending
+marker that wakes the seat fresh on the next tick without other demand.
 
-For controller-restartable sessions, equivalent to:
+Equivalent to:
 
   gc mail send $GC_ALIAS <subject> [message]
   gc runtime request-restart
@@ -73,7 +71,8 @@ the context compaction lifecycle.
 Remote handoff (--target): sends mail to a target session. If the target is
 controller-restartable, kills it so the reconciler restarts it with the handoff
 mail waiting. For on-demand configured named targets, sends mail and returns
-without killing the session.
+without killing the session: another seat does not restart a user-attended
+session out from under the user.
 
 For controller-restartable targets, equivalent to:
 
@@ -338,74 +337,55 @@ type handoffOutcome struct {
 	restartRequested bool
 }
 
-// doHandoff sends a handoff mail to self and records a restart request when
-// the controller can restart the current session. Testable: does not block.
+// doHandoff sends a handoff mail to self and records a restart request. Testable: does not block.
 func doHandoff(msgStore, sessStore beads.Store, rec events.Recorder, dops drainOps, r rowFirstRestart,
 	sessionAddress, sessionName string, args []string, stdout, stderr io.Writer,
 ) int {
 	return doHandoffWithOutcome(msgStore, sessStore, rec, dops, r, sessionAddress, sessionName, args, stdout, stderr).code
 }
 
-// doHandoffWithOutcome checks restartability, sends the handoff mail and, for
-// a restartable session, records the restart request row first (SG-3). A
-// restartable handoff whose caller names no incarnation, or whose incarnation
-// a check of the row refuses (rowFirstRestart.refusedBeforeMail), is refused
-// before the mail: the mail is addressed to the session, so a left-over
-// incarnation's mail would reach its successor, and a retry would send it
-// again. The fenced write after the mail stays the authority, since the row
-// can move between the check and the write. dops clears a stale runtime
-// restart flag of a session the controller does not restart.
-func doHandoffWithOutcome(msgStore, sessStore beads.Store, rec events.Recorder, dops drainOps, r rowFirstRestart,
-	sessionAddress, sessionName string, args []string, stdout, stderr io.Writer,
+// doHandoffWithOutcome sends the handoff mail and records the restart request
+// row first (SG-3), for every session class. A handoff whose caller names no
+// incarnation, or whose incarnation a check of the row refuses
+// (rowFirstRestart.refusedBeforeMail), is refused before the mail: the mail is
+// addressed to the session, so a left-over incarnation's mail would reach its
+// successor, and a retry would send it again. The fenced write after the mail
+// stays the authority, since the row can move between the check and the write.
+func doHandoffWithOutcome(msgStore, sessStore beads.Store, rec events.Recorder, _ drainOps, r rowFirstRestart,
+	sessionAddress, _ string, args []string, stdout, stderr io.Writer,
 ) handoffOutcome {
-	restartable, err := sessionRestartableByController(sessStore, sessionName)
-	if err != nil {
-		fmt.Fprintf(stderr, "gc handoff: checking session type: %v\n", err) //nolint:errcheck // best-effort stderr
+	// Every session class cycles on a self-handoff, on-demand configured named
+	// seats included (ga-cctcju). The old on-demand skip dates from #744, when
+	// handoff blocked until the controller stopped the session; handoff no longer
+	// blocks, and the restart consume's RestartRequestPatch lands the
+	// reset-pending marker that wakes a demand-less on-demand seat on the next
+	// tick (TestReconcileSessionBeads_RestartRequestOnDemandWakesFromResetMarker).
+	// Only a remote handoff still declines to cycle an on-demand target.
+	if err := r.refusedBeforeMail(); err != nil {
+		fmt.Fprintf(stderr, "gc handoff: %s\n", r.notRecorded(err)) //nolint:errcheck // best-effort stderr
 		return handoffOutcome{code: 1}
 	}
-	if restartable {
-		if err := r.refusedBeforeMail(); err != nil {
-			fmt.Fprintf(stderr, "gc handoff: %s\n", r.notRecorded(err)) //nolint:errcheck // best-effort stderr
-			return handoffOutcome{code: 1}
-		}
-	}
 
-	// A restartable handoff proposes its restart op, then its notice op,
-	// before the mail (OJ-6). A replay of a successful run sends nothing.
-	if restartable {
-		switch r.ops.startHandoff(r.verb) {
-		case cliOpRefused:
-			return handoffOutcome{code: 1}
-		case cliOpReplayed:
-			handoffReplayNote(r.verb, stderr)
-			fmt.Fprint(stdout, "Handoff: restart requested.\n") //nolint:errcheck // best-effort stdout
-			return handoffOutcome{code: 0}
-		}
-		defer r.ops.end()
+	// The handoff proposes its restart op, then its notice op, before the mail
+	// (OJ-6). A replay of a successful run sends nothing.
+	switch r.ops.startHandoff(r.verb) {
+	case cliOpRefused:
+		return handoffOutcome{code: 1}
+	case cliOpReplayed:
+		handoffReplayNote(r.verb, stderr)
+		fmt.Fprint(stdout, "Handoff: restart requested.\n") //nolint:errcheck // best-effort stdout
+		return handoffOutcome{code: 0}
 	}
+	defer r.ops.end()
 
-	if !restartable {
-		r.ops.unrecordedKey(r.verb)
-	}
 	b, ok := createHandoffMail(msgStore, sessStore, rec, sessionAddress, sessionAddress, args, "HANDOFF: context cycle", []string{"priority:1"}, stderr)
-	if restartable {
-		var mailErr error
-		if !ok {
-			mailErr = errHandoffMailFailed
-		}
-		r.ops.mailSent(mailErr)
+	var mailErr error
+	if !ok {
+		mailErr = errHandoffMailFailed
 	}
+	r.ops.mailSent(mailErr)
 	if !ok {
 		return handoffOutcome{code: 1}
-	}
-
-	if !restartable {
-		if err := clearRestartRequest(sessStore, dops, sessionName); err != nil {
-			fmt.Fprintf(stderr, "gc handoff: clearing stale restart request: %v\n", err) //nolint:errcheck // best-effort stderr
-			return handoffOutcome{code: 1}
-		}
-		fmt.Fprintf(stdout, "Handoff: sent mail %s (named session; restart skipped).\n", b.ID) //nolint:errcheck // best-effort stdout
-		return handoffOutcome{code: 0}
 	}
 
 	if err := r.recordRestart(); err != nil {
