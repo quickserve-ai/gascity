@@ -808,6 +808,7 @@ func appendRalphRetryLegacy(store beads.GraphStore, logicalID string, prevSubjec
 		Assignee:    "",
 		Labels:      removeAttemptPoolLabels(prevSubject.Labels),
 		Metadata:    subjectMeta,
+		AwaitType:   prevSubject.AwaitType,
 	})
 	if err != nil {
 		return nil, err
@@ -845,6 +846,7 @@ func appendRalphRetryLegacy(store beads.GraphStore, logicalID string, prevSubjec
 			Assignee:    "",
 			Labels:      removeAttemptPoolLabels(old.Labels),
 			Metadata:    meta,
+			AwaitType:   old.AwaitType,
 		})
 		if err != nil {
 			return nil, err
@@ -1062,6 +1064,7 @@ func buildRalphRetryGraphNode(old beads.Bead, logicalID, oldScopeRef, newScopeRe
 		MetadataRefs:      metadataRefs,
 		ParentKey:         parentKey,
 		ParentID:          parentID,
+		AwaitType:         old.AwaitType,
 	}
 }
 
