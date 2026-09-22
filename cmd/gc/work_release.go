@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"slices"
 	"strings"
 	"sync"
@@ -132,6 +133,20 @@ var releasePolicies = map[releaseWhy]releasePolicy{
 	releaseRetired:        {statuses: openOrStarted, lane: laneCarried, seatRoute: true},
 	releaseLadder:         {statuses: startedOnly, lane: laneCarried, seatRoute: true},
 	releaseStalled:        {statuses: openOrStarted, lane: laneCarried, seatRoute: true},
+}
+
+// releaseAuditPaths labels each release path on the audit line a landed
+// release writes (ReleaseWorkBead, ga-9n8hjv), so a successful release is never
+// silent. The orphan paths write through releaseOrphanedPoolAssignment instead.
+var releaseAuditPaths = map[releaseWhy]string{
+	releaseKilledSeat:     "killed-seat-unexecuted-claim",
+	releaseDrainAck:       "draining-session-unexecuted-claim",
+	releaseCloseCascade:   "closing-session-release",
+	releaseStrandedRepair: "stranded-repair",
+	releaseOrphan:         "orphan",
+	releaseRetired:        "retired-session-unclaim",
+	releaseLadder:         "work-ladder",
+	releaseStalled:        "execution-stalled-stop",
 }
 
 // Why a claim was kept or failed.
@@ -379,7 +394,7 @@ func releaseListed(claims []seatWorkHit, why releaseWhy, seat releaseSeat, cfg *
 			out.Why[c.bead.ID] = failedBudget
 			continue
 		}
-		switch kept, err := releaseServed(c, workAssignmentForStore(beads.WorkStore{Store: c.store}), p, fallback); {
+		switch kept, err := releaseServed(c, workAssignmentForStore(beads.WorkStore{Store: c.store}), p, fallback, releaseAuditPaths[why]); {
 		case kept != "":
 			keep(c, kept)
 		case err != nil:
@@ -400,8 +415,9 @@ func releaseListed(claims []seatWorkHit, why releaseWhy, seat releaseSeat, cfg *
 // its probe attests the runtime dead. Every release clears the claim's
 // gc.detached in its one write: a probe left on the reopened bead would ride
 // into the claim's next assignment, where once its socket is gone it holds
-// the work for good.
-func releaseServed(c seatWorkHit, wa workAssignment, p releasePolicy, fallback string) (string, error) {
+// the work for good. auditPath names the release path on the audit line a
+// release outside the pool writes.
+func releaseServed(c seatWorkHit, wa workAssignment, p releasePolicy, fallback, auditPath string) (string, error) {
 	if p.pool && !liveWorkAssignmentStillReleasable(c.store, c.bead.ID, c.bead.Status, strings.TrimSpace(c.bead.Assignee)) {
 		return keptMoved, nil
 	}
@@ -418,9 +434,9 @@ func releaseServed(c seatWorkHit, wa workAssignment, p releasePolicy, fallback s
 		return "", nil
 	}
 	if clearDetached {
-		return "", wa.ReleaseDetachedWorkBead(c.bead, fallback)
+		return "", wa.ReleaseDetachedWorkBead(c.bead, fallback, log.Writer(), auditPath)
 	}
-	return "", wa.ReleaseWorkBead(c.bead, fallback)
+	return "", wa.ReleaseWorkBead(c.bead, fallback, log.Writer(), auditPath)
 }
 
 // releaseRoute is the lane a released claim is demanded and claimed through,
