@@ -277,6 +277,7 @@ func (w *beadWire) toBead() (beads.Bead, error) {
 		NoHistory:   w.NoHistory,
 		DeferUntil:  cloneTimePtr(w.DeferUntil),
 		CloseReason: closeReasonFor(status, w.CloseReason),
+		AwaitType:   w.AwaitType,
 	}, nil
 }
 
