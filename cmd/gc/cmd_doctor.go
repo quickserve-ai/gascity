@@ -307,6 +307,17 @@ func buildDoctorChecks(cityPath string, cfg *config.City, cfgErr error, opts bui
 		}
 	}
 	register(doctor.NewNudgeUnconfirmedCheck(doctor.WithLiveSessionNames(liveSessionNames)))
+	// ga-7qkj: dolt-drift and the managed-dolt probes read marker files; this
+	// census starts from the process table, so a server that never wrote a
+	// marker (the field orphans) is visible too. It stays outside both gates:
+	// a stale server left after a move to file-backed stores, or behind a
+	// broken city.toml, is exactly when the configuration says none should
+	// exist. Without a clean config only its per-scope policy degrades.
+	var doltServersCfg *config.City
+	if cfgErr == nil {
+		doltServersCfg = cfg
+	}
+	register(newDoltServersCheck(cityPath, doltServersCfg))
 
 	// Config-dependent checks run only when city.toml loaded cleanly. If it
 	// fails, the core config check above reports the parse error.
@@ -315,10 +326,6 @@ func buildDoctorChecks(cityPath string, cfg *config.City, cfgErr error, opts bui
 		if workspaceUsesManagedBdStoreContract(cityPath, cfg.Rigs) {
 			register(newDoltTopologyCheck(cityPath, cfg))
 			register(newDoltDriftCheck(cityPath, cfg))
-			// ga-7qkj: dolt-drift and the managed-dolt probes read marker files;
-			// this one starts from the process table, so a server that never
-			// wrote a marker (the field orphans) is visible too.
-			register(newDoltServersCheck(cityPath, cfg))
 		}
 		register(doctor.NewConfigValidCheck(cfg))
 		// A split city's gc bd refuses everything when the scope's bd matches
