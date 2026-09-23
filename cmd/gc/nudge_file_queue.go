@@ -1033,9 +1033,13 @@ func sortQueuedNudges(state *nudgeQueueState) {
 
 // withNudgeQueueState runs fn under the queue lock, waiting for it no longer
 // than nudgeQueueLockWait; verb names the holder for the lock telemetry
-// (observeNudgeQueueLock).
+// (observeNudgeQueueLock). Once the write has committed and the lock is
+// released, every item fn moved into Dead is reported to its sender
+// (reportingNewlyDead).
 func withNudgeQueueState(cityPath, verb string, fn func(*nudgeQueueState) error) error {
-	return nudgequeue.WithStateWithin(cityPath, verb, nudgeQueueLockWait(), fn)
+	return reportingNewlyDead(cityPath, fn, func(fn func(*nudgeQueueState) error) error {
+		return nudgequeue.WithStateWithin(cityPath, verb, nudgeQueueLockWait(), fn)
+	})
 }
 
 // updateNudgeQueueState is withNudgeQueueState for a verb that is often a
@@ -1043,7 +1047,42 @@ func withNudgeQueueState(cityPath, verb string, fn func(*nudgeQueueState) error)
 // that run changes the state (nudgequeue.UpdateIfChanged). fn must be pure and
 // reset what it captures at its start.
 func updateNudgeQueueState(cityPath, verb string, fn func(*nudgeQueueState) error) error {
-	return nudgequeue.UpdateIfChangedWithin(cityPath, verb, nudgeQueueLockWait(), fn)
+	return reportingNewlyDead(cityPath, fn, func(fn func(*nudgeQueueState) error) error {
+		return nudgequeue.UpdateIfChangedWithin(cityPath, verb, nudgeQueueLockWait(), fn)
+	})
+}
+
+// reportingNewlyDead runs a queue write with fn and then reports every item
+// that fn moved into Dead to its sender (reportDeadLetteredNudges). Newly dead
+// items are found by ID, not by position, because maintenance passes rewrite
+// Dead wholesale (retention prune, repair). The list is reset at the start of
+// each run of fn, so a run on a snapshot leaves nothing behind. Nothing is
+// reported when fn or the state write fails: the transition did not commit.
+func reportingNewlyDead(cityPath string, fn func(*nudgeQueueState) error, write func(func(*nudgeQueueState) error) error) error {
+	var newlyDead []queuedNudge
+	err := write(func(state *nudgeQueueState) error {
+		newlyDead = nil
+		deadBefore := make(map[string]struct{}, len(state.Dead))
+		for _, item := range state.Dead {
+			deadBefore[item.ID] = struct{}{}
+		}
+		if err := fn(state); err != nil {
+			return err
+		}
+		for _, item := range state.Dead {
+			if _, ok := deadBefore[item.ID]; !ok {
+				newlyDead = append(newlyDead, item)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if len(newlyDead) > 0 {
+		reportDeadLetteredNudges(cityPath, newlyDead)
+	}
+	return nil
 }
 
 // fileLookupQueuedNudges reports the bucket each of the given IDs is in; an ID
