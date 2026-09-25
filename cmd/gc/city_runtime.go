@@ -235,6 +235,7 @@ type CityRuntime struct {
 	// pass set before that read, zero after a pass that completed.
 	orderSweepWatchdogNotClosedDue     time.Time
 	orderSweepWatchdogNotClosedBackoff time.Duration
+	orderWispWatchdogLast              time.Time
 	orderTrackingRetentionWatchdogLast time.Time
 	nudgeMailSweepWatchdogLast         time.Time
 	wispIndexMigrationApplied          bool
