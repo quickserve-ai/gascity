@@ -468,6 +468,15 @@ func createHandoffMailWithDedup(msgStore, sessStore beads.Store, rec events.Reco
 		DedupKey:    dedupKey,
 	})
 	if err != nil {
+		// An UNCONFIRMED note may well have landed. Still stop before the
+		// restart (this session keeps its context), but say which ID to check,
+		// and what a re-run would do, instead of implying a plain retry
+		// (ga-0ejdbv review finding 2).
+		if id, ok := mail.UnconfirmedMessageID(err); ok {
+			fmt.Fprintf(stderr, "gc handoff: handoff note UNCONFIRMED: it may have landed as %s, but it could not be read back: %v\n", id, err)                                                                                 //nolint:errcheck // best-effort stderr
+			fmt.Fprintf(stderr, "hint: this session was NOT restarted. Check with \"gc bd show %s\": if it exists, the note is saved and a re-run of gc handoff sends a second copy; if it does not, re-run gc handoff.\n", id) //nolint:errcheck // best-effort stderr
+			return mail.Message{}, false
+		}
 		fmt.Fprintf(stderr, "gc handoff: creating mail: %v\n", err) //nolint:errcheck // best-effort stderr
 		return mail.Message{}, false, false
 	}
