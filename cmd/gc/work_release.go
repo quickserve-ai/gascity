@@ -418,7 +418,10 @@ func releaseListed(claims []seatWorkHit, why releaseWhy, seat releaseSeat, cfg *
 // the work for good. auditPath names the release path on the audit line a
 // release outside the pool writes.
 func releaseServed(c seatWorkHit, wa workAssignment, p releasePolicy, fallback, auditPath string) (string, error) {
-	if p.pool && !liveWorkAssignmentStillReleasable(c.store, c.bead.ID, c.bead.Status, strings.TrimSpace(c.bead.Assignee)) {
+	// The live re-read also requires the snapshot's routing inputs (the routed
+	// template, the canonical-root shape, gc.detached) to match, so a re-route
+	// the cache missed cannot release a live claim (ga-91tu1o).
+	if p.pool && !liveWorkRowStillReleasable(c.store, c.bead, strings.TrimSpace(c.bead.Assignee)) {
 		return keptMoved, nil
 	}
 	if p.detached {
