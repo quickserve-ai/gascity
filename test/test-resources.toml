@@ -494,6 +494,17 @@ expires = "2026-12-31"
 [[medium]]
 package_dir = "scripts"
 package_name = "scripts_test"
+owner = "TestMolScopedWorkTeardownScript"
+resources = ["subprocess"]
+owner_bead = "pl-4k0"
+invariant = "the mol-scoped-work cleanup-worktree behaviour proof is a checked Medium subprocess owner"
+resource_owner = "the one bash subprocess is confined to TestMolScopedWorkTeardownScript, which runs scripts/test-mol-scoped-work-teardown.sh: the step under test is agent-executed shell rendered from formula TOML, so only running that shell against a stub gc can prove what it does"
+migration_target = "P0.4b"
+expires = "2026-10-01"
+
+[[medium]]
+package_dir = "scripts"
+package_name = "scripts_test"
 owner = "TestFreshMergeActionBehaviour"
 resources = ["subprocess"]
 owner_bead = "ga-cp3hwi"
@@ -578,6 +589,17 @@ invariant = "the storeclass nolint-suppression proof is a checked Medium subproc
 resource_owner = "the nogo subprocess per case is confined to TestNolintNeverSuppressesStoreclass, which exists to run the Bazel-built nogo binary over a fixture under every nolint spelling and placement: nolint handling lives in rules_go's patched nogo driver, not in the storeclass analyzer, so only a real nogo run can prove that no directive suppresses a storeclass finding"
 migration_target = "P0.4b"
 expires = "2026-12-31"
+
+[[medium]]
+package_dir = "scripts"
+package_name = "scripts_test"
+owner = "TestMolScopedWorkTeardownScript"
+resources = ["subprocess"]
+owner_bead = "pl-4k0"
+invariant = "the mol-scoped-work cleanup-worktree behaviour proof is a checked Medium subprocess owner"
+resource_owner = "the one bash subprocess is confined to TestMolScopedWorkTeardownScript, which runs scripts/test-mol-scoped-work-teardown.sh: the step under test is agent-executed shell rendered from formula TOML, so only running that shell against a stub gc can prove what it does"
+migration_target = "P0.4b"
+expires = "2026-10-01"
 
 # A reviewed-hermetic-body row is narrower than a Small test declaration. It
 # proves that the exact untagged test body and statically reachable
