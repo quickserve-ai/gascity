@@ -900,7 +900,9 @@ func cliDirectSessionResolver(stderr io.Writer) graphroute.DirectSessionResolver
 		// store.Store: the caller's raw scope store, as this resolver has always
 		// taken it; graphroute hands it over as a sessions handle (typed-store
 		// T5a), and the resolution below still takes the raw store (T9e).
-		id, err := resolveSessionIDMaterializingNamed(cityPath, cfg, cliRelocatedSessionStore(store.Store, cfg, cityPath), spec.Identity, stderr)
+		// Rooted, so a city seat is not re-resolved as ambiguous from a rig
+		// cwd (ga-elylrw).
+		id, err := resolveSessionIDMaterializingNamed(cityPath, cfg, cliRelocatedSessionStore(store.Store, cfg, cityPath), session.RootedNamedSessionIdentity(spec.Identity), stderr)
 		if err != nil {
 			return "", false, err
 		}
