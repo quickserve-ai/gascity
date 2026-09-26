@@ -405,11 +405,13 @@ func doHandoffWithOutcome(msgStore, sessStore beads.Store, rec events.Recorder, 
 
 // doHandoffAuto sends handoff mail to self without requesting restart.
 func doHandoffAuto(msgStore, sessStore beads.Store, rec events.Recorder, sessionAddress string, args []string, hookFormat string, stdout, stderr io.Writer) int {
+	// --auto never requests a restart, so the CLI's "NOT restarted, re-run"
+	// advice does not fit it (ga-0ejdbv round 4).
 	b, suppressed, ok := createHandoffMailWithDedup(msgStore, sessStore, rec, sessionAddress, sessionAddress, args, "context cycle", []string{
 		mail.AutoHandoffLabel,
 		mail.ArchiveAfterInjectLabel,
 		"priority:1",
-	}, "auto-handoff:"+sessionAddress, stderr)
+	}, "auto-handoff:"+sessionAddress, stderr, "gc handoff --auto", "hint: if that check shows it, the note is saved; if it does not, run gc handoff --auto again.")
 	if !ok {
 		return 1
 	}
@@ -430,13 +432,6 @@ func doHandoffAuto(msgStore, sessStore beads.Store, rec events.Recorder, session
 // confined inside beadmail.Provider.SendHandoff. The returned mail.Message
 // carries the assigned ID for the caller's confirmation output.
 func createHandoffMail(msgStore, sessStore beads.Store, rec events.Recorder, senderAddress, recipientAddress string, args []string, defaultSubject string, extraLabels []string, stderr io.Writer) (mail.Message, bool) {
-	msg, _, ok := createHandoffMailWithDedup(msgStore, sessStore, rec, senderAddress, recipientAddress, args, defaultSubject, extraLabels, "", stderr)
-	return msg, ok
-}
-
-func createHandoffMailWithDedup(msgStore, sessStore beads.Store, rec events.Recorder, senderAddress, recipientAddress string, args []string, defaultSubject string, extraLabels []string, dedupKey string, stderr io.Writer) (mail.Message, bool, bool) {
-	subject := defaultSubject
-
 	return createHandoffMailReporting(msgStore, sessStore, rec, senderAddress, recipientAddress, args, defaultSubject, extraLabels, stderr, "gc handoff",
 		"hint: the session was NOT restarted. If that check shows it, the note is saved and a re-run of gc handoff sends a second copy; if not, re-run gc handoff.")
 }
@@ -447,6 +442,14 @@ func createHandoffMailWithDedup(msgStore, sessStore beads.Store, rec events.Reco
 // before the restart, while the controller's config-drift handoff restarts the
 // session regardless and must not print "re-run gc handoff" (ga-0ejdbv round 3).
 func createHandoffMailReporting(msgStore, sessStore beads.Store, rec events.Recorder, senderAddress, recipientAddress string, args []string, defaultSubject string, extraLabels []string, stderr io.Writer, label, unconfirmedHint string) (mail.Message, bool) {
+	msg, _, ok := createHandoffMailWithDedup(msgStore, sessStore, rec, senderAddress, recipientAddress, args, defaultSubject, extraLabels, "", stderr, label, unconfirmedHint)
+	return msg, ok
+}
+
+// createHandoffMailWithDedup is createHandoffMailReporting with a dedup key:
+// when an undelivered note with the same key is pending, it sends nothing and
+// returns that note with suppressed true.
+func createHandoffMailWithDedup(msgStore, sessStore beads.Store, rec events.Recorder, senderAddress, recipientAddress string, args []string, defaultSubject string, extraLabels []string, dedupKey string, stderr io.Writer, label, unconfirmedHint string) (msg mail.Message, suppressed, ok bool) {
 	subject := defaultSubject
 	if len(args) > 0 {
 		subject = args[0]
@@ -490,7 +493,7 @@ func createHandoffMailReporting(msgStore, sessStore beads.Store, rec events.Reco
 			if unconfirmedHint != "" {
 				fmt.Fprintln(stderr, unconfirmedHint) //nolint:errcheck // best-effort stderr
 			}
-			return mail.Message{}, false
+			return mail.Message{}, false, false
 		}
 		fmt.Fprintf(stderr, "%s: creating mail: %v\n", label, err) //nolint:errcheck // best-effort stderr
 		return mail.Message{}, false, false
