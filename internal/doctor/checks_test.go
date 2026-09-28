@@ -1431,6 +1431,37 @@ func TestOrphanSessionsCheck_RegisteredSessionsAreNotOrphans(t *testing.T) {
 	}
 }
 
+// A configured named session is accounted for from config alone, so a named
+// seat stays off the orphan list and running when the registry reads empty or
+// holds no row for it (ga-n2f1ph).
+func TestOrphanSessionsCheck_ConfiguredNamedSessionIsNotAnOrphan(t *testing.T) {
+	const namedSeat = "qcore--warden" // runtime name of named session qcore/warden
+	sp := runtime.NewFake()
+	for _, name := range []string{namedSeat, "stale-worker"} {
+		if err := sp.Start(context.Background(), name, runtime.Config{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := &config.City{
+		Agents:        []config.Agent{{Name: "mayor"}},
+		NamedSessions: []config.NamedSession{{Name: "warden", Template: "cherub-law.warden", Dir: "qcore"}},
+	}
+	registry := func() (map[string]string, error) { return nil, nil }
+	c := NewOrphanSessionsCheck(cfg, "test", "", sp, registry)
+	if r, want := c.Run(&CheckContext{}), []string{"stale-worker"}; !reflect.DeepEqual(r.Details, want) {
+		t.Fatalf("details = %v, want %v", r.Details, want)
+	}
+	if err := c.Fix(&CheckContext{CityPath: t.TempDir()}); err != nil {
+		t.Fatalf("Fix() error: %v", err)
+	}
+	if !sp.IsRunning(namedSeat) {
+		t.Errorf("configured named session %q was stopped by fix", namedSeat)
+	}
+	if sp.IsRunning("stale-worker") {
+		t.Error("orphan session still running after fix")
+	}
+}
+
 // A registry that cannot be read makes every bead-named session look orphaned;
 // Run warns without naming any, and Fix stops nothing.
 func TestOrphanSessionsCheck_UnreadableRegistryStopsNothing(t *testing.T) {

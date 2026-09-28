@@ -669,8 +669,11 @@ func NewOrphanSessionsCheck(cfg *config.City, cityName, sessionTemplate string, 
 }
 
 // expectedSessions returns every session name the city accounts for: each
-// configured agent's agent.SessionNameFor name and each open registry row's
-// session name. It reads the registry afresh, so a caller that lists the
+// configured agent's agent.SessionNameFor name, each configured named session's
+// runtime name, and each open registry row's session name. A named seat is
+// accounted for from config alone, so a registry that reads empty, or a seat
+// whose row is closed or missing, never makes a configured seat an orphan
+// (ga-n2f1ph). It reads the registry afresh, so a caller that lists the
 // running sessions first never takes a session whose row was written meanwhile
 // for an orphan.
 func (c *OrphanSessionsCheck) expectedSessions() (map[string]bool, error) {
@@ -681,6 +684,11 @@ func (c *OrphanSessionsCheck) expectedSessions() (map[string]bool, error) {
 	expected := make(map[string]bool, len(c.cfg.Agents)+len(registered))
 	for _, a := range c.cfg.Agents {
 		expected[agent.SessionNameFor(c.cityName, a.QualifiedName(), c.sessionTemplate)] = true
+	}
+	for i := range c.cfg.NamedSessions {
+		if identity := c.cfg.NamedSessions[i].QualifiedName(); identity != "" {
+			expected[config.NamedSessionRuntimeName(c.cityName, c.cfg.Workspace, identity)] = true
+		}
 	}
 	for sn := range registered {
 		expected[sn] = true
