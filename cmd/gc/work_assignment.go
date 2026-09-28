@@ -208,26 +208,35 @@ func excludeMailMessageBeads(items []beads.Bead) []beads.Bead {
 // This is deliberately a log line and not a bead event: gc-layer bead writes are
 // systematically eventless (measured ~4% evented), so an events-table row would
 // be an observability guarantee that is absent exactly when it is needed.
-func (w workAssignment) ReleaseWorkBead(item beads.Bead, runTargetFallback string, audit io.Writer, releasePath string) error {
-	return w.releaseWorkBead(item, runTargetFallback, false, audit, releasePath)
+//
+// guard is REQUIRED for the same reason (ga-9n8hjv, fence #1): when it names the
+// work as a named agent's, nothing is released. Assignee and status are left
+// exactly as they are and the release is PROPOSED on the bead instead (see
+// named_release_guard.go). A zero guard withholds every release.
+func (w workAssignment) ReleaseWorkBead(item beads.Bead, runTargetFallback string, guard namedReleaseGuard, audit io.Writer, releasePath string) error {
+	return w.releaseWorkBead(item, runTargetFallback, false, guard, audit, releasePath)
 }
 
 // ReleaseDetachedWorkBead is ReleaseWorkBead for a bead carrying gc.detached:
 // the release write also clears it, so the reopened bead never carries the
 // probe into its next claim.
-func (w workAssignment) ReleaseDetachedWorkBead(item beads.Bead, runTargetFallback string, audit io.Writer, releasePath string) error {
-	return w.releaseWorkBead(item, runTargetFallback, true, audit, releasePath)
+func (w workAssignment) ReleaseDetachedWorkBead(item beads.Bead, runTargetFallback string, guard namedReleaseGuard, audit io.Writer, releasePath string) error {
+	return w.releaseWorkBead(item, runTargetFallback, true, guard, audit, releasePath)
 }
 
 // releaseWorkBead is ReleaseWorkBead, clearing gc.detached in the same write
 // when clearDetached is set.
-func (w workAssignment) releaseWorkBead(item beads.Bead, runTargetFallback string, clearDetached bool, audit io.Writer, releasePath string) error {
+func (w workAssignment) releaseWorkBead(item beads.Bead, runTargetFallback string, clearDetached bool, guard namedReleaseGuard, audit io.Writer, releasePath string) error {
 	store := w.unwrapped()
 	if store == nil {
 		return nil
 	}
 	if audit == nil {
 		audit = io.Discard
+	}
+	if reason := guard.withholdReasonForBead(item); reason != "" {
+		_, err := proposeNamedRelease(store, item, reason, releasePath, audit)
+		return err
 	}
 	metadata := clearedSessionAffinityMetadata()
 	if clearDetached {

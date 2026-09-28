@@ -72,9 +72,8 @@ type releasePolicy struct {
 	statuses     []string // the claim statuses the path gives back
 	startedKeeps bool     // a started claim keeps the seat: nothing is released
 	// startedNamedKeeps keeps each claim the seat's own started records name
-	// (releaseSeat.keepsStarted) and each claim held under the seat's
-	// configured named identity (releaseSeat.keepsNamedIdentity); the rest
-	// are released.
+	// (releaseSeat.keepsStarted); the rest are released, except a named
+	// agent's, whose release is only proposed (releaseListed).
 	startedNamedKeeps bool
 	lane              laneRule
 	seatRoute         bool // the seat's route is the fallback, stamped on a routeless claim
@@ -152,10 +151,10 @@ var releaseAuditPaths = map[releaseWhy]string{
 // Why a claim was kept or failed.
 const (
 	keptStarted       = "started"
-	keptNamedIdentity = "named-identity" // held under the seat's configured named identity
 	keptUnservedRoute = "unserved-route"
 	keptMoved         = "moved"
-	keptDetachedHeld  = "detached-held" // its gc.detached probe did not attest the runtime dead
+	keptDetachedHeld  = "detached-held"          // its gc.detached probe did not attest the runtime dead
+	keptNamedProposed = "named-release-proposed" // ga-9n8hjv fence #1
 	failedBudget      = "budget"
 )
 
@@ -168,9 +167,6 @@ var errReleaseNoConfig = errors.New("release: no city config to judge routes by"
 type releaseSeat struct {
 	id, name, template string
 	fallback           string // the seat's own route (template, else agent_name)
-	// namedIdentity is the seat's configured_named_identity metadata, empty
-	// for a seat no named-session config backs.
-	namedIdentity string
 	// started is every claim the seat names as executing: its current bead
 	// and claim stamps and its started records. The killed-seat release (B1)
 	// keeps the seat's work when any of them is held.
@@ -184,12 +180,20 @@ type releaseSeat struct {
 	// recordedUnread: the work_started cell could not be read, so it may name
 	// any claim (PHASE1-2 §6.1: unreadable reads as every claim started).
 	recordedUnread bool
+	// named and alias are the seat's own named-session facts (metadata, so
+	// they hold with no config and for a removed agent): releaseListed builds
+	// the named-release guard from them (ga-9n8hjv fence #1). guard, when
+	// built, is a caller's guard that replaces that one (the orphan sweep's
+	// per-bead guard, the orphan close's session guard).
+	named bool
+	alias string
+	guard namedReleaseGuard
 }
 
 func releaseSeatOfBead(b beads.Bead) releaseSeat {
 	s := releaseSeat{
 		id: b.ID, name: b.Metadata["session_name"], template: b.Metadata["template"], fallback: retiredSessionFallbackRoute(b),
-		namedIdentity: strings.TrimSpace(b.Metadata[sessionpkg.NamedSessionIdentityMetadata]),
+		named: isNamedSessionBead(b) || strings.TrimSpace(b.Metadata[sessionpkg.NamedSessionIdentityMetadata]) != "", alias: b.Metadata["alias"],
 	}
 	s.nameStarted(b.Metadata[sessionpkg.CurrentBeadIDKey], b.Metadata[beadmeta.CurrentClaimBeadIDMetadataKey])
 	s.nameRecorded(startedClaimBead(b.Metadata[executionClaimStartedKey]))
@@ -200,7 +204,7 @@ func releaseSeatOfBead(b beads.Bead) releaseSeat {
 func releaseSeatOfInfo(info sessionpkg.Info) releaseSeat {
 	s := releaseSeat{
 		id: info.ID, name: info.SessionNameMetadata, template: info.Template, fallback: retiredSessionFallbackRouteInfo(info),
-		namedIdentity: sessionpkg.NamedSessionIdentityInfo(info),
+		named: isNamedSessionInfo(info) || strings.TrimSpace(info.ConfiguredNamedIdentity) != "", alias: info.Alias,
 	}
 	s.nameStarted(info.CurrentlyProcessingBeadID, info.CurrentClaimBeadID)
 	s.nameRecorded(startedClaimBead(info.ExecutionClaimStarted))
@@ -253,15 +257,6 @@ func (s *releaseSeat) nameWorkStarted(raw string) {
 // always has (gas-kg6).
 func (s releaseSeat) keepsStarted(b beads.Bead) bool {
 	return (s.recordedUnread || s.recorded[strings.TrimSpace(b.ID)]) && !beadmeta.HasDispatchHold(b.Labels)
-}
-
-// keepsNamedIdentity reports whether the drain-ack release keeps b because it
-// is assigned to the seat's configured named identity, on the same dispatch
-// hold exception as keepsStarted. It stays out of keepsStarted on purpose:
-// that one also decides whether a seat's own drain-ack is refused, and a
-// named seat holding only this kind of claim must still be able to ack.
-func (s releaseSeat) keepsNamedIdentity(b beads.Bead) bool {
-	return s.namedIdentity != "" && strings.TrimSpace(b.Assignee) == s.namedIdentity && !beadmeta.HasDispatchHold(b.Labels)
 }
 
 // startedClaimBead is the bead an execution_claim_started stamp names
@@ -375,13 +370,29 @@ func releaseListed(claims []seatWorkHit, why releaseWhy, seat releaseSeat, cfg *
 	if p.seatRoute {
 		fallback = seat.fallback
 	}
+	guard := seat.guard
+	if !guard.built {
+		guard = newNamedReleaseGuard(cfg, seat.id)
+		guard.sessionNamed = seat.named || guard.anyResolvesToNamedSession(seat.name, seat.alias)
+	}
 	for _, c := range mine {
 		if p.startedNamedKeeps && seat.keepsStarted(c.bead) {
 			keep(c, keptStarted)
 			continue
 		}
-		if p.startedNamedKeeps && seat.keepsNamedIdentity(c.bead) {
-			keep(c, keptNamedIdentity)
+		// A named agent's work is never released by a teardown or a sweep: the
+		// release is proposed (label and metadata on the bead, a WITHHELD audit
+		// line) and the claim stays assigned, so it is kept, not released
+		// (ga-9n8hjv fence #1). The guard sits ahead of every check that could
+		// release the claim, as it did at the carry's writers; only the
+		// started-claim keep above, which releases nothing, comes first.
+		if reason := guard.withholdReasonForBead(c.bead); reason != "" {
+			if _, err := proposeNamedRelease(c.store, c.bead, reason, releaseAuditPaths[why], log.Writer()); err != nil {
+				out.Failed = append(out.Failed, c)
+				out.Why[c.bead.ID] = err.Error()
+				continue
+			}
+			keep(c, keptNamedProposed)
 			continue
 		}
 		if route, served := releaseRoute(cfg, c.bead, fallback, p.lane); !served {
@@ -394,7 +405,7 @@ func releaseListed(claims []seatWorkHit, why releaseWhy, seat releaseSeat, cfg *
 			out.Why[c.bead.ID] = failedBudget
 			continue
 		}
-		switch kept, err := releaseServed(c, workAssignmentForStore(beads.WorkStore{Store: c.store}), p, fallback, releaseAuditPaths[why]); {
+		switch kept, err := releaseServed(c, workAssignmentForStore(beads.WorkStore{Store: c.store}), p, fallback, guard, releaseAuditPaths[why]); {
 		case kept != "":
 			keep(c, kept)
 		case err != nil:
@@ -417,7 +428,7 @@ func releaseListed(claims []seatWorkHit, why releaseWhy, seat releaseSeat, cfg *
 // into the claim's next assignment, where once its socket is gone it holds
 // the work for good. auditPath names the release path on the audit line a
 // release outside the pool writes.
-func releaseServed(c seatWorkHit, wa workAssignment, p releasePolicy, fallback, auditPath string) (string, error) {
+func releaseServed(c seatWorkHit, wa workAssignment, p releasePolicy, fallback string, guard namedReleaseGuard, auditPath string) (string, error) {
 	// The live re-read also requires the snapshot's routing inputs (the routed
 	// template, the canonical-root shape, gc.detached) to match, so a re-route
 	// the cache missed cannot release a live claim (ga-91tu1o).
@@ -431,15 +442,15 @@ func releaseServed(c seatWorkHit, wa workAssignment, p releasePolicy, fallback, 
 	}
 	clearDetached := strings.TrimSpace(c.bead.Metadata[detachedProbeMetadataKey]) != ""
 	if p.pool {
-		if !releaseOrphanedPoolAssignment(c.store, c.bead, clearDetached) {
+		if !releaseOrphanedPoolAssignment(c.store, c.bead, clearDetached, guard) {
 			return keptMoved, nil
 		}
 		return "", nil
 	}
 	if clearDetached {
-		return "", wa.ReleaseDetachedWorkBead(c.bead, fallback, log.Writer(), auditPath)
+		return "", wa.ReleaseDetachedWorkBead(c.bead, fallback, guard, log.Writer(), auditPath)
 	}
-	return "", wa.ReleaseWorkBead(c.bead, fallback, log.Writer(), auditPath)
+	return "", wa.ReleaseWorkBead(c.bead, fallback, guard, log.Writer(), auditPath)
 }
 
 // releaseRoute is the lane a released claim is demanded and claimed through,

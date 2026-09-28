@@ -252,7 +252,8 @@ func newAwakeInputFromSnapshotWithWorkSources(
 			blocked := wb.Status == "in_progress" && wb.IsBlocked != nil && *wb.IsBlocked
 			awakeWB := AwakeWorkBead{
 				ID: wb.ID, Assignee: a, Status: wb.Status, Ready: ready, Blocked: blocked,
-				WorkflowRoot: awakeWorkflowRoot(wb),
+				WorkflowRoot:    awakeWorkflowRoot(wb),
+				ReleaseProposed: releaseProposalPending(wb),
 			}
 			applyWakeBackoffMetadata(&awakeWB, wb.Metadata, wb.UpdatedAt)
 			input.WorkBeads = append(input.WorkBeads, awakeWB)

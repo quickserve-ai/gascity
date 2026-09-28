@@ -449,11 +449,11 @@ func TestDrainAckKeepsClaimsTheSeatStarted(t *testing.T) {
 // open and unassigned, so the release leaves a claim assigned to the seat's
 // configured named identity alone: status, assignee and routed_to unchanged.
 //
-// The exemption is exactly that identity. A claim the same named seat holds
-// under its session_name is released as before, and a seat with no
-// configured_named_identity (an ordinary pool worker) releases its claim. Kills
-// dropping the keep, widening it to session_name, and keying it on anything
-// but the seat's own metadata.
+// The keep covers every claim the named seat holds, under its session_name and
+// on a dispatch hold too: a teardown only PROPOSES the release of a named
+// agent's work (ga-9n8hjv fence #1). A seat with no configured_named_identity
+// (an ordinary pool worker) releases its claim. Kills dropping the guard and
+// keying it on anything but the seat's own metadata.
 func TestDrainAckKeepsConfiguredNamedIdentityClaims(t *testing.T) {
 	const namedIdentity = "frontend/refinery"
 	for _, c := range []struct {
@@ -464,9 +464,9 @@ func TestDrainAckKeepsConfiguredNamedIdentityClaims(t *testing.T) {
 		wantKept     bool
 	}{
 		{"claim under the configured named identity is kept", namedIdentity, namedIdentity, nil, true},
-		{"claim under the named seat's session_name is released", namedIdentity, "worker-1", nil, false},
+		{"claim under the named seat's session_name is kept", namedIdentity, "worker-1", nil, true},
 		{"pool worker without a named identity is released", "", "worker-1", nil, false},
-		{"dispatch-held claim under the named identity is released", namedIdentity, namedIdentity, []string{beadmeta.HoldMayorLabel}, false},
+		{"dispatch-held claim under the named identity is kept", namedIdentity, namedIdentity, []string{beadmeta.HoldMayorLabel}, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			work := splittest.NewWorkStore(t, "gc")
@@ -502,22 +502,21 @@ func TestDrainAckKeepsConfiguredNamedIdentityClaims(t *testing.T) {
 }
 
 // TestReleaseSeatReadsNamedIdentity: a release seat built off the session
-// bead and one built off the row's Info read the same configured named
-// identity, so a path that holds only the row keeps the same claims as the
-// drain-ack path that holds the bead. Kills either reader dropping the field.
+// bead and one built off the row's Info both read a configured named identity
+// as a named seat, so a path that holds only the row withholds the same
+// releases as the drain-ack path that holds the bead. Kills either reader
+// dropping the field.
 func TestReleaseSeatReadsNamedIdentity(t *testing.T) {
-	const namedIdentity = "frontend/refinery"
 	bead := drainAckSessionBead()
-	bead.Metadata[session.NamedSessionIdentityMetadata] = " " + namedIdentity + " "
-	for name, seat := range map[string]releaseSeat{
-		"Info": releaseSeatOfInfo(sessionInfoFromBead(bead)),
-		"bead": releaseSeatOfBead(bead),
-	} {
-		if !seat.keepsNamedIdentity(beads.Bead{Assignee: namedIdentity}) {
-			t.Errorf("%s seat does not keep a claim assigned to %q", name, namedIdentity)
-		}
-		if seat.keepsNamedIdentity(beads.Bead{Assignee: "worker-1"}) {
-			t.Errorf("%s seat keeps a claim assigned to its session_name", name)
+	for _, identity := range []string{"", " frontend/refinery "} {
+		bead.Metadata[session.NamedSessionIdentityMetadata] = identity
+		for name, seat := range map[string]releaseSeat{
+			"Info": releaseSeatOfInfo(sessionInfoFromBead(bead)),
+			"bead": releaseSeatOfBead(bead),
+		} {
+			if want := identity != ""; seat.named != want {
+				t.Errorf("%s seat with named identity %q: named = %v, want %v", name, identity, seat.named, want)
+			}
 		}
 	}
 }

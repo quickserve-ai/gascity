@@ -203,6 +203,14 @@ type AwakeWorkBead struct {
 	// on this bead. Carried through for observability; escalation-threshold
 	// judgment lives in the role prompt, not here.
 	WakeBackoffCount int
+	// ReleaseProposed is true when a session teardown withheld this bead's
+	// release because it is a named agent's work, and the proposal is still
+	// pending for a judge (ga-9n8hjv, fence #1). The bead keeps its owner, but
+	// its fate is the judge's, so it is not wake demand. Without this a named
+	// seat that drain-acks while holding a claim (the claim is now kept, where
+	// it used to be released) is re-woken by that same claim, drain-acks again,
+	// and loops. Clearing the proposal restores demand.
+	ReleaseProposed bool
 }
 
 // AwakeDecision is the output for a single session.
@@ -1074,11 +1082,15 @@ func sessionHasCertParkedWork(workBeads []AwakeWorkBead, named []AwakeNamedSessi
 
 // workBeadHasAwakeDemand reports whether a work bead currently contributes
 // awake demand: it must be in_progress and unblocked, or open and Ready, AND
-// must not be suppressed by an in-effect WakeBackoffUntil. The backoff check
+// must not be suppressed by a pending release proposal (ReleaseProposed) or an
+// in-effect WakeBackoffUntil. The backoff check
 // mirrors the QuarantinedUntil suppression on AwakeSessionBead (see
 // ComputeAwakeSet's "Quarantine suppression" step) — same shape, applied to
 // the work bead instead of the session bead. See ga-7fldxz.2.
 func workBeadHasAwakeDemand(bead AwakeWorkBead, now time.Time) bool {
+	if bead.ReleaseProposed {
+		return false
+	}
 	var ready bool
 	switch bead.Status {
 	case "in_progress":
