@@ -68,6 +68,7 @@ go_test(
         "agent_blocked_test.go",
         "agent_info_test.go",
         "agent_name_taken_test.go",
+        "agent_start_timeout_test.go",
         "agentname_test.go",
         "attach_live_windows_test.go",
         "attach_test.go",
