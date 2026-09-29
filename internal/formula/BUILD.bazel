@@ -86,6 +86,7 @@ go_test(
         "//internal/testenv",
         "//internal/testfixtures/reviewworkflows",
         "//internal/testutil",
+        "@com_github_burntsushi_toml//:toml",
     ],
 )
 
