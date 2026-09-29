@@ -145,6 +145,18 @@ func activeMidSessionDialog(content string) (midSessionDialog, bool) {
 	return midSessionDialog{}, false
 }
 
+// MidSessionDialogOnScreen names the mid-session machine dialog that
+// DismissMidSessionDialogs would clear on content, or returns "" when there is
+// none. It applies the same match and tail-anchor rule, so a caller that
+// refuses to type into prompts meant for a person (the tmux nudge guard,
+// ga-ubfc7j) can let exactly these dialogs through to their dismissal.
+func MidSessionDialogOnScreen(content string) string {
+	if dialog, ok := activeMidSessionDialog(content); ok {
+		return dialog.name
+	}
+	return ""
+}
+
 // lastNonBlankLine returns the final line of content that is not blank after
 // trailing whitespace-only lines are ignored. tmux capture-pane pads the
 // visible screen with blank rows to the pane bottom, so the active bottom
