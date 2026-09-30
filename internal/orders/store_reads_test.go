@@ -198,41 +198,6 @@ func assertSweepQueryShape(t *testing.T, name string, queries []beads.ListQuery,
 			t.Fatalf("%s query[%d].Sort = %q, want SortCreatedAsc (the caller's close budget must drain the oldest jam)", name, i, q.Sort)
 		}
 	}
-
-	// The two SWEEP readers are the ones that were NOT Live (ga-v5vnyp): they read
-	// through the controller's CachingStore, whose city-scope snapshot had been
-	// frozen for 43h and never contained the dispatcher-written tracking beads at
-	// all. They returned zero rows every 30s, silently, while the Live open-work
-	// gate saw the same beads and held the orders shut.
-	spy.queries = nil
-	if _, err := st.StaleOpenRuns(time.Now()); err != nil {
-		t.Fatalf("StaleOpenRuns(): %v", err)
-	}
-	assertAllLive(t, "StaleOpenRuns", spy.queries)
-	assertOldestFirst(t, "StaleOpenRuns", spy.queries)
-
-	spy.queries = nil
-	if _, err := st.OrphanedOpenRuns(); err != nil {
-		t.Fatalf("OrphanedOpenRuns(): %v", err)
-	}
-	assertAllLive(t, "OrphanedOpenRuns", spy.queries)
-	assertOldestFirst(t, "OrphanedOpenRuns", spy.queries)
-}
-
-// assertOldestFirst pins the close-budget ordering. Both sweep readers feed a
-// bounded close budget (orderTrackingSweepCloseBudget), so the order the rows
-// come back in decides WHICH stale beads get closed. Anything but oldest-first
-// lets a genuinely jammed old bead be starved indefinitely by newer ones.
-func assertOldestFirst(t *testing.T, name string, queries []beads.ListQuery) {
-	t.Helper()
-	if len(queries) == 0 {
-		t.Fatalf("%s issued no List query", name)
-	}
-	for i, q := range queries {
-		if q.Sort != beads.SortCreatedAsc {
-			t.Fatalf("%s query[%d].Sort = %v, want SortCreatedAsc (budgeted closes must drain oldest-first)", name, i, q.Sort)
-		}
-	}
 }
 
 // TestStaleOpenRunsKeepsInProgressAndExcludesClosed pins the two status

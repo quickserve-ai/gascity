@@ -4250,11 +4250,11 @@ func (t *Tmux) nudgeSession(
 				// ga-ubfc7j: recovery runs for seconds; a person who attaches
 				// in that time may replace the staged draft with their own, so
 				// every recovery submit needs the session still detached.
-				recoverSubmit := func() error {
+				recoverSubmit := func(attempt int) error {
 					if t.sessionClientCount(session) != 0 {
 						return errRecoveryNoLongerDetached
 					}
-					return sendSubmit()
+					return sendSubmit(attempt)
 				}
 				switch recoverStagedDraft(sawIdle, recoverSubmit, wake, observe, time.Sleep) {
 				case stagedDraftSubmittedBusy:

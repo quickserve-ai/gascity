@@ -242,7 +242,7 @@ func RecipientRoutesFromInfo(info Info) []string {
 func (s *Store) ListClosedByNamedIdentity(identity string) ([]Info, error) {
 	identity = strings.TrimSpace(identity)
 	store := s.beadStore()
-	if identity == "" || store == nil {
+	if identity == "" || store.Store == nil {
 		return nil, nil
 	}
 	rows, err := mailboxMatchesByMetadata(store, NamedSessionIdentityMetadata, identity, "closed")

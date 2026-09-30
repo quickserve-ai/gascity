@@ -61,14 +61,6 @@ func replyToRetiredSession(t *testing.T, store beads.Store, p *Provider, retired
 	return reply, next
 }
 
-func messageIDs(msgs []mail.Message) []string {
-	ids := make([]string, 0, len(msgs))
-	for _, m := range msgs {
-		ids = append(ids, m.ID)
-	}
-	return ids
-}
-
 func containsMessage(msgs []mail.Message, id string) bool {
 	for _, m := range msgs {
 		if m.ID == id {
@@ -80,7 +72,7 @@ func containsMessage(msgs []mail.Message, id string) bool {
 
 func TestNamedSeatInboxSurfacesReplyToItsClosedSession(t *testing.T) {
 	store := beads.NewMemStore()
-	p := New(store)
+	p := newTestProvider(store)
 
 	reply, next := replyToRetiredSession(t, store, p,
 		namedSeatSessionMetadata("rig/seat", "rig--seat"),
@@ -149,7 +141,7 @@ func TestNamedSeatInboxSurfacesReplyToItsClosedSession(t *testing.T) {
 // identity still reaches its closed sessions' mail.
 func TestNamedSeatInboxFindsPredecessorsByIdentityNotAlias(t *testing.T) {
 	store := beads.NewMemStore()
-	p := New(store)
+	p := newTestProvider(store)
 	seat := namedSeatSessionMetadata("rig/seat", "rig--seat")
 	seat["alias"] = "seat-alias"
 
@@ -166,7 +158,7 @@ func TestNamedSeatInboxFindsPredecessorsByIdentityNotAlias(t *testing.T) {
 
 func TestNamedSeatInboxLeavesAnotherSeatsClosedSessionMail(t *testing.T) {
 	store := beads.NewMemStore()
-	p := New(store)
+	p := newTestProvider(store)
 
 	otherReply, _ := replyToRetiredSession(t, store, p,
 		namedSeatSessionMetadata("rig/other", "rig--other"),
@@ -187,7 +179,7 @@ func TestNamedSeatInboxLeavesAnotherSeatsClosedSessionMail(t *testing.T) {
 // workers, and a reply to the retired worker is not the new worker's mail.
 func TestPoolInboxDoesNotSurfaceReplyToClosedSessionUnderReusedAlias(t *testing.T) {
 	store := beads.NewMemStore()
-	p := New(store)
+	p := newTestProvider(store)
 
 	reply, next := replyToRetiredSession(t, store, p,
 		poolSessionMetadata("rig/pool.worker", "rig--pool__worker-1"),
@@ -213,7 +205,7 @@ func TestPoolInboxDoesNotSurfaceReplyToClosedSessionUnderReusedAlias(t *testing.
 
 func TestNamedSeatInboxLeavesPredecessorMailOlderThanTheWindow(t *testing.T) {
 	store := beads.NewMemStore()
-	p := New(store)
+	p := newTestProvider(store)
 
 	reply, next := replyToRetiredSession(t, store, p,
 		namedSeatSessionMetadata("rig/seat", "rig--seat"),
