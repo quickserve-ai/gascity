@@ -2242,7 +2242,7 @@ gc handoff [subject] [message] [flags]
 |------|------|---------|-------------|
 | `--auto` | bool |  | Send handoff mail without requesting restart (for PreCompact hooks) |
 | `--force` | bool |  | destroy a target even when it has live background subagents |
-| `--from` | string |  | sender identity for --target (default: as gc mail send; --from human sends as the operator) |
+| `--from` | string |  | sender identity for --target (default: as gc mail send; refused when none; --from human sends as the operator) |
 | `--hook-format` | string |  | format hook output for a provider |
 | `--json` | bool |  | emit JSON summary |
 | `--key` | string |  | idempotency key: while the op journal records this command (its [ops] gate is auto or require), rerunning with the same key reports the first run's outcome instead of acting again, also from the restarted session if the first run closed its op before the restart stopped it; the key covers neither the subject nor the message, so a rerun under it sends no mail whatever they say; ignored when the gate is off (default: a new key each run) |
@@ -2919,8 +2919,8 @@ Use --notify to request a recipient turn after replying. In a managed city,
 it can request a wake for a non-running recipient.
 Unread mail alone does not request a wake.
 Use -s/--subject for the reply subject and -m/--message for the reply body.
---from overrides the sender, resolved as for gc mail send (--from human
-replies as the operator).
+The sender defaults as for gc mail send; with no identity the reply is
+refused, and --from overrides it (--from human replies as the operator).
 
 ```
 gc mail reply <id> [-s subject] [-m body] [flags]
@@ -2928,7 +2928,7 @@ gc mail reply <id> [-s subject] [-m body] [flags]
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
-| `--from` | string |  | sender identity (default: as gc mail send) |
+| `--from` | string |  | sender identity (default: as gc mail send; refused when none) |
 | `--json` | bool |  | emit JSONL result |
 | `-m`, `--message` | string |  | reply body text |
 | `--notify` | bool |  | request a recipient turn (including a managed wake if not running), even with earlier unread mail |
@@ -2939,7 +2939,9 @@ gc mail reply <id> [-s subject] [-m body] [flags]
 Send a message to a session alias or human.
 
 Creates a message bead addressed to the recipient. The sender defaults
-to $GC_SESSION_ID, $GC_ALIAS, $GC_AGENT, or "human". Use --notify to request
+to $GC_SESSION_ID, $GC_ALIAS, $GC_AGENT, or, in an order run,
+order:&lt;scope&gt;/&lt;name&gt;. With none of those and no --from the send is refused;
+--from human sends as the operator. Use --notify to request
 a recipient turn after sending. In a managed city, it can request a wake for
 a non-running recipient. Unread mail alone does not request a wake.
 Use --from to override the sender identity.
@@ -2978,7 +2980,7 @@ gc mail send worker -s "disk warning" --dedup "disk-warn:hq"
 |------|------|---------|-------------|
 | `--all` | bool |  | broadcast to all live sessions (excludes sender and human) |
 | `--dedup` | string |  | suppress the send while a live message with this dedup key is in the same mailbox (provider permitting) |
-| `--from` | string |  | sender identity (default: $GC_SESSION_ID, $GC_ALIAS, $GC_AGENT, or "human") |
+| `--from` | string |  | sender identity (default: $GC_SESSION_ID, $GC_ALIAS, $GC_AGENT, or the order run; refused when none) |
 | `--json` | bool |  | emit JSONL result |
 | `-m`, `--message` | string |  | message body text |
 | `--notify` | bool |  | request a recipient turn (including a managed wake if not running), even with earlier unread mail |

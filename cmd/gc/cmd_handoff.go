@@ -126,7 +126,7 @@ or ID. Subject is required unless --auto is set.`,
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "emit JSON summary")
 	cmd.Flags().BoolVar(&force, "force", false, "destroy a target even when it has live background subagents")
 	addOpKeyFlag(cmd, &key, handoffOpKeyNote)
-	cmd.Flags().StringVar(&from, "from", "", "sender identity for --target (default: as gc mail send; --from human sends as the operator)")
+	cmd.Flags().StringVar(&from, "from", "", "sender identity for --target (default: as gc mail send; refused when none; --from human sends as the operator)")
 	return cmd
 }
 
