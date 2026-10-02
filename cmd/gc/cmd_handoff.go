@@ -26,6 +26,7 @@ func newHandoffCmd(stdout, stderr io.Writer) *cobra.Command {
 	var jsonOut bool
 	var force bool
 	var key string
+	var from string
 	cmd := &cobra.Command{
 		Use:   "handoff [subject] [message]",
 		Short: "Send handoff mail and restart controller-managed sessions",
@@ -111,7 +112,7 @@ or ID. Subject is required unless --auto is set.`,
 				out = io.Discard
 			}
 			if cmdHandoff(handoffRun{
-				args: args, target: target, auto: auto, hookFormat: hookFormat, force: force,
+				args: args, target: target, from: from, auto: auto, hookFormat: hookFormat, force: force,
 				key: key, asJSON: jsonOut, stdout: out, jsonOut: stdout, stderr: stderr,
 			}) != 0 {
 				return errExit
@@ -125,6 +126,7 @@ or ID. Subject is required unless --auto is set.`,
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "emit JSON summary")
 	cmd.Flags().BoolVar(&force, "force", false, "destroy a target even when it has live background subagents")
 	addOpKeyFlag(cmd, &key, handoffOpKeyNote)
+	cmd.Flags().StringVar(&from, "from", "", "sender identity for --target (default: as gc mail send; --from human sends as the operator)")
 	return cmd
 }
 
@@ -196,6 +198,7 @@ func cmdHandoff(run handoffRun) int {
 type handoffRun struct {
 	args       []string
 	target     string
+	from       string // --from, the sender of a --target handoff
 	auto       bool
 	hookFormat string
 	force      bool
@@ -224,7 +227,11 @@ func runHandoff(run handoffRun) (int, handoffOpFields) {
 			fmt.Fprintln(stderr, "gc handoff: --auto cannot be used with --target") //nolint:errcheck // best-effort stderr
 			return 1, handoffOpFields{}
 		}
-		return cmdHandoffRemoteWithForce(args, target, force, stdout, stderr), handoffOpFields{}
+		return cmdHandoffRemoteFrom(args, target, run.from, force, stdout, stderr), handoffOpFields{}
+	}
+	if strings.TrimSpace(run.from) != "" {
+		fmt.Fprintln(stderr, "gc handoff: --from needs --target (a self-handoff mails as the session)") //nolint:errcheck // best-effort stderr
+		return 1, handoffOpFields{}
 	}
 
 	current, err := currentSessionRuntimeTarget()
@@ -288,10 +295,10 @@ func runHandoff(run handoffRun) (int, handoffOpFields) {
 // cmdHandoffRemote sends handoff mail to a remote session and kills its runtime.
 // Returns immediately (non-blocking). The reconciler restarts the target.
 func cmdHandoffRemote(args []string, target string, stdout, stderr io.Writer) int {
-	return cmdHandoffRemoteWithForce(args, target, false, stdout, stderr)
+	return cmdHandoffRemoteFrom(args, target, "", false, stdout, stderr)
 }
 
-func cmdHandoffRemoteWithForce(args []string, target string, force bool, stdout, stderr io.Writer) int {
+func cmdHandoffRemoteFrom(args []string, target, from string, force bool, stdout, stderr io.Writer) int {
 	cityPath, err := resolveCity()
 	if err != nil {
 		fmt.Fprintf(stderr, "gc handoff: %v\n", err) //nolint:errcheck // best-effort stderr
@@ -318,7 +325,13 @@ func cmdHandoffRemoteWithForce(args []string, target string, force bool, stdout,
 	sessStore := cliSessionStore(store, cfg, cityPath)
 	// See cmdHandoff: the message bead is ClassMessaging and routes on its own.
 	msgStore := cliMailStore(store, cfg, cityPath).Store
-	sender, ok := resolveDefaultMailSenderForCommand(cityPath, cfg, sessStore, stderr, "gc handoff")
+	var sender string
+	var ok bool
+	if from = strings.TrimSpace(from); from != "" {
+		sender, ok = resolveExplicitMailSender(mailCityRosterFor(cfg, cityPath), cityPath, cfg, sessStore, from, nil, stderr, "gc handoff")
+	} else {
+		sender, ok = resolveDefaultMailSenderForCommand(cityPath, cfg, sessStore, stderr, "gc handoff")
+	}
 	if !ok {
 		return 1
 	}
