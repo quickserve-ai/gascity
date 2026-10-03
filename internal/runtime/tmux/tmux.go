@@ -4111,6 +4111,9 @@ func (t *Tmux) nudgeSession(
 	if err := sendText(ctx, target, message, t.cfg.NudgeReadyTimeout); err != nil {
 		return err
 	}
+	// Placeholder provenance, before the debounce (ga-da5vmz).
+	owner := &draftOwner{message: message}
+	t.noteDraft(owner, session, target)
 
 	// 3. Wait for paste to complete (tested, required). Kimi's TUI can take
 	// longer to accept large pasted prompts in detached panes.
@@ -4168,8 +4171,8 @@ func (t *Tmux) nudgeSession(
 	// Every submit is preceded by a look for a permission prompt: Enter on
 	// one picks its highlighted option (see nudgePromptGuard.refused). Every
 	// submit, first or re-sent, also carries the ownership check (ga-da5vmz);
-	// resendGate's first read records our paste placeholder in owner.
-	owner := &draftOwner{message: message}
+	// resendGate's first read fills in our paste placeholder if the
+	// provenance read showed an empty composer.
 	sendSubmit := func(attempt int) error {
 		keys := submitKeys
 		if attempt > 0 {
@@ -4387,9 +4390,13 @@ func (t *Tmux) NudgePane(pane, message string) error {
 	if err := t.sendKeysLiteralWithRetry(context.Background(), pane, message, t.cfg.NudgeReadyTimeout); err != nil {
 		return err
 	}
+	// The submit below is owner-checked as NudgeSession's is (ga-da5vmz).
+	owner := &draftOwner{message: message}
+	t.noteDraft(owner, pane, pane)
 
 	// 2. Wait 500ms for paste to complete (tested, required)
 	time.Sleep(500 * time.Millisecond)
+	t.noteDraft(owner, pane, pane)
 
 	// 3. See NudgeSession for why Escape is provider-specific.
 	if t.shouldSendEscapeBeforeEnter(pane) {
@@ -4413,7 +4420,7 @@ func (t *Tmux) NudgePane(pane, message string) error {
 		if attempt > 0 {
 			keys = nudgeSubmitRetryKeySequence(submitKeys)
 		}
-		if err := t.sendNudgeSubmitSequence(context.Background(), pane, keys); err != nil {
+		if err := t.sendNudgeSubmitSequenceOwning(context.Background(), pane, pane, keys, owner); err != nil {
 			if errors.Is(err, ErrNudgeDeferredHumanPrompt) {
 				return err
 			}
