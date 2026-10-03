@@ -1683,7 +1683,12 @@ go_test(
         "cwd_fallback_guard_test.go",
         "dead_assignee_event_test.go",
         "dead_assignee_repair_test.go",
+<<<<<<< HEAD
         "demand_claimed_work_test.go",
+||||||| parent of 9fbf97bcb6 (ci: list demand_closed_root_cache_test.go in BUILD.bazel (ga-b2oxyf.1))
+=======
+        "demand_closed_root_cache_test.go",
+>>>>>>> 9fbf97bcb6 (ci: list demand_closed_root_cache_test.go in BUILD.bazel (ga-b2oxyf.1))
         "demand_closed_root_test.go",
         "demand_cross_store_gate_test.go",
         "demand_divergence_test.go",
