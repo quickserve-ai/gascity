@@ -3141,6 +3141,7 @@ func tryDeliverQueuedNudgesByPoller(target nudgeTarget, store, sessStore beads.S
 		relErr := releaseQueuedNudgeClaims(target.cityPath, queuedNudgeIDs(items))
 		return false, errors.Join(bookkeepErr, relErr)
 	}
+	submitAt := time.Now()
 	result, err := handle.Nudge(context.Background(), sessionActor(session.ActorAgent, target.cityPath), worker.NudgeRequest{
 		Text:          msg,
 		Delivery:      delivery,
@@ -3205,9 +3206,10 @@ func tryDeliverQueuedNudgesByPoller(target nudgeTarget, store, sessStore beads.S
 			// not run through failedQueuedNudge's attempt-counting/dead-letter
 			// path — that would re-inject the same reminder on the next pass.
 			stampLastNudgeDeliveredAt(deliverySessFront, target.sessionID, time.Now())
+			markErr := stampClaudePromptOnDelivery(target, submitAt)
 			logErr := recordNudgeDelivery(target, items, msg, nudgeDeliveryOutcomeDeliveredUnobserved, "")
 			ackErr := ackQueuedNudgesWithOutcome(target.cityPath, queuedNudgeIDs(items), "injected_unobserved", "", "provider-nudge-return")
-			return true, errors.Join(bookkeepErr, logErr, ackErr)
+			return true, errors.Join(bookkeepErr, logErr, ackErr, markErr)
 		}
 		logErr := recordNudgeDelivery(target, items, msg, nudgeDeliveryOutcomeFailed, err.Error())
 		if recErr := recordQueuedNudgeFailureWithStore(target.cityPath, beads.NudgesStore{Store: deliveryStore}, queuedNudgeIDs(items), err, time.Now()); recErr != nil {
@@ -3225,8 +3227,9 @@ func tryDeliverQueuedNudgesByPoller(target nudgeTarget, store, sessStore beads.S
 	}
 	telemetry.RecordNudge(context.Background(), target.agentKey(), nil)
 	stampLastNudgeDeliveredAt(deliverySessFront, target.sessionID, time.Now())
+	markErr := stampClaudePromptOnDelivery(target, submitAt)
 	logErr := recordNudgeDelivery(target, items, msg, nudgeDeliveryOutcomeDelivered, "")
-	return true, errors.Join(bookkeepErr, logErr, ackQueuedNudges(target.cityPath, queuedNudgeIDs(items)))
+	return true, errors.Join(bookkeepErr, logErr, ackQueuedNudges(target.cityPath, queuedNudgeIDs(items)), markErr)
 }
 
 // fenceMissProvesLaunchGone reports whether err, a fenced send's miss
@@ -3275,45 +3278,61 @@ func pollerSessionIdleEnough(target nudgeTarget, sp runtime.Provider, quiescence
 // on reading, the fresh reading the decision shares with its other points
 // (the op lane's look); nil takes one for this decision alone.
 func pollerSessionIdleEnoughOn(target nudgeTarget, sp runtime.Provider, quiescence time.Duration, obs worker.LiveObservation, reading *runtime.ShadowReading) bool {
+	idle, _ := pollerSessionIdleDecision(target, sp, quiescence, obs, reading)
+	return idle
+}
+
+// pollerSessionIdleDecision is pollerSessionIdleEnoughOn that also reports
+// whether the yes came from the claude transcript path, which the caller must
+// re-check right before it types (ga-megheo; queuedNudgeGate.admit).
+func pollerSessionIdleDecision(target nudgeTarget, sp runtime.Provider, quiescence time.Duration, obs worker.LiveObservation, reading *runtime.ShadowReading) (idle, viaTranscript bool) {
 	programShadowDecideForTarget(target)
-	deliver := pollerSessionQuietEnough(target, sp, quiescence, obs)
+	idle, viaTranscript = pollerSessionQuietDecision(target, sp, quiescence, obs)
 	if target.sessionName == "" || sp == nil {
-		return deliver
+		return idle, viaTranscript
 	}
 	if reading == nil {
 		reading = runtime.NewShadowReading(sp, target.sessionName)
 	}
 	scrape := runtime.ProgramVerdictNoHold
-	if !deliver {
+	if !idle {
 		scrape = runtime.ProgramVerdictHold
 	}
 	reading.Compare(target.sessionID, target.providerFamily(), runtime.ProgramPointQueuedDelivery, scrape, time.Now(), runtime.ProgramHoldVerdict)
-	return deliver
+	return idle, viaTranscript
 }
 
-// pollerSessionQuietEnough is pollerSessionIdleEnough's verdict.
-func pollerSessionQuietEnough(target nudgeTarget, sp runtime.Provider, quiescence time.Duration, obs worker.LiveObservation) bool {
+// pollerSessionQuietDecision is pollerSessionIdleDecision's verdict.
+func pollerSessionQuietDecision(target nudgeTarget, sp runtime.Provider, quiescence time.Duration, obs worker.LiveObservation) (idle, viaTranscript bool) {
 	if quiescence <= 0 {
-		return true
+		return true, false
 	}
 	if obs.LastActivity != nil && !obs.LastActivity.IsZero() {
-		return time.Since(*obs.LastActivity) >= quiescence
+		if time.Since(*obs.LastActivity) >= quiescence {
+			return true, false
+		}
+		// Fresh pane output does not mean a claude seat is mid-turn: a
+		// background task's timer redraws every second after the main turn
+		// ends. Trust the seat's transcript only when it definitely says the
+		// turn ended; every other case stays not-idle (ga-megheo).
+		ended := claudeTranscriptSaysTurnEnded(target, sp)
+		return ended, ended
 	}
 	if pollerCanDeliverWithoutActivitySignal(target, sp) {
-		return true
+		return true, false
 	}
 	if target.sessionName == "" {
-		return false
+		return false, false
 	}
 	waiter, ok := sp.(runtime.IdleWaitProvider)
 	if !ok {
-		return false
+		return false, false
 	}
 	// The poller may take up to the quiescence window to exit while this
 	// runtime idle check is in progress.
 	ctx, cancel := context.WithTimeout(context.Background(), quiescence)
 	defer cancel()
-	return waiter.WaitForIdle(ctx, target.sessionName, quiescence) == nil
+	return waiter.WaitForIdle(ctx, target.sessionName, quiescence) == nil, false
 }
 
 // queuedNudgeGate is the quiescence gate's answer for one delivery pass
@@ -3325,6 +3344,9 @@ type queuedNudgeGate struct {
 	// starved, if that is what opened the gate; zero when the session was
 	// quiet.
 	starvedAsOf time.Time
+	// viaTranscript is set when a claude seat's transcript, not a quiet pane,
+	// opened the gate: admit reads it again right before the send (ga-megheo).
+	viaTranscript bool
 	// dropOnly is set when the gate opened only for a claim that would
 	// dead-letter a stale startup turn and deliver nothing: the pass hands
 	// back anything its claim took after all.
@@ -3333,7 +3355,10 @@ type queuedNudgeGate struct {
 
 // admit is the gate's answer, right before the send, for delivery, the items
 // the pass's claim gave it: whether they go, and how. A gate the session's
-// quiet opened sends any delivery on the default path. A gate a starvation
+// quiet opened sends any delivery on the default path; one a claude
+// transcript opened does so only while the transcript still says the turn
+// ended, since the queue and store work since the gate's look may have let a
+// new turn start (ga-megheo). A gate a starvation
 // opened sends only a delivery that has starved itself, so a younger delivery
 // never goes on an older one's starvation, and looks at the leaf's turn again
 // first (starvedQueuedNudgeBypass): its own look came before the claim and
@@ -3341,6 +3366,9 @@ type queuedNudgeGate struct {
 // running then held the pass. A look that fails holds it too, and err says
 // why.
 func (g queuedNudgeGate) admit(target nudgeTarget, sp runtime.Provider, delivery []queuedNudge) (worker.NudgeDelivery, bool, error) {
+	if g.viaTranscript && !claudeTranscriptSaysTurnEnded(target, sp) {
+		return "", false, nil
+	}
 	if g.starvedAsOf.IsZero() {
 		return worker.NudgeDeliveryDefault, true, nil
 	}
@@ -3369,8 +3397,8 @@ func (g queuedNudgeGate) admit(target nudgeTarget, sp runtime.Provider, delivery
 // undone, that turn would read as due work on every tick until the session
 // idled.
 func queuedNudgeGateFor(target nudgeTarget, sp runtime.Provider, quiescence time.Duration, obs worker.LiveObservation, now time.Time) (queuedNudgeGate, error) {
-	if pollerSessionIdleEnough(target, sp, quiescence, obs) {
-		return queuedNudgeGate{open: true}, nil
+	if idle, viaTranscript := pollerSessionIdleDecision(target, sp, quiescence, obs, nil); idle {
+		return queuedNudgeGate{open: true, viaTranscript: viaTranscript}, nil
 	}
 	launch := nudgeLaunchReader(target, sp)
 	batch, err := queuedNudgeNextBatch(target, launch, now)
