@@ -3270,6 +3270,9 @@ func stampLastNudgeDeliveredAt(sessFront *session.Store, sessionID string, t tim
 // Under the program-status shadow switch the verdict is recorded beside the
 // record's hold (queued_delivery) on a reading of the record taken fresh
 // with the decision; the verdict returned is today's alone.
+// pollerSessionIdleEnough is the yes/no view of pollerSessionIdleDecision.
+//
+//nolint:unparam // production passes its quiescence to pollerSessionIdleDecision; only tests call this, all with 3s
 func pollerSessionIdleEnough(target nudgeTarget, sp runtime.Provider, quiescence time.Duration, obs worker.LiveObservation) bool {
 	return pollerSessionIdleEnoughOn(target, sp, quiescence, obs, nil)
 }
