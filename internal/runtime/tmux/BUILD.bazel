@@ -91,6 +91,7 @@ go_test(
         "background_work_test.go",
         "busy_trust_test.go",
         "claude_background_stop_test.go",
+        "claude_busy_indicator_test.go",
         "claude_interrupt_test.go",
         "codex_background_stop_test.go",
         "codex_stop_turn_test.go",
