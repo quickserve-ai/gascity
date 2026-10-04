@@ -193,13 +193,14 @@ func filterAssignedWorkBeadsForPoolDemand(
 		return assignedWorkBeads, assignedWorkStoreRefs
 	}
 	claimRefs := assignedWorkRelocatedClaimRefs(cityPath, cfg, leading)
-	return filterAssignedWorkBeadsForPoolDemandAt(cfg, cityPath, claimRefs, sessionInfos, assignedWorkBeads, assignedWorkStoreRefs, wakeReady, time.Now().UTC())
+	return filterAssignedWorkBeadsForPoolDemandAt(cfg, cityPath, claimRefs, sessionInfos, assignedWorkBeads, assignedWorkStoreRefs, time.Now().UTC(), wakeReady)
 }
 
 // filterAssignedWorkBeadsForPoolDemandAt is filterAssignedWorkBeadsForPoolDemand
 // with the claim refs (assignedWorkRelocatedClaimRefs) resolved and the clock
 // read by the caller, so it does no I/O: the v2 allocator calls it inside its
-// pure pass.
+// pure pass. wakeReady is as for filterAssignedWorkBeadsForPoolDemand; nil
+// keeps every row.
 //
 // It returns the kept beads plus their store refs, index-aligned, so the
 // caller can resolve store-scoped wake-demand readiness
@@ -213,8 +214,8 @@ func filterAssignedWorkBeadsForPoolDemandAt(
 	sessionInfos []sessionpkg.Info,
 	assignedWorkBeads []beads.Bead,
 	assignedWorkStoreRefs []string,
-	wakeReady *poolWakeReadiness,
 	now time.Time,
+	wakeReady *poolWakeReadiness,
 ) ([]beads.Bead, []string) {
 	if len(assignedWorkBeads) == 0 || len(assignedWorkStoreRefs) == 0 {
 		return assignedWorkBeads, assignedWorkStoreRefs

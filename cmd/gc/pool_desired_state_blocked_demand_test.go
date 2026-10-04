@@ -449,7 +449,7 @@ func TestPoolWakeReadinessNamesEachWithheldRowOnce(t *testing.T) {
 	}
 	wakeReady := newPoolWakeReadiness(nil, work, workStores, workRefs, &stderr)
 	for pass := 1; pass <= 2; pass++ {
-		if kept := filterAssignedWorkBeadsForPoolDemand(cfg, "", store, nil, work, workRefs, wakeReady); len(kept) != 0 {
+		if kept, _ := filterAssignedWorkBeadsForPoolDemand(cfg, "", store, nil, work, workRefs, wakeReady); len(kept) != 0 {
 			t.Fatalf("pass %d kept %v, want blocked step %s withheld", pass, kept, stepID)
 		}
 	}
@@ -473,7 +473,7 @@ func TestPoolWakeReadinessNamesEachWithheldRowOnce(t *testing.T) {
 	wakeReady = newPoolWakeReadiness(nil, work, workStores, workRefs, &stderr)
 	// The census can capture a ready orphan twice (the open-routed pass and the
 	// ready handoff probe); demand dedupes per template, so only presence counts.
-	kept := filterAssignedWorkBeadsForPoolDemand(cfg, "", store, nil, work, workRefs, wakeReady)
+	kept, _ := filterAssignedWorkBeadsForPoolDemand(cfg, "", store, nil, work, workRefs, wakeReady)
 	if !slices.ContainsFunc(kept, func(b beads.Bead) bool { return b.ID == stepID }) {
 		t.Fatalf("kept %v once the blocker closed, want step %s", kept, stepID)
 	}
@@ -529,7 +529,7 @@ func TestPoolWakeReadinessDoesNotNameAnUnreachableRow(t *testing.T) {
 		t.Fatalf("fixture invalid: the gate would keep blocked step %s, so this test cannot tell a veto from a drop", step.ID)
 	}
 
-	if kept := filterAssignedWorkBeadsForPoolDemand(cfg, cityPath, mem, nil, work, []string{""}, wakeReady); len(kept) != 0 {
+	if kept, _ := filterAssignedWorkBeadsForPoolDemand(cfg, cityPath, mem, nil, work, []string{""}, wakeReady); len(kept) != 0 {
 		t.Fatalf("kept %v, want step %s dropped: its store is not reachable from %s", kept, step.ID, template)
 	}
 	if records := withheldRecords(stderr.String()); len(records) != 0 {
@@ -775,7 +775,7 @@ func TestPoolWakeReadinessKeepsDemandForElapsedDeferral(t *testing.T) {
 				t.Fatalf("newPoolWakeReadiness = %+v, want a verdict armed for the city store — without one this test cannot fail", wakeReady)
 			}
 
-			poolWork := filterAssignedWorkBeadsForPoolDemand(cfg, "", mem, nil, work, workRefs, wakeReady)
+			poolWork, _ := filterAssignedWorkBeadsForPoolDemand(cfg, "", mem, nil, work, workRefs, wakeReady)
 			states := ComputePoolDesiredStatesWithDemandTraced(cfg, poolWork, nil, nil, nil, nil)
 			if got := PoolDesiredCounts(states)[poolWakeTemplate]; got < 1 {
 				t.Fatalf("poolDesired[%s] = %d for orphaned row %s with an elapsed defer_until and no blocker, want >= 1: the seat's ready read serves it", poolWakeTemplate, got, row.ID)
