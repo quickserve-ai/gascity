@@ -1780,6 +1780,7 @@ go_test(
         "dolt_init_wait_test.go",
         "dolt_leak_guard_mntns_test.go",
         "dolt_leak_helper_test.go",
+        "dolt_lifecycle_lock_test.go",
         "dolt_lifecycle_race_test.go",
         "dolt_mode_configstate_test.go",
         "dolt_port_live_test.go",
@@ -3027,6 +3028,7 @@ go_test(
         "@net_pgregory_rapid//:rapid",
         "@org_golang_x_mod//module",
         "@org_golang_x_mod//semver",
+        "@org_golang_x_sys//unix",
     ] + select({
         "@rules_go//go/platform:aix": [
             "//internal/fsyncprobe",
