@@ -6256,9 +6256,10 @@ func idlePromptPrefix(configured string) string {
 // snapshotPaneIdle takes one observation of the session's pane and reports
 // whether it currently shows a ready prompt with no active-processing
 // indicator (ClassifyIdlePane), resolving the session's configured
-// ready-prompt prefix first. held is a pane at that prompt that a person is
-// using: it shows a human prompt or an unsent human draft, even detached, so
-// it is not idle (pl-9pye). It is the entry point for single-observation
+// ready-prompt prefix first. held is a pane at that prompt that is a person's:
+// a question or approval on any pane, or an unsent draft while a client is
+// attached (classifyLifecycleHumanPrompt), so it is not idle (pl-9pye). It is
+// the entry point for single-observation
 // callers (SnapshotIdle); WaitForIdle also serves nudge submission, so it
 // keeps the boundary-only reading, and polls snapshotPaneIdleWithPrefix
 // directly so its loop does not re-exec tmux show-environment on every 200ms
@@ -6373,8 +6374,8 @@ func PaneShowsIdlePrompt(lines []string, promptPrefix string) bool {
 // [runtime.ErrIdleIndeterminate], as [runtime.ErrIdlePendingChoice] when the
 // pane is parked on a numbered menu (ClassifyIdlePane); a busy capture whose
 // family cannot be read (busyTrustFamily) is an error, as a failed capture
-// is. A pane at its ready prompt that holds a human prompt or an unsent human
-// draft reads (false, nil) for every family (pl-9pye): the content clock must
+// is. A pane at its ready prompt that a person holds (snapshotPaneIdle)
+// reads (false, nil) for every family (pl-9pye): the content clock must
 // not count a session a person is typing in as idle. A session that has gone
 // away is reported as an error, not as idle.
 func (t *Tmux) SnapshotIdle(session string) (bool, error) {

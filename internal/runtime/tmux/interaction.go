@@ -723,8 +723,8 @@ func (d *approvalDedup) clear(session string) {
 // question's Prompt is its question text, bounded, and its Options are the
 // labels Respond picks with action QuestionSelectAction: none on a page an
 // option's key does not answer (multi-select, option previews), which is
-// answered in the terminal, as free text and chat are. Any other human prompt
-// or unsent human draft (classifyLifecycleHumanPrompt) is a terminal-only
+// answered in the terminal, as free text and chat are. Any other prompt
+// a person holds (classifyLifecycleHumanPrompt) is a terminal-only
 // interaction, Kind "human-input", which Respond refuses (pl-9pye).
 // Returns nil with no error if nothing is pending.
 func (t *Tmux) Pending(name string) (*runtime.PendingInteraction, error) {
