@@ -765,7 +765,7 @@ func (t *Tmux) Pending(name string) (*runtime.PendingInteraction, error) {
 	approval := dialog.approval
 	if approval == nil {
 		t.approvalDedup().clear(name)
-		reason := t.classifyLifecycleHumanPrompt(name, strings.Split(dialog.paneText, "\n"), t.resolveIdlePromptPrefix(name))
+		reason := t.classifyLifecycleHumanPrompt(name, name, strings.Split(dialog.paneText, "\n"), t.resolveIdlePromptPrefix(name))
 		if reason != "" {
 			hash := sha256.Sum256([]byte(dialog.paneText))
 			return &runtime.PendingInteraction{

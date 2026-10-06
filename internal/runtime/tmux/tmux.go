@@ -6270,7 +6270,7 @@ func (t *Tmux) snapshotPaneIdle(session string) (idle, held bool, err error) {
 		return false, false, err
 	}
 	idle, err = ClassifyIdlePane(lines, prefix)
-	if idle && t.classifyLifecycleHumanPrompt(session, lines, prefix) != "" {
+	if idle && t.classifyLifecycleHumanPrompt(session, session, lines, prefix) != "" {
 		return false, true, nil
 	}
 	return idle, false, err
