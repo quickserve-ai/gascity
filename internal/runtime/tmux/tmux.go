@@ -6255,12 +6255,25 @@ func idlePromptPrefix(configured string) string {
 
 // snapshotPaneIdle takes one observation of the session's pane and reports
 // whether it currently shows a ready prompt with no active-processing
-// indicator, resolving the session's configured ready-prompt prefix first. It
-// is the entry point for single-observation callers (SnapshotIdle); WaitForIdle
-// resolves the prefix once and polls snapshotPaneIdleWithPrefix directly so its
-// loop does not re-exec tmux show-environment on every 200ms tick.
-func (t *Tmux) snapshotPaneIdle(session string) (bool, error) {
-	return t.snapshotPaneIdleWithPrefix(session, t.resolveIdlePromptPrefix(session))
+// indicator (ClassifyIdlePane), resolving the session's configured
+// ready-prompt prefix first. held is a pane at that prompt that a person is
+// using: it shows a human prompt or an unsent human draft, even detached, so
+// it is not idle (pl-9pye). It is the entry point for single-observation
+// callers (SnapshotIdle); WaitForIdle also serves nudge submission, so it
+// keeps the boundary-only reading, and polls snapshotPaneIdleWithPrefix
+// directly so its loop does not re-exec tmux show-environment on every 200ms
+// tick.
+func (t *Tmux) snapshotPaneIdle(session string) (idle, held bool, err error) {
+	prefix := t.resolveIdlePromptPrefix(session)
+	lines, err := t.CapturePaneLines(session, promptObservationLines)
+	if err != nil {
+		return false, false, err
+	}
+	idle, err = ClassifyIdlePane(lines, prefix)
+	if idle && t.classifyLifecycleHumanPrompt(session, lines, prefix) != "" {
+		return false, true, nil
+	}
+	return idle, false, err
 }
 
 // resolveIdlePromptPrefix reads the session's configured ready-prompt prefix,
@@ -6350,8 +6363,8 @@ func PaneShowsIdlePrompt(lines []string, promptPrefix string) bool {
 }
 
 // SnapshotIdle reports whether the named session is at an idle interactive
-// boundary right now — a ready prompt with no active-processing indicator — in
-// a single non-blocking observation. It implements
+// boundary right now — a ready prompt with no active-processing indicator or
+// human prompt/draft — in a single non-blocking observation. It implements
 // [runtime.IdleSnapshotProvider]: (false, nil) means the capture contains a
 // busy-indicator string (see snapshotPaneIdleWithPrefix) and the session's
 // provider family is one whose busy reading this leaf trusts
@@ -6360,10 +6373,13 @@ func PaneShowsIdlePrompt(lines []string, promptPrefix string) bool {
 // [runtime.ErrIdleIndeterminate], as [runtime.ErrIdlePendingChoice] when the
 // pane is parked on a numbered menu (ClassifyIdlePane); a busy capture whose
 // family cannot be read (busyTrustFamily) is an error, as a failed capture
-// is. A session that has gone away is reported as an error, not as idle.
+// is. A pane at its ready prompt that holds a human prompt or an unsent human
+// draft reads (false, nil) for every family (pl-9pye): the content clock must
+// not count a session a person is typing in as idle. A session that has gone
+// away is reported as an error, not as idle.
 func (t *Tmux) SnapshotIdle(session string) (bool, error) {
-	idle, err := t.snapshotPaneIdle(session)
-	if err != nil || idle {
+	idle, held, err := t.snapshotPaneIdle(session)
+	if err != nil || idle || held {
 		return idle, err
 	}
 	// The family resolves only on a busy reading.

@@ -723,7 +723,9 @@ func (d *approvalDedup) clear(session string) {
 // question's Prompt is its question text, bounded, and its Options are the
 // labels Respond picks with action QuestionSelectAction: none on a page an
 // option's key does not answer (multi-select, option previews), which is
-// answered in the terminal, as free text and chat are.
+// answered in the terminal, as free text and chat are. Any other human prompt
+// or unsent human draft (classifyLifecycleHumanPrompt) is a terminal-only
+// interaction, Kind "human-input", which Respond refuses (pl-9pye).
 // Returns nil with no error if nothing is pending.
 func (t *Tmux) Pending(name string) (*runtime.PendingInteraction, error) {
 	dialog, err := t.dialogInPane(name)
@@ -763,6 +765,15 @@ func (t *Tmux) Pending(name string) (*runtime.PendingInteraction, error) {
 	approval := dialog.approval
 	if approval == nil {
 		t.approvalDedup().clear(name)
+		reason := t.classifyLifecycleHumanPrompt(name, strings.Split(dialog.paneText, "\n"), t.resolveIdlePromptPrefix(name))
+		if reason != "" {
+			hash := sha256.Sum256([]byte(dialog.paneText))
+			return &runtime.PendingInteraction{
+				RequestID: fmt.Sprintf("%s%x", humanPromptRequestPrefix, hash[:8]),
+				Kind:      "human-input",
+				Prompt:    "Complete the pending human interaction in the terminal.",
+			}, nil
+		}
 		return nil, nil
 	}
 
@@ -890,12 +901,16 @@ func questionMetadata(q *parsedQuestion) map[string]string {
 	return metadata
 }
 
-// paneDialog is the dialog a pane's input belongs to: at most one field is set.
-// A pane has one input owner, and a live question is the newer of the two, so
+// paneDialog is the dialog a pane's input belongs to: at most one of question
+// and approval is set. A pane has one input owner, and a live question is the newer of the two, so
 // an approval above it is stale and is not reported.
 type paneDialog struct {
 	question *parsedQuestion
 	approval *parsedApproval
+	// paneText is the capture both were read from, which Pending reads for a
+	// terminal-only human interaction when neither shows (pl-9pye), so that
+	// reading costs no second capture.
+	paneText string
 }
 
 // dialogInPane reads target's agent pane once for the dialog that owns its
@@ -912,17 +927,17 @@ func (t *Tmux) dialogInPane(target string) (paneDialog, error) {
 		return paneDialog{}, err
 	}
 	if q := parseQuestionDialog(strings.Split(strings.ReplaceAll(paneText, "\r", ""), "\n")); q != nil {
-		return paneDialog{question: q}, nil
+		return paneDialog{question: q, paneText: paneText}, nil
 	}
 	approval := parseApprovalPrompt(paneText)
 	if approval == nil || !approval.Codex {
-		return paneDialog{approval: approval}, nil
+		return paneDialog{approval: approval, paneText: paneText}, nil
 	}
 	pane, err := t.capturePaneWithGeometry(resolved)
 	if err != nil {
 		return paneDialog{}, err
 	}
-	return paneDialog{approval: parseApprovalCapture(pane)}, nil
+	return paneDialog{approval: parseApprovalCapture(pane), paneText: paneText}, nil
 }
 
 // approvalInPane returns the approval prompt target's agent pane shows, or
@@ -971,6 +986,10 @@ var (
 	respondVerifyTimeout  = 10 * time.Second
 )
 
+// humanPromptRequestPrefix marks a terminal-only human interaction Pending
+// reports (pl-9pye): Respond refuses it, since only the terminal can answer.
+const humanPromptRequestPrefix = "tmux-human-"
+
 // Respond sends the appropriate keystroke to the tmux pane to approve or deny
 // a pending tool approval, then verifies the prompt was consumed.
 //
@@ -991,6 +1010,9 @@ func (t *Tmux) Respond(name string, response runtime.InteractionResponse) error 
 // respond is Respond; its keys run under ctx, so inside a fenced operation
 // (Provider.RespondFenced) they go through the pane guard.
 func (t *Tmux) respond(ctx context.Context, name string, response runtime.InteractionResponse) error {
+	if strings.HasPrefix(response.RequestID, humanPromptRequestPrefix) {
+		return runtime.ErrInteractionUnsupported
+	}
 	preVerify := func(err error) error {
 		if errors.Is(err, ErrSessionNotFound) {
 			return fmt.Errorf("pre-verify capture failed: %w: %w", runtime.ErrSessionNotFound, err)
