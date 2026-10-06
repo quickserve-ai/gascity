@@ -184,7 +184,10 @@ func startManagedDoltSQLServerWithScopeWatchdogEnv(cityPath, configFile, logFile
 			return managedDoltPIDStartIdentityMatches(watchdogPID, watchdogTicks, watchdogIdentity)
 		})
 		_ = cmd.Wait()
-		return managedDoltStartedProcess{}, err
+		// ga-7yjvin: the watchdog started, so a dolt sql-server may exist (it
+		// leads its own process group and can outlive the SIGTERM above). A
+		// caller must not start another one on the same data dir.
+		return managedDoltStartedProcess{}, managedDoltStartRefusedError{fmt.Errorf("%w; a dolt sql-server may have been spawned", err)}
 	}
 	go func() { _ = cmd.Wait() }()
 	return managedDoltStartedProcess{
