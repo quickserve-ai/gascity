@@ -153,6 +153,12 @@ concurrency:
 permissions:
   contents: read
 
+# Fork carry (pl-axh9, fork #198): upstream's fork-repository rule (the header)
+# runs every job a fork needs on ubuntu-latest in mode local. The carry adds
+# only what that rule leaves out: a step that needs a Blacksmith host inside a
+# job the fork runs is upstream only, by `github.repository ==
+# 'gastownhall/gascity'` in its `if:`. TestBazelWorkflowForkRunnerRule holds
+# every job, including one upstream adds later, to the runner rule.
 jobs:
   rbe:
     name: execution mode
@@ -626,7 +632,11 @@ jobs:
       # would skip ("tmux not installed") rather than run.
       - name: Host tools for locally run integration tests
         if: (matrix.lane == 'integration-packages' || matrix.lane == 'integration-packages-realtime' || matrix.lane == 'integration-smoke') && (needs.rbe.outputs.mode == 'cache' || needs.rbe.outputs.mode == 'local' || steps.bazel-fallback.outcome == 'success')
+        # Fork carry (ga-azybk8 class, as setup-gascity-ubuntu): drop the
+        # third-party apt sources nothing here installs from; a bad index on
+        # any of them fails the whole update.
         run: |
+          sudo rm -f /etc/apt/sources.list.d/google-chrome* /etc/apt/sources.list.d/microsoft-prod*
           sudo apt-get update -qq
           sudo apt-get install -y -qq tmux lsof openssh-client
 
@@ -1744,7 +1754,7 @@ jobs:
 
       - name: Measure this Blacksmith host against the PR's manifest
         id: measure
-        if: steps.host.outputs.measure == 'true' || steps.pins.outputs.pin-changed == 'true'
+        if: (steps.host.outputs.measure == 'true' || steps.pins.outputs.pin-changed == 'true') && github.repository == 'gastownhall/gascity'
         env:
           WORKER_MODE: measure
           RBE_WORKER_DIR: ${{ steps.rbe-worker.outputs.dir }}

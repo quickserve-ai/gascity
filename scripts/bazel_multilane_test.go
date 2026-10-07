@@ -1675,7 +1675,9 @@ func TestBazelWorkerHostFetchAlwaysRuns(t *testing.T) {
 	if !ok {
 		t.Fatalf("worker-host: no %q step", "Measure this Blacksmith host against the PR's manifest")
 	}
-	wantMeasureIf := "steps.host.outputs.measure == 'true' || steps.pins.outputs.pin-changed == 'true'"
+	// Fork carry (pl-axh9): the measurement needs a Blacksmith host, so it is
+	// upstream only (bazel.yml's fork runner rule).
+	wantMeasureIf := "(steps.host.outputs.measure == 'true' || steps.pins.outputs.pin-changed == 'true') && github.repository == 'gastownhall/gascity'"
 	if measure.If != wantMeasureIf {
 		t.Errorf("worker-host measure step: if %q, want %q", measure.If, wantMeasureIf)
 	}
