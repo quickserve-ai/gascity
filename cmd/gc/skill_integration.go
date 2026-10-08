@@ -64,6 +64,16 @@ var (
 	legacyStage2RuntimeNames = map[string]bool{"": true, "tmux": true, "herdr": true}
 )
 
+// stage1DeliversToWorkDir reports whether stage 1 delivers the agent's
+// skills to a session whose working directory is workDir: the runtime is
+// stage-1 eligible and workDir is the agent's scope root, the directory
+// stage 1 writes. The prompt's skills appendix and stage 1's opt-in
+// delivery both decide by this one predicate.
+func stage1DeliversToWorkDir(rt materializationRuntime, agent *config.Agent, workDir, cityPath string, rigs []config.Rig) bool {
+	return canStage1Materialize(rt, agent) &&
+		canonicaliseFilePath(workDir, cityPath) == agentScopeRoot(agent, cityPath, rigs)
+}
+
 // canStage1Materialize reports whether stage-1 skill/MCP materialization
 // (supervisor-tick-level writes into the agent's scope root) should run for
 // this agent. Stage 1 happens in the gc controller process on the host
@@ -219,9 +229,10 @@ func effectiveAgentProviderFamily(agent *config.Agent, workspaceProvider string,
 }
 
 // effectiveSkillsForAgent returns the post-precedence desired skill set
-// for one agent. Returns nil when the agent's effective provider has
-// no vendor sink, when no catalog produced any entries, or when the
-// agent is nil.
+// for one agent: the shared catalog, the opt-in skills its opt_in_skills
+// selects, and its agent-local skills. Returns nil when the agent's
+// effective provider has no vendor sink, when no catalog produced any
+// entries, or when the agent is nil.
 //
 // Agent-catalog load failures are logged to stderr (matching the
 // city-catalog pattern in newAgentBuildParams) so a permissions
@@ -254,7 +265,7 @@ func effectiveSkillsForAgent(city *materialize.CityCatalog, agent *config.Agent,
 	if city != nil {
 		sharedCatalog = *city
 	}
-	desired := materialize.EffectiveSet(sharedCatalog, agentCat)
+	desired := materialize.EffectiveSet(sharedCatalog.WithOptIn(agent.OptInSkills), agentCat)
 	if len(desired) == 0 {
 		return nil
 	}
@@ -309,7 +320,9 @@ func effectiveInjectAssignedSkills(agent *config.Agent) bool {
 
 // buildAssignedSkillsPromptFragment renders a markdown appendix that
 // lists every skill the agent sees, partitioned into (assigned-to-this-
-// agent, shared-with-the-current-scope). The goal is that agents
+// agent, shared-with-the-current-scope). Assigned skills are the agent's
+// agent-local skills and the opt-in skills its opt_in_skills selects.
+// The goal is that agents
 // sharing a scope-root sink (multiple city-scoped agents, multiple
 // rig-scoped agents on the same rig) can tell which skills are their
 // specialisation vs which are the shared set — the materialiser
@@ -331,7 +344,7 @@ func buildAssignedSkillsPromptFragment(
 	if agent == nil {
 		return ""
 	}
-	var shared []materialize.SkillEntry
+	var shared, optIn []materialize.SkillEntry
 	if city != nil {
 		// Exclude entries that the agent-local catalog overrides —
 		// the agent's own entry wins precedence and will appear in
@@ -346,8 +359,16 @@ func buildAssignedSkillsPromptFragment(
 			}
 			shared = append(shared, e)
 		}
+		// The opt-in skills this agent selected are assigned to it,
+		// not shared with its scope.
+		for _, e := range city.OptedIn(agent.OptInSkills) {
+			if _, shadowed := byAgentName[e.Name]; shadowed {
+				continue
+			}
+			optIn = append(optIn, e)
+		}
 	}
-	if len(shared) == 0 && len(agentCat.Entries) == 0 {
+	if len(shared) == 0 && len(agentCat.Entries) == 0 && len(optIn) == 0 {
 		return ""
 	}
 
@@ -356,9 +377,10 @@ func buildAssignedSkillsPromptFragment(
 	fmt.Fprintf(&b, "You are `%s`. The following skills are materialized in your provider's skill directory and load automatically — you don't need to invoke anything extra.\n\n", //nolint:errcheck // fmt.Fprintf into a strings.Builder never errors
 		agent.QualifiedName())
 
-	if len(agentCat.Entries) > 0 {
+	if len(agentCat.Entries) > 0 || len(optIn) > 0 {
 		b.WriteString("### Assigned to you\n\n")
 		writeSkillBullets(&b, agentCat.Entries, "")
+		writeSkillBullets(&b, optIn, "origin")
 		b.WriteString("\n")
 	}
 
