@@ -162,17 +162,11 @@ func planStage1SkillMaterialization(cityPath string, cfg *config.City, stderr io
 		created, relinked, removed, stubs map[string]bool
 	}
 	sinks := make(map[string]*sinkPlan)
-	for _, req := range stage1SkillRequests(cityPath, cfg, stderr) {
-		req.Request.DryRun = true
-		res, err := materialize.Run(req.Request)
-		if err != nil {
-			fmt.Fprintf(stderr, "gc: stage-1 materialize-skills for agent %q at %s: %v\n", req.Agent, req.Request.SinkDir, err) //nolint:errcheck // best-effort stderr
-			continue
-		}
-		plan := sinks[req.Request.SinkDir]
+	_ = stage1SkillPass(cityPath, cfg, stderr, func(sinkDir string, res materialize.Result) {
+		plan := sinks[sinkDir]
 		if plan == nil {
 			plan = &sinkPlan{created: map[string]bool{}, relinked: map[string]bool{}, removed: map[string]bool{}, stubs: map[string]bool{}}
-			sinks[req.Request.SinkDir] = plan
+			sinks[sinkDir] = plan
 		}
 		for _, name := range res.Created {
 			plan.created[name] = true
@@ -186,7 +180,7 @@ func planStage1SkillMaterialization(cityPath string, cfg *config.City, stderr io
 		for _, name := range res.LegacyMigrated {
 			plan.stubs[name] = true
 		}
-	}
+	})
 	dirs := make([]string, 0, len(sinks))
 	for dir := range sinks {
 		dirs = append(dirs, dir)

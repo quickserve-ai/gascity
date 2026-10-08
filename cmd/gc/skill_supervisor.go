@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"sort"
 
 	"github.com/gastownhall/gascity/internal/config"
 	"github.com/gastownhall/gascity/internal/doctor"
@@ -25,56 +26,33 @@ import (
 // root; acp runs in-process and doesn't read from it). Hybrid is
 // per-session-routed; conservatively ineligible until v0.15.2.
 //
+// Agents with the same scope root and provider family share one sink
+// directory, so the pass groups agents by sink and runs the
+// materializer once per sink with the union of what those agents want.
+// A pass per agent would let each agent prune the agent-local skills
+// another agent wrote, since the sink's ownership manifest marks every
+// gc-written link as prunable by any later pass.
+//
 // Catalog load happens once per scope per call and feeds every
-// agent's materialization in this tick. Per-agent errors
-// (LoadAgentCatalog, MaterializeAgent) are logged to stderr and do
-// not abort the pass — the supervisor should continue reconciling
-// every other agent. Shared-catalog load failures are also logged and
-// then downgraded to an empty shared desired set, while preserving
-// owned-root cleanup so stale gc-managed symlinks can still be pruned.
+// agent's materialization in this tick. Per-agent and per-sink errors
+// (LoadAgentCatalog, Run) are logged to stderr and do not abort the
+// pass — the supervisor should continue reconciling every other sink.
+// Shared-catalog load failures are also logged and then downgraded to
+// an empty shared desired set, while preserving owned-root cleanup so
+// stale gc-managed symlinks can still be pruned.
 func runStage1SkillMaterialization(cityPath string, cfg *config.City, stderr io.Writer) error {
+	return stage1SkillPass(cityPath, cfg, stderr, nil)
+}
+
+// stage1SkillPass is the pass runStage1SkillMaterialization documents. With a
+// nil plan it writes. Otherwise it is a dry run (planStage1SkillMaterialization):
+// it writes nothing, hands plan each sink's result instead of reporting skips
+// and warnings, and leaves the skip log alone. Both go through the same sinks,
+// so the preview cannot differ from the pass.
+func stage1SkillPass(cityPath string, cfg *config.City, stderr io.Writer, plan func(sinkDir string, res materialize.Result)) error {
 	if cfg == nil {
 		return nil
 	}
-	skipPass := stage1SkillSkipLog.beginPass(cityPath)
-	defer skipPass.finish()
-
-	for _, req := range stage1SkillRequests(cityPath, cfg, stderr) {
-		res, merr := materialize.Run(req.Request)
-		if merr != nil {
-			skipPass.markIncomplete(req.Agent)
-			fmt.Fprintf(stderr, "gc: stage-1 materialize-skills for agent %q at %s: %v\n", //nolint:errcheck // best-effort stderr
-				req.Agent, req.Request.SinkDir, merr)
-			continue
-		}
-		for _, s := range res.Skipped {
-			// A skip is the standing outcome for user content at a sink
-			// path; report it once per episode, not on every pass
-			// (skill_skip_log.go).
-			msg := fmt.Sprintf("gc: agent %q skipped skill %q at %s — %s", req.Agent, s.Name, s.Path, s.Reason)
-			if skipPass.shouldReport(req.Agent, s.Path, msg) {
-				fmt.Fprintln(stderr, msg) //nolint:errcheck // best-effort stderr
-			}
-		}
-		for _, w := range res.Warnings {
-			fmt.Fprintf(stderr, "gc: agent %q stage-1 materialize warning: %s\n", //nolint:errcheck // best-effort stderr
-				req.Agent, w)
-		}
-	}
-	return nil
-}
-
-// stage1SkillRequest is one agent's stage-1 skill materialization pass.
-type stage1SkillRequest struct {
-	Agent   string
-	Request materialize.Request
-}
-
-// stage1SkillRequests builds the stage-1 skill pass of every eligible agent,
-// in config order, loading each scope's shared catalog once. Catalog load
-// errors are logged and degrade as runStage1SkillMaterialization documents.
-// Both the real pass and the dry-run plan run exactly these requests.
-func stage1SkillRequests(cityPath string, cfg *config.City, stderr io.Writer) []stage1SkillRequest {
 	catalogs := make(map[string]materialize.CityCatalog)
 	loadCatalog := func(rigName string) materialize.CityCatalog {
 		if cat, ok := catalogs[rigName]; ok {
@@ -101,8 +79,15 @@ func stage1SkillRequests(cityPath string, cfg *config.City, stderr io.Writer) []
 		return cat
 	}
 
-	var reqs []stage1SkillRequest
+	skipLog := stage1SkillSkipLog
+	if plan != nil {
+		skipLog = &skillSkipLog{}
+	}
+	skipPass := skipLog.beginPass(cityPath)
+	defer skipPass.finish()
+
 	rt := cityMaterializationRuntime(cfg, cityPath)
+	sinks := make(map[string]*stage1Sink)
 	for i := range cfg.Agents {
 		agent := &cfg.Agents[i]
 		if !canStage1Materialize(rt, agent) {
@@ -125,7 +110,6 @@ func stage1SkillRequests(cityPath string, cfg *config.City, stderr io.Writer) []
 
 		rigName := agentRigScopeName(agent, cfg.Rigs)
 		cityCat := loadCatalog(rigName)
-		desired := materialize.EffectiveSet(cityCat, agentCat)
 
 		// Resolve the agent's scope root to an absolute path. Use the
 		// un-canonicalized form here so the materializer writes into
@@ -137,28 +121,172 @@ func stage1SkillRequests(cityPath string, cfg *config.City, stderr io.Writer) []
 		if !filepath.IsAbs(scopeRoot) {
 			scopeRoot = filepath.Join(cityPath, scopeRoot)
 		}
-		sinkDir := filepath.Join(scopeRoot, vendor)
+		sinkDir := filepath.Clean(filepath.Join(scopeRoot, vendor))
 
-		owned := append([]string{}, cityCat.OwnedRoots...)
-		if agentCat.OwnedRoot != "" {
-			owned = append(owned, agentCat.OwnedRoot)
+		sink := sinks[sinkDir]
+		if sink == nil {
+			sink = newStage1Sink()
+			sinks[sinkDir] = sink
 		}
-		if len(desired) == 0 && len(owned) == 0 {
+		sink.add(agent.QualifiedName(), cityCat, agentCat)
+	}
+
+	sinkDirs := make([]string, 0, len(sinks))
+	for dir := range sinks {
+		sinkDirs = append(sinkDirs, dir)
+	}
+	sort.Strings(sinkDirs)
+	for _, dir := range sinkDirs {
+		sink := sinks[dir]
+		if len(sink.conflicts) > 0 {
+			for _, c := range sink.conflicts {
+				fmt.Fprintf(stderr, "gc: stage-1 materialize-skills at %s: %s; leaving the sink unchanged\n", dir, c) //nolint:errcheck // best-effort stderr
+			}
+			sink.markIncomplete(skipPass)
+			continue
+		}
+		desired := sink.desired()
+		if len(desired) == 0 && len(sink.owned) == 0 {
 			continue
 		}
 
-		reqs = append(reqs, stage1SkillRequest{
-			Agent: agent.QualifiedName(),
-			Request: materialize.Request{
-				SinkDir:          sinkDir,
-				Desired:          desired,
-				OwnedRoots:       owned,
-				LegacyNames:      materialize.LegacyStubNames(),
-				LegacyOwnedRoots: materialize.LegacyOwnedRootsFor(cityPath),
-			},
+		res, merr := materialize.Run(materialize.Request{
+			SinkDir:          dir,
+			Desired:          desired,
+			OwnedRoots:       sink.owned,
+			LegacyNames:      materialize.LegacyStubNames(),
+			LegacyOwnedRoots: materialize.LegacyOwnedRootsFor(cityPath),
+			DryRun:           plan != nil,
 		})
+		if merr != nil {
+			sink.markIncomplete(skipPass)
+			fmt.Fprintf(stderr, "gc: stage-1 materialize-skills at %s: %v\n", dir, merr) //nolint:errcheck // best-effort stderr
+			continue
+		}
+		if plan != nil {
+			plan(dir, res)
+			continue
+		}
+		for _, s := range res.Skipped {
+			// A skip is the standing outcome for user content at a sink
+			// path; report it once per episode, not on every pass
+			// (skill_skip_log.go). It is reported once per sink, under
+			// the first agent that wants the skill.
+			agent := sink.wantedBy(s.Name)
+			msg := fmt.Sprintf("gc: agent %q skipped skill %q at %s — %s", agent, s.Name, s.Path, s.Reason)
+			if skipPass.shouldReport(agent, s.Path, msg) {
+				fmt.Fprintln(stderr, msg) //nolint:errcheck // best-effort stderr
+			}
+		}
+		for _, w := range res.Warnings {
+			fmt.Fprintf(stderr, "gc: stage-1 materialize warning at %s: %s\n", dir, w) //nolint:errcheck // best-effort stderr
+		}
 	}
-	return reqs
+	return nil
+}
+
+// stage1SinkWant is one skill a shared sink must hold, with the first
+// agent (in config order) that asked for it.
+type stage1SinkWant struct {
+	entry materialize.SkillEntry
+	agent string
+}
+
+// stage1Sink accumulates, for one sink directory, the union of the
+// skills wanted by every agent that materializes into it, and the union
+// of the gc-managed roots those agents may prune under. Shared-catalog
+// and agent-local entries are kept apart so the overlay in desired is
+// the same precedence materialize.EffectiveSet applies to one agent.
+type stage1Sink struct {
+	agents    []string
+	shared    map[string]stage1SinkWant
+	local     map[string]stage1SinkWant
+	owned     []string
+	ownedSeen map[string]bool
+	conflicts []string
+}
+
+func newStage1Sink() *stage1Sink {
+	return &stage1Sink{
+		shared:    make(map[string]stage1SinkWant),
+		local:     make(map[string]stage1SinkWant),
+		ownedSeen: make(map[string]bool),
+	}
+}
+
+// add merges one agent's shared and agent-local catalogs into the sink.
+func (s *stage1Sink) add(agent string, city materialize.CityCatalog, local materialize.AgentCatalog) {
+	s.agents = append(s.agents, agent)
+	for _, e := range city.Entries {
+		s.want(s.shared, agent, e)
+	}
+	for _, e := range local.Entries {
+		s.want(s.local, agent, e)
+	}
+	for _, root := range city.OwnedRoots {
+		s.addOwned(root)
+	}
+	s.addOwned(local.OwnedRoot)
+}
+
+// want records that agent wants entry e, in the shared or the
+// agent-local class. A name wanted from one source by several agents is
+// wanted once. Two sources for one name in the same class are a
+// conflict: the sink holds one link per name, and choosing between them
+// would silently drop the other agent's skill.
+func (s *stage1Sink) want(class map[string]stage1SinkWant, agent string, e materialize.SkillEntry) {
+	prev, ok := class[e.Name]
+	if !ok {
+		class[e.Name] = stage1SinkWant{entry: e, agent: agent}
+		return
+	}
+	if prev.entry.Source != e.Source {
+		s.conflicts = append(s.conflicts, fmt.Sprintf("skill %q is provided by agent %q from %s and by agent %q from %s",
+			e.Name, prev.agent, prev.entry.Source, agent, e.Source))
+	}
+}
+
+// addOwned adds root to the sink's prunable roots once.
+func (s *stage1Sink) addOwned(root string) {
+	if root == "" || s.ownedSeen[root] {
+		return
+	}
+	s.ownedSeen[root] = true
+	s.owned = append(s.owned, root)
+}
+
+// desired returns the sink's wanted entries sorted by name. An
+// agent-local entry overrides a shared entry of the same name, as it
+// does within one agent; every agent writing the sink sees the override.
+func (s *stage1Sink) desired() []materialize.SkillEntry {
+	out := make([]materialize.SkillEntry, 0, len(s.shared)+len(s.local))
+	for name, w := range s.shared {
+		if _, overridden := s.local[name]; !overridden {
+			out = append(out, w.entry)
+		}
+	}
+	for _, w := range s.local {
+		out = append(out, w.entry)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// wantedBy returns the agent a skip of name is reported under: the agent
+// whose entry desired chose for that name.
+func (s *stage1Sink) wantedBy(name string) string {
+	if w, ok := s.local[name]; ok {
+		return w.agent
+	}
+	return s.shared[name].agent
+}
+
+// markIncomplete carries every agent's previously reported skips in this
+// sink over to the next pass, since this pass did not finish the sink.
+func (s *stage1Sink) markIncomplete(pass *skillSkipPass) {
+	for _, agent := range s.agents {
+		pass.markIncomplete(agent)
+	}
 }
 
 // checkSkillCollisions runs the skill-collision validator before
