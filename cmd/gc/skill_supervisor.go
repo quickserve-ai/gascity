@@ -86,9 +86,13 @@ func stage1SkillPass(cityPath string, cfg *config.City, stderr io.Writer, plan f
 				cat.Entries = nil
 				cat.Shadowed = nil
 				cat.OptIn = nil
+				cat.OptInWarnings = nil
 			}
 			catalogs[rigName] = cat
 			return catalogs[rigName]
+		}
+		for _, w := range cat.OptInWarnings {
+			fmt.Fprintf(stderr, "gc: stage-1 materialize-skills: %s; opt-in skills from it are not delivered, default skills are unaffected\n", w) //nolint:errcheck // best-effort stderr
 		}
 		catalogs[rigName] = cat
 		return cat
