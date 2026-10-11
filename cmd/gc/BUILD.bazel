@@ -2804,7 +2804,6 @@ go_test(
             ":gc",
             "//cmd/gc-write-mint",
             "@bd_bin_v1_3_1_fleet_20261005_1//file",
-            "@bd_bin_v1_3_4//:bd",
             "@dolt_bin_v2_6_0//:dolt-linux-amd64/bin/dolt",
         ],
         "//conditions:default": ["@dolt_bin_v2_6_0//:dolt-linux-amd64/bin/dolt"],
