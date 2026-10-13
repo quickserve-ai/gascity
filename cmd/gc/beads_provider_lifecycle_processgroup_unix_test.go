@@ -303,8 +303,10 @@ while [ ! -f "$release_file" ]; do
 		"GC_FAKE_DOLT_INVOCATION_FILE="+invocationFile,
 		"PATH="+strings.Join([]string{binDir, os.Getenv("PATH")}, string(os.PathListSeparator)),
 	)
+	doneFD, waitDescendants := newGcBeadsBdDescendantsDoneForTest(t)
 	cmd := exec.Command(script, "start")
 	cmd.Env = env
+	cmd.ExtraFiles = []*os.File{doneFD}
 	out, err := cmd.CombinedOutput()
 	exitCode := 0
 	if err != nil {
@@ -330,6 +332,13 @@ while [ ! -f "$release_file" ]; do
 	afterInode := inodeFor(layout.LockFile)
 	if afterInode != beforeInode {
 		t.Fatalf("lock inode changed from %d to %d while original holder was still live", beforeInode, afterInode)
+	}
+	// A launched dolt is backgrounded and may write its invocation after the
+	// script exits; the read below happens only once every process the
+	// script forked has released the completion pipe.
+	if waitErr := waitDescendants(gcBeadsBdDescendantsDoneTimeoutForTest); waitErr != nil {
+		invocation, _ := os.ReadFile(invocationFile)
+		t.Fatalf("%v (a dolt launched while the start lock was held would keep it); dolt invocations:\n%s", waitErr, invocation)
 	}
 	if invocation, err := os.ReadFile(invocationFile); err == nil && strings.TrimSpace(string(invocation)) != "" {
 		t.Fatalf("dolt should not have been invoked while the start lock was held:\n%s", string(invocation))
