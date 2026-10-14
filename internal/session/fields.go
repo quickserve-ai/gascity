@@ -451,8 +451,9 @@ var registry = slices.Concat([]Field{
 	// lifecycle decision reads.
 	{Key: PriorSessionKeyMetadata, Class: ClassAdvisory, Writers: sites(legacy(srcTransition, "StampPriorSessionKey"))},
 	// The carry's deferred-release obligation (ga-dt5ffp): a close that withholds
-	// work publishes it on the closing session row, and the release retry reads
-	// it until it lands. No lifecycle decision does, so no premise compares it.
+	// work publishes it on the closing session row. Advisory: only its publisher
+	// reads it back (readSessionReleaseObligation, for its own CAS upgrade); no
+	// decision reads it, so no fence compares it.
 	{Key: beadmeta.ReleaseDeferredMetadataKey, Class: ClassAdvisory, Writers: sites(op("cmd/gc/session_release_marker.go", "publishDeferredReleaseObligation"), op("cmd/gc/session_release_marker.go", "publishDeferredReleaseObligationUnconditionally"))},
 	{Key: "alias", Class: ClassAssignmentIdentity, Writers: sites(legacy(srcPoolNames, "createPoolSessionBeadWithIdentifiers"), v2("cmd/gc/allocator_create_named.go", "createEffects.writeNamed"))},
 	// A requalified named session's prior bare identity is read from its alias
