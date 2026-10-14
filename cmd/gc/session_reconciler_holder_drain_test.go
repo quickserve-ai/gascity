@@ -33,7 +33,7 @@ func reconcileDesiredPoolSeat(env *reconcilerTestEnv, session beads.Bead, work [
 		env.sp,
 		env.store,
 		newDrainOps(env.sp),
-		work,
+		work, nil,
 		nil,
 		nil,
 		env.dt,
@@ -47,8 +47,7 @@ func reconcileDesiredPoolSeat(env *reconcilerTestEnv, session beads.Bead, work [
 		0,
 		0,
 		&env.stdout,
-		&env.stderr,
-	)
+		&env.stderr)
 }
 
 // Control: a desired pool seat holding nothing drains for no-wake-reason

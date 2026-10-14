@@ -11844,7 +11844,7 @@ func TestReconcileSessionBeads_IdleCheckGetsTheProviderFamilyNotItsName(t *testi
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			env := newReconcilerTestEnv()
+			env := newReconcilerTestEnv(t)
 			env.cfg = &config.City{Agents: []config.Agent{{Name: "worker"}}}
 			env.addDesired("worker", "worker", true)
 			session := env.createSessionBead("worker", "worker")
@@ -11856,11 +11856,10 @@ func TestReconcileSessionBeads_IdleCheckGetsTheProviderFamilyNotItsName(t *testi
 			it := newFakeIdleTracker()
 
 			cfgNames := configuredSessionNames(env.cfg, "", env.store)
-			reconcileSessionBeads(
-				context.Background(), []beads.Bead{session}, env.desiredState, cfgNames,
-				env.cfg, env.sp, env.store, nil, nil, nil, env.dt, map[string]int{}, false, nil, "",
-				it, env.clk, env.rec, 0, 0, &env.stdout, &env.stderr,
-			)
+			reconcileSessionBeadsAtPath(
+				context.Background(), env.city, []beads.Bead{session}, env.desiredState, cfgNames,
+				env.cfg, env.sp, env.store, nil, nil, nil, nil, env.dt, map[string]int{}, false, nil, "",
+				it, env.clk, env.rec, 0, 0, &env.stdout, &env.stderr)
 
 			got, called := it.providers["worker"]
 			if !called {
@@ -16223,8 +16222,7 @@ func TestReconcileSessionBeads_DrainAckStampsHeartbeatCooldown(t *testing.T) {
 			context.Background(), env.city, []beads.Bead{session}, env.desiredState,
 			map[string]bool{"worker": true}, env.cfg, env.sp, env.store, dops,
 			nil, nil, nil, env.dt, nil, false, nil, "",
-			nil, env.clk, env.rec, 0, 0, &env.stdout, &env.stderr,
-		)
+			nil, env.clk, env.rec, 0, 0, &env.stdout, &env.stderr)
 		return env.reconcileStopPendingToTerminal(t, env.sp, session, dops, map[string]bool{"worker": true}), env.clk.Now()
 	}
 
