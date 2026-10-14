@@ -266,11 +266,11 @@ func (p *decidePass) computePoolDesired() {
 		rows = append(slices.Clip(p.decidable), standIns...)
 	}
 	var poolWorkRefs []string
-	p.poolWork, poolWorkRefs = filterAssignedWorkBeadsForPoolDemandAt(p.cfg, p.in.CityPath, p.in.Demand.RelocatedClaimRefs,
+	p.poolWork, poolWorkRefs, _ = filterAssignedWorkBeadsForPoolDemandAt(p.cfg, p.in.CityPath, p.in.Demand.RelocatedClaimRefs,
 		rows, p.in.Demand.AssignedWork, p.in.Demand.AssignedStoreRefs, p.in.Now.UTC(),
 		// The carry's orphan-row readiness veto (#6336 replay) is read in the
 		// legacy demand phase; the v2 pass has no verdict to give, which keeps
-		// every row, as upstream does.
+		// every row, as upstream does, and withholds none to report.
 		nil)
 	poolWorkReady := readyAssignedFlagsForBeads(p.in.Demand.ReadyAssigned, p.poolWork, poolWorkRefs)
 	poolCfg := p.cfg

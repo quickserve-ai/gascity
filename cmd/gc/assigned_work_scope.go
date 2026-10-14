@@ -193,7 +193,11 @@ func filterAssignedWorkBeadsForPoolDemand(
 		return assignedWorkBeads, assignedWorkStoreRefs
 	}
 	claimRefs := assignedWorkRelocatedClaimRefs(cityPath, cfg, leading)
-	return filterAssignedWorkBeadsForPoolDemandAt(cfg, cityPath, claimRefs, sessionInfos, assignedWorkBeads, assignedWorkStoreRefs, time.Now().UTC(), wakeReady)
+	filtered, filteredRefs, withheld := filterAssignedWorkBeadsForPoolDemandAt(cfg, cityPath, claimRefs, sessionInfos, assignedWorkBeads, assignedWorkStoreRefs, time.Now().UTC(), wakeReady)
+	for _, w := range withheld {
+		wakeReady.reportWithheld(w.storeRef, w.bead, w.template)
+	}
+	return filtered, filteredRefs
 }
 
 // filterAssignedWorkBeadsForPoolDemandAt is filterAssignedWorkBeadsForPoolDemand
@@ -207,6 +211,11 @@ func filterAssignedWorkBeadsForPoolDemand(
 // (readyAssignedFlagsForBeads) for the kept rows. With no input refs the rows
 // pass through with the empty ref slice, so their flags resolve to not-ready;
 // no ref is ever invented as the city store's.
+//
+// The third result is the rows the readiness veto withheld, returned instead
+// of reported: the report writes stderr under the verdict's lock, which a
+// pure pass may not reach, so the caller reports
+// (poolWakeReadiness.reportWithheld).
 func filterAssignedWorkBeadsForPoolDemandAt(
 	cfg *config.City,
 	cityPath string,
@@ -216,12 +225,12 @@ func filterAssignedWorkBeadsForPoolDemandAt(
 	assignedWorkStoreRefs []string,
 	now time.Time,
 	wakeReady *poolWakeReadiness,
-) ([]beads.Bead, []string) {
+) ([]beads.Bead, []string, []poolWakeWithheldRow) {
 	if len(assignedWorkBeads) == 0 || len(assignedWorkStoreRefs) == 0 {
-		return assignedWorkBeads, assignedWorkStoreRefs
+		return assignedWorkBeads, assignedWorkStoreRefs, nil
 	}
 	if cfg == nil {
-		return assignedWorkBeads, assignedWorkStoreRefs
+		return assignedWorkBeads, assignedWorkStoreRefs, nil
 	}
 	assigneeToSessionBeadID := make(map[string]string)
 	sessionBeadTemplate := make(map[string]string)
@@ -256,6 +265,7 @@ func filterAssignedWorkBeadsForPoolDemandAt(
 	}
 	filtered := make([]beads.Bead, 0, len(assignedWorkBeads))
 	filteredRefs := make([]string, 0, len(assignedWorkStoreRefs))
+	var withheld []poolWakeWithheldRow
 	for i, wb := range assignedWorkBeads {
 		// A deferred bead is deliberately parked (a future defer_until, or bd's
 		// deferred status, which holds past its date until the store wakes the
@@ -306,7 +316,7 @@ func filterAssignedWorkBeadsForPoolDemandAt(
 		if i < len(assignedWorkStoreRefs) {
 			_, claimantLive := eligibleClaimants[strings.TrimSpace(wb.Assignee)]
 			if wakeReady.vetoesWakeCandidate(wb, agentCfg, claimantLive, assignedWorkStoreRefs[i]) {
-				wakeReady.reportWithheld(assignedWorkStoreRefs[i], wb, template)
+				withheld = append(withheld, poolWakeWithheldRow{storeRef: assignedWorkStoreRefs[i], bead: wb, template: template})
 				continue
 			}
 		}
@@ -315,7 +325,7 @@ func filterAssignedWorkBeadsForPoolDemandAt(
 		filtered = append(filtered, wb)
 		filteredRefs = append(filteredRefs, assignedWorkStoreRefs[i])
 	}
-	return filtered, filteredRefs
+	return filtered, filteredRefs, withheld
 }
 
 // filterAssignedWorkBeadsForSessionWake resolves work through assignment
