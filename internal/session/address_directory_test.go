@@ -471,7 +471,7 @@ func TestClosedSessionProbesCarryTheSessionLabel(t *testing.T) {
 	}
 
 	store.queries = nil
-	if _, err := mailboxMatchesByMetadata(store, "alias", "rig/seat", ""); err != nil {
+	if _, err := mailboxMatchesByMetadata(beads.SessionStore{Store: store}, "alias", "rig/seat", ""); err != nil {
 		t.Fatalf("live probe: %v", err)
 	}
 	if len(store.queries) != 1 || store.queries[0].Type != "" || store.queries[0].Label != "" {
