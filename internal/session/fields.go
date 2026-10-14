@@ -446,7 +446,7 @@ var registry = slices.Concat([]Field{
 	// The carry's seeded-resume latch (ga-oe8h): the start's commit consumes
 	// it, and every conversation reset that clears the resume run clears it
 	// with the key it names.
-	{Key: resumeSeededKey, Class: ClassLaunchConfig, Writers: sites(op("cmd/gc/cmd_session_history.go", "cmdSessionResume")), Clears: append(sites(legacyCommit), resumeRunClears...)},
+	{Key: resumeSeededKey, Class: ClassMarker, Writers: sites(op("cmd/gc/cmd_session_history.go", "cmdSessionResume")), Clears: append(sites(legacyCommit), resumeRunClears...)},
 	// The conversation a reset left behind: a pointer to its transcript that no
 	// lifecycle decision reads.
 	{Key: PriorSessionKeyMetadata, Class: ClassAdvisory, Writers: sites(legacy(srcTransition, "StampPriorSessionKey"))},

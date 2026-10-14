@@ -853,6 +853,9 @@ var nonSessionKeys = func() map[string]string {
 		"storage-migrated bead":       "gc.migrated_parked_hold",
 		"reverse-migrated bead":       "gc.infra_reversed_from gc.step_ref",
 		"rig idempotency bead":        "gc.idem.created_dir gc.idem.dolt_db gc.idem.event_cursor gc.idem.kind gc.idem.result.branch gc.idem.result.prefix gc.idem.result.rig gc.idem.state",
+		// The carry's named-release proposal (ga-9n8hjv): stamped on the
+		// work bead whose release it proposes, never on a session row.
+		"work bead (named-release proposal)": "gc.release_proposed_assignee gc.release_proposed_at gc.release_proposed_path gc.release_proposed_reason",
 	} {
 		for _, k := range strings.Fields(keys) {
 			out[k] = class

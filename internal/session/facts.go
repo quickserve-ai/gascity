@@ -15,8 +15,10 @@ import (
 type Facts struct{ v [numFactKeys]string }
 
 // numFactKeys is the number of keys Facts holds; TestFactsKeys pins it to
-// the registry.
-const numFactKeys = 77
+// the registry. The carry's premise key (resume_seeded, ga-oe8h) counts in
+// it: short of it, Facts would drop the last assignment identity key from
+// every comparison.
+const numFactKeys = 78
 
 // factKeys are Facts' keys, and identityFrom the index of the first
 // assignment identity key outside the premise.
