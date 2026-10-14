@@ -425,6 +425,7 @@ func TestReconcileSessionBeads_HeartbeatHoldLeavesAckWhenProvenanceUnreadable(t 
 	}
 
 	// Drain scan, same seat, deadline passed: the hold yields, the stop proceeds.
+	// The force-stop executes against the drain's basis (upstream #7519, R8a).
 	env.dt.set(session.ID, &drainState{
 		startedAt:  env.clk.Now().Add(-defaultDrainTimeout - time.Minute),
 		deadline:   env.clk.Now().Add(-time.Minute),
