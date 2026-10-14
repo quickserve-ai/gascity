@@ -524,7 +524,7 @@ func (c *closeReleases) cascade(ctx context.Context, it intent) {
 		// transaction read it too, but the cascade runs after the lock and after
 		// the release's store round-trips, and a runtime that came back in that
 		// window must keep its worktree.
-		pruneWorktree(sessionInfoFromBead(b), c.cityPath, c.cfg, c.sp, c.sp, c.stderr)
+		pruneWorktree(sessionInfoFromBead(b), c.cityPath, c.cfg, c.sp, c.stderr)
 	}
 }
 

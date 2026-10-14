@@ -1227,6 +1227,9 @@ repack_archive_objects() {
     if [ -z "$loose" ] || [ -z "$loose_kib" ]; then
         repack_err="$repack_err
 $count_out"
+        # Counted below, once: the archive maintenance after the push reads
+        # the same statistics (archive_stats_failure_already_recorded).
+        ARCHIVE_STATS_FAILURE_RECORDED=1
     fi
     gc_log=$(git rev-parse --git-path gc.log 2>/dev/null) || gc_log=".git/gc.log"
     if [ -f "$gc_log" ]; then
@@ -1459,6 +1462,23 @@ check_archive_gc_free_space() {
     return 1
 }
 
+# ARCHIVE_STATS_FAILURE_RECORDED is set when this run's post-commit repack
+# could not read the archive's loose-object statistics and counted that as a
+# repack failure (repack_archive_objects, the carry's streak, ga-ssadrx).
+ARCHIVE_STATS_FAILURE_RECORDED=0
+
+# Succeed, saying so, when this run's repack already counted unreadable
+# archive statistics as a repack failure: that failure is counted and
+# escalated through the repack streak, and is not a second, fatal one. Any
+# other unreadable statistics read stays fatal.
+archive_stats_failure_already_recorded() {
+    if [ "$ARCHIVE_STATS_FAILURE_RECORDED" -eq 1 ]; then
+        echo "jsonl-export: this run's archive repack already recorded the unreadable statistics as a repack failure; not failing the run for them again" >&2
+        return 0
+    fi
+    return 1
+}
+
 # Sets ARCHIVE_LOOSE_OBJECTS, ARCHIVE_LOOSE_KB, ARCHIVE_PACKS and
 # ARCHIVE_PACK_KB from git count-objects.
 read_archive_object_stats() {
@@ -1506,7 +1526,10 @@ maintain_archive_repository() {
     local started
     local wall
 
-    read_archive_object_stats || return 1
+    if ! read_archive_object_stats; then
+        archive_stats_failure_already_recorded && return 0
+        return 1
+    fi
     if [ "$ARCHIVE_LOOSE_OBJECTS" -lt "$GC_LOOSE_OBJECT_LIMIT" ] \
         && [ "$ARCHIVE_LOOSE_KB" -lt "$GC_LOOSE_KB_LIMIT" ]; then
         return 0
