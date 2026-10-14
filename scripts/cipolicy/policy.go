@@ -474,6 +474,8 @@ const (
 	// stable Claude Code that rejects the compromised eMudhra intermediates.
 	// Reviewed delta: one input default; no new step, command, permission or
 	// secret.
+	//
+	// `uses: ./.github/actions/go-mod-download`.
 	expectedSetupActionHash = "2894a52d9e9e5fc4ae62402076003c6e7ee8f6ad74f53c14126ceda00b3dae70"
 )
 
