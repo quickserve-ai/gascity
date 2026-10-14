@@ -448,8 +448,9 @@ var registry = slices.Concat([]Field{
 	// lifecycle decision reads.
 	{Key: PriorSessionKeyMetadata, Class: ClassAdvisory, Writers: sites(legacy(srcTransition, "StampPriorSessionKey"))},
 	// The carry's deferred-release obligation (ga-dt5ffp): a close that withholds
-	// work publishes it on the closing session row.
-	{Key: beadmeta.ReleaseDeferredMetadataKey, Class: ClassMarker, Writers: sites(op("cmd/gc/session_release_marker.go", "publishDeferredReleaseObligation"), op("cmd/gc/session_release_marker.go", "publishDeferredReleaseObligationUnconditionally"))},
+	// work publishes it on the closing session row, and the release retry reads
+	// it until it lands. No lifecycle decision does, so no premise compares it.
+	{Key: beadmeta.ReleaseDeferredMetadataKey, Class: ClassAdvisory, Writers: sites(op("cmd/gc/session_release_marker.go", "publishDeferredReleaseObligation"), op("cmd/gc/session_release_marker.go", "publishDeferredReleaseObligationUnconditionally"))},
 	{Key: "alias", Class: ClassAssignmentIdentity, Writers: sites(legacy(srcPoolNames, "createPoolSessionBeadWithIdentifiers"), v2("cmd/gc/allocator_create_named.go", "createEffects.writeNamed"))},
 	// A requalified named session's prior bare identity is read from its alias
 	// history into the narrow release scope (gastownhall/gascity#5957).
@@ -465,9 +466,6 @@ var registry = slices.Concat([]Field{
 	{Key: CanonicalPoolSlotMetadata, Class: ClassLaunchConfig, Writers: sites(legacy("cmd/gc/session_identity.go", "desiredSessionIdentity"))},
 	{Key: "real_world_app_project_id", Class: ClassLaunchConfig, Writers: sites(op("internal/api/handler_session_create.go", "Server.persistSessionMeta"))},
 	{Key: beadmeta.OptionMetadataPrefix, Family: true, Class: ClassLaunchConfig, Writers: sites(op(srcManager, "Manager.UpdateTemplateOverrides"))},
-	// The carry's Claude cloud wake binding and outcome stamps (gc session
-	// bind-cloud; the cloud wake transport in cmd/gc's nudge path).
-	{Key: "cloud_wake_", Family: true, Class: ClassAdvisory, Writers: sites(op("cmd/gc/cmd_session_bind_cloud.go", "cmdSessionBindCloud"), op("cmd/gc/cmd_nudge.go", "deliverClaudeCloudNotify"))},
 	// The carry's liveness overlay (ga-lys454): one versioned fence stamp per
 	// liveness key it routes to the table, committed beside the row's write.
 	{Key: beadmeta.LivenessFencePrefix, Family: true, Class: ClassAdvisory, Writers: sites(op("internal/liveness/plan.go", "stampFences"))},
@@ -489,8 +487,6 @@ var registry = slices.Concat([]Field{
 		MetadataCloudWakeAccountDir, MetadataCloudWakeBoundAt),
 	same(ClassAdvisory, false, sites(op("cmd/gc/cmd_session_bind_cloud.go", "cmdSessionBindCloud"), op("cmd/gc/cmd_nudge.go", "deliverClaudeCloudNotify")),
 		MetadataCloudWakeBindingSuspect, MetadataCloudWakeBindingSuspectAt, MetadataCloudWakeLastOutcome, MetadataCloudWakeLastOutcomeAt),
-	// A closed session's unfinished work release, retried until it lands.
-	same(ClassAdvisory, false, sites(legacy("cmd/gc/session_release_marker.go", "publishDeferredReleaseObligation")), beadmeta.ReleaseDeferredMetadataKey),
 	same(ClassBaseline, false, sites(legacyCommit), "started_provision_hash", "started_launch_hash", "started_live_hash", "live_hash", "core_hash_breakdown"),
 	same(ClassAssignmentIdentity, false, sites(legacy(srcPoolNames, "createPoolSessionBeadWithIdentifiers"), opCreate), "template", "session_name"),
 	same(ClassLaunchConfig, false, sites(legacyCreate), NamedSessionModeMetadata),
