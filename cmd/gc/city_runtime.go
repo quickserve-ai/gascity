@@ -116,6 +116,8 @@ type CityRuntime struct {
 	// each is censused on the first tick after it resumes (censusResumedRigs).
 	// Only the controller loop goroutine (run, then tick) reads or writes it.
 	rigCensusDeferred map[string]bool
+	// lastRearmRequest is when rearmResumedRigStores last scheduled a reload.
+	lastRearmRequest time.Time
 	// drainedLastTick records, per suspended scope root, whether its sessions
 	// were already drained on the previous tick (retireSuspendedScopes).
 	drainedLastTick map[string]bool
