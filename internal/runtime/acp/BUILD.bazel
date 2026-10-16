@@ -111,6 +111,7 @@ go_test(
             "//internal/shellquote",
         ],
         "@rules_go//go/platform:android": [
+            "//internal/pidutil",
             "//internal/runtime/proctable",
             "//internal/shellquote",
             "@org_golang_x_sys//unix",
@@ -134,6 +135,7 @@ go_test(
             "//internal/shellquote",
         ],
         "@rules_go//go/platform:linux": [
+            "//internal/pidutil",
             "//internal/runtime/proctable",
             "//internal/shellquote",
             "@org_golang_x_sys//unix",
