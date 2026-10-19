@@ -3530,9 +3530,27 @@ export type RigPatch = {
 
 export type RigPatchSetInputBody = {
     /**
+     * Override the rig's beads_proxied_idle_timeout.
+     */
+    beads_proxied_idle_timeout?: string;
+    /**
      * Override mainline branch.
      */
     default_branch?: string;
+    /**
+     * Override the merge strategy gc sling stamps on beads routed into this rig; empty string clears it.
+     */
+    default_merge_strategy?: string;
+    /**
+     * Override rig doctor settings.
+     */
+    doctor?: DoctorStruct;
+    /**
+     * Rig-scoped formula variable defaults.
+     */
+    formula_vars?: {
+        [key: string]: string;
+    };
     /**
      * Rig name.
      */
@@ -3546,9 +3564,13 @@ export type RigPatchSetInputBody = {
      */
     prefix?: string;
     /**
-     * Override suspended state.
+     * Deprecated suspension override.
      */
     suspended?: boolean;
+    /**
+     * Override desired suspension state at city start.
+     */
+    suspended_on_start?: boolean;
 };
 
 export type RigProvisionProgressPayload = {
