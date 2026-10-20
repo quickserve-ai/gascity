@@ -160,6 +160,7 @@ var releaseAuditPaths = map[releaseWhy]string{
 	releaseRetired:          "retired-session-unclaim",
 	releaseLadder:           "work-ladder",
 	releaseStalled:          "execution-stalled-stop",
+	releaseLadder:           "work-ladder-unstarted-claim",
 	releaseDrainAckTeardown: drainAckTeardownReleasePath,
 }
 
