@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "next_id": 219,
+  "next_id": 225,
   "permanent_ids": [
     {
       "name": "help",
@@ -3720,7 +3720,7 @@
       "notice_policy": "eligible",
       "classification": "session-bind-cloud",
       "owner": "immediate",
-      "id": 211
+      "id": 224
     },
     {
       "path": "gc session close",
@@ -3750,7 +3750,7 @@
       "notice_policy": "eligible",
       "classification": "session-history",
       "owner": "immediate",
-      "id": 209
+      "id": 223
     },
     {
       "path": "gc session kill",
@@ -3915,7 +3915,7 @@
       "notice_policy": "eligible",
       "classification": "session-resume",
       "owner": "immediate",
-      "id": 212
+      "id": 219
     },
     {
       "path": "gc session submit",
@@ -4941,7 +4941,7 @@
       "notice_policy": "eligible",
       "classification": "worktree-rescue",
       "owner": "immediate",
-      "id": 214
+      "id": 221
     },
     {
       "path": "gc worktree teardown",
@@ -4956,7 +4956,7 @@
       "notice_policy": "eligible",
       "classification": "worktree-teardown",
       "owner": "immediate",
-      "id": 215
+      "id": 222
     },
     {
       "path": "gc worktree verify",
@@ -4986,7 +4986,7 @@
       "notice_policy": "eligible",
       "classification": "worktree-gc",
       "owner": "immediate",
-      "id": 213
+      "id": 220
     }
   ],
   "synthetic": [

@@ -65,6 +65,7 @@ func TestReleaseListedNeverReopensAClaimWithItsDetachedProbe(t *testing.T) {
 		{"retired", releaseRetired},
 		{"ladder", releaseLadder},
 		{"stalled", releaseStalled},
+		{"drain-ack teardown", releaseDrainAckTeardown},
 	}
 	if len(paths) != len(releasePolicies) {
 		t.Fatalf("%d paths for %d release policies: give the new policy a row", len(paths), len(releasePolicies))
