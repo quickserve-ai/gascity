@@ -197,6 +197,17 @@ expires = "2026-12-31"
 [[medium]]
 package_dir = "cmd/gc"
 package_name = "main"
+owner = "TestGcBeadsBdInitConsentsToMigrateOnlyADatabaseItCreated"
+resources = ["subprocess"]
+owner_bead = "ga-zyvj2k"
+invariant = "the created-database migrate-consent proof is a checked Medium subprocess owner"
+resource_owner = "the test executes the shipped provider script once per case with a test-owned bd, dolt and sleep on PATH and a scope built from files alone, so no Dolt, no bd and no host service are involved"
+migration_target = "P0.4b"
+expires = "2026-10-31"
+
+[[medium]]
+package_dir = "cmd/gc"
+package_name = "main"
 owner = "TestGcBeadsBdProviderOwnedLifecycleUsesBdBoundary"
 resources = ["subprocess"]
 owner_bead = "ga-p9iuv.30"
@@ -336,17 +347,6 @@ invariant = "herdr live-server liveness regression is a checked Medium stream-li
 resource_owner = "the Unix stream listener is confined to TestServerAliveDetectsLiveServer and closed by test cleanup"
 migration_target = "P0.4c-listener"
 expires = "2026-12-31"
-
-[[medium]]
-package_dir = "cmd/gc"
-package_name = "main"
-owner = "TestGcBeadsBdInitConsentsToMigrateOnlyADatabaseItCreated"
-resources = ["subprocess"]
-owner_bead = "ga-zyvj2k"
-invariant = "the created-database migrate-consent proof is a checked Medium subprocess owner"
-resource_owner = "the test executes the shipped provider script once per case with a test-owned bd, dolt and sleep on PATH and a scope built from files alone, so no Dolt, no bd and no host service are involved"
-migration_target = "P0.4b"
-expires = "2026-10-31"
 
 [[medium]]
 package_dir = "internal/runtime/herdr"
@@ -505,17 +505,6 @@ expires = "2026-12-31"
 [[medium]]
 package_dir = "scripts"
 package_name = "scripts_test"
-owner = "TestMolScopedWorkTeardownScript"
-resources = ["subprocess"]
-owner_bead = "pl-4k0"
-invariant = "the mol-scoped-work cleanup-worktree behavior proof is a checked Medium subprocess owner"
-resource_owner = "the one bash subprocess is confined to TestMolScopedWorkTeardownScript, which runs scripts/test-mol-scoped-work-teardown.sh: the step under test is agent-executed shell rendered from formula TOML, so only running that shell against a stub gc can prove what it does"
-migration_target = "P0.4b"
-expires = "2026-10-31"
-
-[[medium]]
-package_dir = "scripts"
-package_name = "scripts_test"
 owner = "TestFreshMergeActionBehaviour"
 resources = ["subprocess"]
 owner_bead = "ga-cp3hwi"
@@ -556,6 +545,17 @@ invariant = "the install-oapi-codegen retry proof is a checked Medium subprocess
 resource_owner = "the make subprocess is confined to TestMakeInstallOapiCodegenRetriesTransientGoInstallFailure, which exists to exercise the install-oapi-codegen recipe end to end: a Make recipe is shell, so only a real make run against a PATH-injected fake go can prove the retry and fail-closed paths"
 migration_target = "P0.4b"
 expires = "2026-12-31"
+
+[[medium]]
+package_dir = "scripts"
+package_name = "scripts_test"
+owner = "TestMolScopedWorkTeardownScript"
+resources = ["subprocess"]
+owner_bead = "pl-4k0"
+invariant = "the mol-scoped-work cleanup-worktree behavior proof is a checked Medium subprocess owner"
+resource_owner = "the one bash subprocess is confined to TestMolScopedWorkTeardownScript, which runs scripts/test-mol-scoped-work-teardown.sh: the step under test is agent-executed shell rendered from formula TOML, so only running that shell against a stub gc can prove what it does"
+migration_target = "P0.4b"
+expires = "2026-10-31"
 
 [[medium]]
 package_dir = "scripts"
