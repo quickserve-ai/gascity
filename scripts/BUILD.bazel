@@ -65,8 +65,9 @@ sh_test(
 # 10,883,680 bytes in the 28 days since 9fdc52d82c, ~394KB/day, so
 # 230,000,000 keeps ~5.5% headroom, about 30 days of that growth.
 #
-# The fork re-measures its own size at every re-sync and carries a higher cap
-# only when it is above upstream's; at re-sync #8 it takes upstream's.
+# The fork measures its own size at every re-sync with the certification build
+# configuration, and carries a higher cap only when upstream's does not admit
+# that fresh measurement. At re-sync #8 it takes upstream's cap.
 sh_test(
     name = "check_native_dependency_surface_test",
     srcs = ["check-native-dependency-surface.sh"],
