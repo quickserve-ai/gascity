@@ -6476,7 +6476,8 @@ set -euo pipefail
 case "$1" in
   backup)
     if [ "$(basename "$PWD")" = "prod" ]; then
-      printf 'default\n'
+      # as "dolt backup -v" prints it: name, URL, params
+      printf 'default file://%s/.dolt-backup/prod {}\n' "$(cd ../.. && pwd -P)"
     fi
     exit 0
     ;;
