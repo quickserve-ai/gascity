@@ -412,6 +412,12 @@ const (
 	// Blacksmith on gastownhall/gascity and ubuntu-latest anywhere else, since
 	// the quickserve-ai fork has no Blacksmith runners. Reviewed delta: that
 	// one runs-on value, no new job, step, trigger or permission.
+	// Carry (ga-q1mfri, freeze d): the pack-gate pin-check step runs
+	// `scripts/update-bundled-gastown-pack --check --pinned` (pins against the
+	// registry release they name) instead of `--check` (against the latest),
+	// so upstream releases no longer fail a PR's required gate; nightly.yml's
+	// bundled-pack-pins keeps the latest-release check. Reviewed delta: that
+	// one step command; no new job, trigger, permission or needs edge.
 	expectedCIExecutionHash     = "6ab2e94864d73d99224acfdfff38fcd87fae6b4a169ebe8bf0ddf136986ff325"
 	expectedNightlyTriggersHash = "0a4400a09ac567e90adf8be1232eef1f14e36efd8dba3e143aa6e36f5b7a36f5"
 	// Nightly: reviewed delta Beads v1.3.0-rc.2 -> v1.3.0, then (round3 review,
