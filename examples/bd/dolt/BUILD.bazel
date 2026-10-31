@@ -125,6 +125,7 @@ go_test(
         "health_order_test.go",
         "health_test.go",
         "journal_recovery_runbook_test.go",
+        "local_backup_health_test.go",
         "logs_test.go",
         "main_test.go",
         "packroot_test.go",
