@@ -133,6 +133,7 @@ go_test(
         "pull_remote_selection_test.go",
         "pull_test.go",
         "recover_host_test.go",
+        "remote_identity_test.go",
         "requires_backend_test.go",
         "restart_fsync_stall_test.go",
         "restart_test.go",
