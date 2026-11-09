@@ -404,6 +404,7 @@ suspended_backup_needs_sync() {
 }
 
 SCOPE_SPECS="city"
+SUSPENDED=0
 if RIG_LIST=$(cd "$CITY_ABS" && run_bounded "$BACKUP_BD_TIMEOUT_SECS" gc rig list --json 2>/dev/null); then
     while IFS= read -r rig_name; do
         [ -n "$rig_name" ] || continue
@@ -413,13 +414,28 @@ rig $rig_name"
     # A suspended rig is left cold once its last sync is at or after
     # suspension. Until then, sync it once: writes made before suspension
     # must not stay unbacked, and the next run sees the stamp bd writes.
-    while IFS="$(printf '\t')" read -r rig_name rig_path suspended_at; do
+    #
+    # A rig left cold is still a store this run did not back up, so the run
+    # declares it rather than reporting success over it (ga-wcc3ry: a selected
+    # database went 42 h without a backup while every run read "success"). Its
+    # database name is read from the rig's prefix, never from bd, which would
+    # wake it. With GC_BACKUP_DATABASES set, a rig whose prefix it does not
+    # select is neither synced nor declared, and a cold rig with no prefix
+    # cannot be matched and is not declared.
+    #
+    # The fields are joined by a unit separator, not a tab: read folds
+    # consecutive tabs, so an empty field would shift the ones after it.
+    while IFS=$'\x1f' read -r rig_name rig_path suspended_at rig_prefix; do
         [ -n "$rig_name" ] || continue
+        if [ -n "$rig_prefix" ] && ! database_selected "$rig_prefix"; then
+            continue
+        fi
         SUSPENDED_COLD_LOGGED=0
         if suspended_backup_needs_sync "$rig_path" "$suspended_at" "$rig_name"; then
             echo "backup: rig:$rig_name suspended after its last sync; syncing once" >&2
             SCOPE_SPECS="$SCOPE_SPECS
 rig $rig_name"
+            continue
         elif [ "$SUSPENDED_COLD_LOGGED" = 1 ]; then
             :
         elif [ -n "$suspended_at" ]; then
@@ -427,7 +443,13 @@ rig $rig_name"
         else
             echo "backup: rig:$rig_name suspended without a suspension instant; left cold" >&2
         fi
-    done < <(printf '%s\n' "$RIG_LIST" | jq -r '.rigs[]? | select((.hq // false) == false and (.suspended // false) == true) | [(.name // ""), (.path // ""), (.suspended_at // "")] | @tsv' 2>/dev/null)
+        if [ -n "$DATABASE_FILTER" ] && [ -z "$rig_prefix" ]; then
+            continue
+        fi
+        SUSPENDED=$((SUSPENDED + 1))
+        echo "backup: rig:$rig_name is suspended; its store${rig_prefix:+ ($rig_prefix)} is not backed up until it resumes" >&2
+        outcome_scope_skipped "rig:$rig_name" "rig suspended"
+    done < <(printf '%s\n' "$RIG_LIST" | jq -r '.rigs[]? | select((.hq // false) == false and (.suspended // false) == true) | [(.name // ""), (.path // ""), (.suspended_at // ""), (.prefix // "")] | join("\u001f")' 2>/dev/null)
 else
     echo "backup: gc rig list failed; backing up the city scope only" >&2
     outcome_scope_skipped "rigs" "rig list unavailable"
@@ -574,5 +596,8 @@ elif [ "$OUTCOME_SCOPES_JSON" != "[]" ] || [ "$FAILED_COUNT" -gt 0 ]; then
 fi
 
 SUMMARY="backup — synced: $SYNCED/$TOTAL, unsupported: $UNSUPPORTED, offsite: $OFFSITE_STATUS"
+if [ "$SUSPENDED" -gt 0 ]; then
+    SUMMARY="$SUMMARY, suspended: $SUSPENDED"
+fi
 dolt_notify_done "$SUMMARY"
 echo "backup: $SUMMARY"
