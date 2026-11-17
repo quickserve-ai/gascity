@@ -9,13 +9,18 @@ import (
 // remote-execution secrets exist for.
 const bazelUpstreamRepository = "github.repository == 'gastownhall/gascity'"
 
+// forkRunnerLabel is the GitHub-hosted runner of the fork's own Bazel jobs. It
+// is pinned: on ubuntu-26.04, which ubuntu-latest became on 2026-11-17, the
+// hermetic LLVM linker Bazel uses cannot start (no libxml2.so.2).
+const forkRunnerLabel = "ubuntu-24.04"
+
 // TestBazelWorkflowForkRunnerRule pins the fork carry's rule for bazel.yml
 // (pl-axh9, fork #198; re-expressed at re-sync #6 after upstream #7239 folded
 // bazel-test.yml into it), on every job rather than a list of them, so a job
 // upstream adds or moves trips it at the next rebase: the quickserve-ai fork
 // has no Blacksmith runners, and a job that asks for one sits queued there
 // forever. A job on a Blacksmith label either takes the repository-aware
-// runs-on (upstream's label upstream, ubuntu-latest anywhere else) or runs
+// runs-on (upstream's label upstream, forkRunnerLabel anywhere else) or runs
 // upstream only by a repository term in its if (or a mode-remote term, which
 // the fork never reaches).
 func TestBazelWorkflowForkRunnerRule(t *testing.T) {
@@ -28,10 +33,10 @@ func TestBazelWorkflowForkRunnerRule(t *testing.T) {
 			continue
 		}
 		// Upstream's own two forms: Blacksmith by the owner's id, else
-		// ubuntu-latest; or, on the lanes, ubuntu-latest first.
+		// forkRunnerLabel; or, on the lanes, forkRunnerLabel first.
 		repositoryAware := (strings.HasPrefix(job.RunsOn, "${{ github.repository_owner_id == '"+gastownhallOwnerID+"' && ") &&
-			strings.HasSuffix(job.RunsOn, " || 'ubuntu-latest' }}")) ||
-			strings.HasPrefix(job.RunsOn, "${{ github.repository_owner_id != '"+gastownhallOwnerID+"' && 'ubuntu-latest' || ")
+			strings.HasSuffix(job.RunsOn, " || '"+forkRunnerLabel+"' }}")) ||
+			strings.HasPrefix(job.RunsOn, "${{ github.repository_owner_id != '"+gastownhallOwnerID+"' && '"+forkRunnerLabel+"' || ")
 		// A job whose if already requires mode remote is upstream only as
 		// it stands: the fork never reaches mode remote (re-sync #7,
 		// upstream's rrc-seed and rrc-verify keep their own conditions).
