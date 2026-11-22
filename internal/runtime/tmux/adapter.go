@@ -2442,7 +2442,7 @@ func launchOrchestration(ctx context.Context, ops startOps, name string, cfg run
 			case errors.Is(err, runtime.ErrSessionBusy), errors.Is(err, errNudgeSubmitHeld):
 				fmt.Fprintf(os.Stderr, "warning: startup nudge to %q not delivered: a running turn held its submit back: %v\n", name, err)
 			case errors.Is(err, ErrNudgeDeferredHumanPrompt):
-				fmt.Fprintf(os.Stderr, "warning: startup nudge to %q not delivered: the pane is holding a human prompt: %v\n", name, err)
+				fmt.Fprintf(os.Stderr, "warning: startup nudge to %q %s: %v\n", name, startupDeferralWarning(err), err)
 			case errors.Is(err, ErrNudgeSubmitUnconfirmed), errors.Is(err, ErrNudgeSubmitDeliveredUnobserved):
 				fmt.Fprintf(os.Stderr, "warning: startup nudge to %q delivered but not confirmed after retries: %v\n", name, err)
 			default:
@@ -2939,4 +2939,20 @@ func writePromptToDir(dir, agentName, raw string) (string, error) {
 		return "", err
 	}
 	return f.Name(), nil
+}
+
+// startupDeferralWarning says what a guard-refused startup nudge did and did
+// not do, from the deferral itself: refused before any text was typed, refused
+// after the text reached the pane (Enter withheld, or a paste cut short), or
+// refused because the pane could not be read.
+func startupDeferralWarning(err error) string {
+	reason, _ := NudgeDeferredReason(err)
+	switch {
+	case NudgeDeferredAfterTyping(err):
+		return "typed but not submitted: a prompt for a person appeared before Enter (Enter was withheld)"
+	case reason == NudgeDeferReasonCaptureFailed:
+		return "not delivered: the pane could not be read, so a prompt for a person could not be ruled out (nothing was typed)"
+	default:
+		return "not delivered: the pane holds a prompt for a person (nothing was typed)"
+	}
 }
