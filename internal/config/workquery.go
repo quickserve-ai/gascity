@@ -1188,12 +1188,28 @@ func ephemeralAssignedInProgressProbeScript(shellVar string, topo QueryTopology)
 // assignee itself, so the rows are one identity's bounded window rather than the
 // unbounded full-tier scan ephemeralStatusSnapshotShell memoizes. The window is
 // ordered by creation and holds up to 20 rows, so the jq filters that follow
-// still see past a held or blocked first row. The identity is quoted inside the
+// still see past a blocked first row. The dispatch holds
+// (beadmeta.DispatchHoldLabels, never the human label) are excluded INSIDE the
+// query, ahead of that window: both callers drop held rows anyway, and filtering
+// only after it let 20 older held rows hide an unheld assignment (carry review
+// of #8010). The identity is quoted inside the
 // query language because aliases contain '/'. Its stderr is not discarded, as
 // the snapshot's is not: on a failed read bd's own diagnostic is what names the
 // cause (workQueryReadFailure).
 func bdQueryEphemeralAssignedStatusShell(status, shellVar string) string {
-	return `bd query --json "ephemeral=true AND status=` + status + ` AND assignee=\"$` + shellVar + `\"" --sort created --limit=20`
+	return `bd query --json "ephemeral=true AND status=` + status + ` AND assignee=\"$` + shellVar + `\"` +
+		bdQueryExcludeLabelClauses(beadmeta.DispatchHoldLabels) + `" --sort created --limit=20`
+}
+
+// bdQueryExcludeLabelClauses renders one ` AND NOT label=\"<l>\"` clause per
+// label for a double-quoted bd query expression (bd's label= matches any one of
+// a bead's labels, so NOT drops every bead carrying it).
+func bdQueryExcludeLabelClauses(labels []string) string {
+	var clauses string
+	for _, label := range labels {
+		clauses += ` AND NOT label=\"` + label + `\"`
+	}
+	return clauses
 }
 
 // ephemeralAssignedStatusReadShell emits the bd-1.0.5+ assignee-scoped read of
