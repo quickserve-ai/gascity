@@ -1059,7 +1059,9 @@ func inProgressBlockedByEnrichmentScriptWithServeAction(federated bool, checkHol
 // this command is not what will run: a template carrying its own WorkQuery
 // (which replaces this tier verbatim, see effectiveQuery), and a bead type or
 // label Ready() structurally excludes but ephemeralAssignedReadyProbeScript
-// still serves.
+// still serves. The dispatch-hold exclusion is mirrored there too, for an OPEN
+// row whose claimant is gone (filterAssignedWorkBeadsForPoolDemandAt,
+// ga-v28pab): a row with a live claimant keeps its demand by ownership.
 //
 // Change the flags here and that mirror needs the same change, or the pool goes
 // back to spawning seats for rows their own hooks are forbidden to claim.
