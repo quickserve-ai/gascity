@@ -253,7 +253,7 @@ func classifyDemandRowClaimability(b beads.Bead, now time.Time) demandRowClaimab
 	if beads.IsDeferred(b, now) {
 		return demandRowDeferred
 	}
-	if beadmeta.HasDispatchHold(b.Labels) {
+	if beadmeta.HasOpenWorkPark(b.Labels) {
 		return demandRowHeld
 	}
 	// Ahead of the is_blocked clause: the status is bead-local and fresh, so an
