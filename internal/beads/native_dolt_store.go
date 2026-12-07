@@ -1057,6 +1057,9 @@ func (s *NativeDoltStore) withReadRetryOpts(parent context.Context, opts nativeR
 	// when it expires, so the total cannot stack per-call timeouts past budget.
 	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
+	// credentialReconnected records that this read has spent its one reconnect
+	// on a refused credential (MySQL 1045). See the nativeReadTerminal case.
+	credentialReconnected := false
 	for {
 		storage, gen, release, err := s.acquireStorageGen()
 		if err != nil {
@@ -1111,8 +1114,29 @@ func (s *NativeDoltStore) withReadRetryOpts(parent context.Context, opts nativeR
 		switch class.disposition {
 		case nativeReadTerminal:
 			// The endpoint answered about the database or the credentials. A
-			// fresh pool would ask the same question and get the same answer.
-			return s.proxiedReadVerdict(class.verdict, opErr)
+			// fresh pool would ask the same question and get the same answer,
+			// with one exception: a refused credential after a password
+			// rotation. The pool holds the password resolved at open, and only
+			// the reopen hook resolves it again, so a 1045 on a handle that has
+			// a hook reconnects ONCE and reissues the read. A 1045 that
+			// survives the reconnect is a wrong password and is returned here
+			// on the next pass. A handle with no hook keeps failing fast.
+			if class.verdict != ProxiedVerdictAccessDenied || reopen == nil || credentialReconnected {
+				return s.proxiedReadVerdict(class.verdict, opErr)
+			}
+			credentialReconnected = true
+			if rcErr := s.reconnect(ctx, gen); rcErr != nil {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return s.proxiedReadBudgetVerdict(nativeReadRetryBudgetError(ctxErr, opErr))
+				}
+				return s.proxiedReadVerdict(class.verdict, fmt.Errorf("native Dolt reconnect after refused credential (%w): %w", opErr, rcErr))
+			}
+			if opts.single {
+				// One attempt: the handle now carries the re-resolved
+				// credential for the next read, and this one is not reissued.
+				return s.proxiedReadVerdict(class.verdict, opErr)
+			}
+			continue
 		case nativeReadNonReplayable, nativeReadUnclassified:
 			return opErr
 		case nativeReadCircuitOpen:
