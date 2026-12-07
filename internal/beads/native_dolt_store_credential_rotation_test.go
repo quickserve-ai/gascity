@@ -56,14 +56,15 @@ func TestNativeDoltStoreWrongPasswordFailsTerminallyAfterOneReconnect(t *testing
 func TestNativeDoltStoreAccessDeniedReopenFailureIsTerminal(t *testing.T) {
 	var reopens int32
 	store := newNativeDoltStoreForTest(deadSearchStorage(errors.New(accessDenied1045)))
+	store.proxiedReadVerdicts = true
 	store.reopen = func(context.Context) (beadslib.Storage, error) {
 		atomic.AddInt32(&reopens, 1)
 		return nil, errors.New(accessDenied1045)
 	}
 
 	_, err := store.Get("gc-1")
-	if err == nil || !errContains(err, "1045") {
-		t.Fatalf("Get error = %v, want the 1045 returned", err)
+	if verdict, ok := ProxiedVerdictOf(err); !ok || verdict.Verdict != ProxiedVerdictAccessDenied || !verdict.Verdict.Terminal() {
+		t.Fatalf("Get error = %v, want a terminal access-denied verdict", err)
 	}
 	if n := atomic.LoadInt32(&reopens); n != 1 {
 		t.Fatalf("reopens = %d, want exactly one reconnect attempt", n)
@@ -137,7 +138,8 @@ func TestNativeDoltStoreWrongPasswordCarriesTheAccessDeniedVerdict(t *testing.T)
 
 func TestNativeDoltStoreAccessDeniedReopenKeepsBothCauses(t *testing.T) {
 	errResolve := errors.New("resolving the password file: permission denied")
-	store := newNativeDoltStoreForTest(deadSearchStorage(errors.New(accessDenied1045)))
+	errRefused := errors.New(accessDenied1045)
+	store := newNativeDoltStoreForTest(deadSearchStorage(errRefused))
 	store.proxiedReadVerdicts = true
 	store.reopen = func(context.Context) (beadslib.Storage, error) {
 		return nil, errResolve
@@ -147,8 +149,8 @@ func TestNativeDoltStoreAccessDeniedReopenKeepsBothCauses(t *testing.T) {
 	if !errors.Is(err, errResolve) {
 		t.Fatalf("Get err = %v, want the reopen cause preserved for errors.Is", err)
 	}
-	if !errContains(err, "1045") {
-		t.Fatalf("Get err = %v, want the original 1045 preserved", err)
+	if !errors.Is(err, errRefused) {
+		t.Fatalf("Get err = %v, want the original 1045 preserved for errors.Is", err)
 	}
 	if verdict, ok := ProxiedVerdictOf(err); !ok || verdict.Verdict != ProxiedVerdictAccessDenied {
 		t.Fatalf("Get err = %v, want the access-denied verdict", err)
@@ -172,19 +174,49 @@ func TestNativeDoltStoreAccessDeniedReopenVerdictIsNotMasked(t *testing.T) {
 
 func TestNativeDoltStoreAccessDeniedReconnectPastTheBudgetKeepsItsCause(t *testing.T) {
 	errResolve := errors.New("resolving the password file: stalled")
-	store := newNativeDoltStoreForTest(deadSearchStorage(errors.New(accessDenied1045)))
+	errRefused := errors.New(accessDenied1045)
+	store := newNativeDoltStoreForTest(deadSearchStorage(errRefused))
+	store.proxiedReadVerdicts = true
 	store.readRetryBudgetOverride = 200 * time.Millisecond
 	store.reopen = func(ctx context.Context) (beadslib.Storage, error) {
 		<-ctx.Done()
-		return nil, errors.Join(ctx.Err(), errResolve)
+		// Only the reconnect's own cause: the deadline identity must come from
+		// the read's wrapping, not from the hook.
+		return nil, errResolve
 	}
 
 	_, err := store.Get("gc-1")
-	if !errContains(err, "budget exhausted") {
-		t.Fatalf("Get err = %v, want the budget error, not a terminal access-denied", err)
+	verdict, ok := ProxiedVerdictOf(err)
+	if !ok || verdict.Verdict != ProxiedVerdictBudgetExhausted {
+		t.Fatalf("Get err = %v, want the budget_exhausted verdict, not a terminal access-denied", err)
 	}
-	if !errors.Is(err, errResolve) {
-		t.Fatalf("Get err = %v, want the reconnect cause preserved", err)
+	if verdict.Verdict.Terminal() {
+		t.Fatalf("budget_exhausted must be non-terminal")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Get err = %v, want the deadline identity", err)
+	}
+	if !errors.Is(err, errResolve) || !errors.Is(err, errRefused) {
+		t.Fatalf("Get err = %v, want both the reconnect cause and the 1045 preserved", err)
+	}
+}
+
+func TestNativeDoltStoreAccessDeniedReopenNonTerminalVerdictSurvivesTheBudget(t *testing.T) {
+	store := newNativeDoltStoreForTest(deadSearchStorage(errors.New(accessDenied1045)))
+	store.proxiedReadVerdicts = true
+	store.readRetryBudgetOverride = 200 * time.Millisecond
+	store.reopen = func(ctx context.Context) (beadslib.Storage, error) {
+		<-ctx.Done()
+		return nil, NewProxiedVerdictError(ProxiedVerdictDraining, "re-admitting the proxy", errors.New("proxy is draining"))
+	}
+
+	_, err := store.Get("gc-1")
+	verdict, ok := ProxiedVerdictOf(err)
+	if !ok || verdict.Verdict != ProxiedVerdictDraining {
+		t.Fatalf("Get err = %v, want the reopen hook's draining verdict", err)
+	}
+	if verdict.Verdict.Terminal() {
+		t.Fatalf("draining must stay non-terminal")
 	}
 }
 
