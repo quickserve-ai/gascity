@@ -1970,21 +1970,25 @@ func TestStartSucceedsWhenSessionStaysAlive(t *testing.T) {
 func TestStartHonorsCancellationDuringPostStartSettle(t *testing.T) {
 	fake := newFakeK8sOps()
 	p := newProviderWithOps(fake)
-	p.postStartSettle = 100 * time.Millisecond
+	// The settle is long so "returned before the settle" has a wide margin on
+	// a loaded runner.
+	p.postStartSettle = 5 * time.Second
+
+	// Cancel on the event the test is about: the first tmux has-session, which
+	// is waitForTmux seeing the session up, just before the settle wait. A
+	// fixed 10 ms timer could fire before Start reached waitForTmux on a slow
+	// runner, so has-session ran 0 times (fork nightly 2026-11-24, ga-ozcizu).
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
 	hasSessionCalls := 0
 	fake.execFunc = func(_ string, cmd []string) (string, error) {
 		if len(cmd) >= 3 && cmd[0] == "tmux" && cmd[1] == "has-session" {
 			hasSessionCalls++
+			cancel()
 		}
 		return "", nil
 	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		time.Sleep(10 * time.Millisecond)
-		cancel()
-	}()
 
 	cfg := runtime.Config{
 		Command:      "claude --session-id fresh-key",
