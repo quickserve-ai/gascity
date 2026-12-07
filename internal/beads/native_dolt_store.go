@@ -1126,10 +1126,17 @@ func (s *NativeDoltStore) withReadRetryOpts(parent context.Context, opts nativeR
 			}
 			credentialReconnected = true
 			if rcErr := s.reconnect(ctx, gen); rcErr != nil {
-				if ctxErr := ctx.Err(); ctxErr != nil {
-					return s.proxiedReadBudgetVerdict(nativeReadRetryBudgetError(ctxErr, opErr))
+				reconnectErr := fmt.Errorf("native Dolt reconnect after refused credential (%w): %w", opErr, rcErr)
+				// A verdict the reopen hook produced is already the answer, as
+				// in the transient case: wrapping it in access-denied would hide
+				// it from errors.As and could make a recoverable refusal terminal.
+				if _, ok := ProxiedVerdictOf(rcErr); ok {
+					return reconnectErr
 				}
-				return s.proxiedReadVerdict(class.verdict, fmt.Errorf("native Dolt reconnect after refused credential (%w): %w", opErr, rcErr))
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return s.proxiedReadBudgetVerdict(nativeReadRetryBudgetError(ctxErr, reconnectErr))
+				}
+				return s.proxiedReadVerdict(class.verdict, reconnectErr)
 			}
 			if opts.single {
 				// One attempt: the handle now carries the re-resolved

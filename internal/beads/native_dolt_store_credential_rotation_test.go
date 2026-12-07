@@ -3,8 +3,10 @@ package beads
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	beadslib "github.com/steveyegge/beads"
 )
@@ -113,5 +115,99 @@ func TestNativeDoltStoreWriteAfterRotationHealsThroughTheNextRead(t *testing.T) 
 	}
 	if created.ID != "gc-created" {
 		t.Fatalf("Create.ID = %q, want gc-created from the reopened pool", created.ID)
+	}
+}
+
+// The error contracts the reconnect must keep (cross-family read of #385).
+
+func TestNativeDoltStoreWrongPasswordCarriesTheAccessDeniedVerdict(t *testing.T) {
+	var reopens int32
+	store := storeWithReopen(deadSearchStorage(errors.New(accessDenied1045)), deadSearchStorage(errors.New(accessDenied1045)), &reopens)
+	store.proxiedReadVerdicts = true
+
+	_, err := store.Get("gc-1")
+	verdict, ok := ProxiedVerdictOf(err)
+	if !ok || verdict.Verdict != ProxiedVerdictAccessDenied {
+		t.Fatalf("Get err = %v, want a typed access-denied verdict", err)
+	}
+	if n := atomic.LoadInt32(&reopens); n != 1 {
+		t.Fatalf("reopens = %d, want 1", n)
+	}
+}
+
+func TestNativeDoltStoreAccessDeniedReopenKeepsBothCauses(t *testing.T) {
+	errResolve := errors.New("resolving the password file: permission denied")
+	store := newNativeDoltStoreForTest(deadSearchStorage(errors.New(accessDenied1045)))
+	store.proxiedReadVerdicts = true
+	store.reopen = func(context.Context) (beadslib.Storage, error) {
+		return nil, errResolve
+	}
+
+	_, err := store.Get("gc-1")
+	if !errors.Is(err, errResolve) {
+		t.Fatalf("Get err = %v, want the reopen cause preserved for errors.Is", err)
+	}
+	if !errContains(err, "1045") {
+		t.Fatalf("Get err = %v, want the original 1045 preserved", err)
+	}
+	if verdict, ok := ProxiedVerdictOf(err); !ok || verdict.Verdict != ProxiedVerdictAccessDenied {
+		t.Fatalf("Get err = %v, want the access-denied verdict", err)
+	}
+}
+
+func TestNativeDoltStoreAccessDeniedReopenVerdictIsNotMasked(t *testing.T) {
+	store := newNativeDoltStoreForTest(deadSearchStorage(errors.New(accessDenied1045)))
+	store.proxiedReadVerdicts = true
+	store.reopen = func(context.Context) (beadslib.Storage, error) {
+		return nil, fmt.Errorf("re-admitting the proxy: %w",
+			NewSchemaSkewVerdictError(ProxiedSkewLaneMain, ProxiedSkewDirAhead, "database main=67, binary pins 66"))
+	}
+
+	_, err := store.Get("gc-1")
+	verdict, ok := ProxiedVerdictOf(err)
+	if !ok || verdict.Verdict != ProxiedVerdictSchemaSkew {
+		t.Fatalf("Get err = %v, want the reopen hook's schema-skew verdict, not access-denied", err)
+	}
+}
+
+func TestNativeDoltStoreAccessDeniedReconnectPastTheBudgetKeepsItsCause(t *testing.T) {
+	errResolve := errors.New("resolving the password file: stalled")
+	store := newNativeDoltStoreForTest(deadSearchStorage(errors.New(accessDenied1045)))
+	store.readRetryBudgetOverride = 200 * time.Millisecond
+	store.reopen = func(ctx context.Context) (beadslib.Storage, error) {
+		<-ctx.Done()
+		return nil, errors.Join(ctx.Err(), errResolve)
+	}
+
+	_, err := store.Get("gc-1")
+	if !errContains(err, "budget exhausted") {
+		t.Fatalf("Get err = %v, want the budget error, not a terminal access-denied", err)
+	}
+	if !errors.Is(err, errResolve) {
+		t.Fatalf("Get err = %v, want the reconnect cause preserved", err)
+	}
+}
+
+func TestNativeDoltStoreSingleReadRepointsWithoutReissue(t *testing.T) {
+	var reopens, freshReads int32
+	fresh := healthySearchStorage()
+	fresh.searchIssues = func(context.Context, string, beadslib.IssueFilter) ([]*beadslib.Issue, error) {
+		atomic.AddInt32(&freshReads, 1)
+		return nil, nil
+	}
+	store := storeWithReopen(deadSearchStorage(errors.New(accessDenied1045)), fresh, &reopens)
+
+	_, err := store.List(ListQuery{AllowScan: true, SingleReadBudget: time.Second})
+	if err == nil || !errContains(err, "1045") {
+		t.Fatalf("single List err = %v, want the 1045 (not reissued)", err)
+	}
+	if n := atomic.LoadInt32(&reopens); n != 1 {
+		t.Fatalf("reopens = %d, want the handle re-pointed once", n)
+	}
+	if n := atomic.LoadInt32(&freshReads); n != 0 {
+		t.Fatalf("fresh reads = %d, want 0: a single read is not reissued", n)
+	}
+	if _, err := store.List(ListQuery{AllowScan: true}); err != nil {
+		t.Fatalf("next List after the re-point: %v", err)
 	}
 }
