@@ -2481,7 +2481,12 @@ func sendNotificationWithOp(target nudgeTarget, store beads.Store, sp runtime.Pr
 	}
 	defer op.end()
 	outcome, err := deliverSessionNotification(target, store, sp, n)
-	op.finishMessage(outcome == notify.OutcomeQueuedLocal, err)
+	// A held notice is queued like any other: only its sender hears the error.
+	opErr := err
+	if outcome == notify.OutcomeQueuedHeld {
+		opErr = nil
+	}
+	op.finishMessage(outcome == notify.OutcomeQueuedLocal || outcome == notify.OutcomeQueuedHeld, opErr)
 	id, _, _ := op.jsonFields()
 	return id, err
 }
@@ -2568,7 +2573,11 @@ func queuedMailNudgeReference(n notify.Notification) *nudgeReference {
 // managed enqueue+wake, plain local queue — byte-for-byte, so seats on the
 // default transport see zero behavioral difference. OutcomeQueuedLocal is the
 // queued result the op records. A worker site never reaches it: the op layer
-// records only the recipient's wake there, before any op.
+// records only the recipient's wake there, before any op. When
+// the live nudge is refused by the human-prompt guard the hint is queued all
+// the same, and the result is notify.OutcomeQueuedHeld with a
+// *mailNotifyHeldError carrying the guard's reason, so the sender can be told
+// it was not delivered now; the op records it as queued.
 func deliverSessionNotification(target nudgeTarget, store beads.Store, sp runtime.Provider, n notify.Notification) (notify.Outcome, error) {
 	msg := notify.WakeText(n)
 	source := nudgeSourceForKind(n.Kind)
@@ -2593,6 +2602,7 @@ func deliverSessionNotification(target nudgeTarget, store beads.Store, sp runtim
 	if err != nil {
 		return "", err
 	}
+	held, heldReason := false, ""
 	if obs.Running {
 		handle, err := workerHandleForNudgeTarget(target, sessStore, sp)
 		if err == nil && !nudgeHandleAwaitsInteraction(handle) {
@@ -2617,6 +2627,12 @@ func deliverSessionNotification(target nudgeTarget, store beads.Store, sp runtim
 				}
 				stampLastNudgeDeliveredAt(sessFront, target.sessionID, time.Now())
 				return notify.OutcomeDelivered, nil
+			}
+			// The human-prompt guard refused to type: a person's draft or a
+			// dialog is on screen. Queue exactly as below, but say so
+			// (ga-8xlls0): a held wake must not read like a delivered one.
+			if reason, ok := tmux.NudgeDeferredReason(nudgeErr); ok {
+				heldReason, held = reason, true
 			}
 		}
 	}
@@ -2651,6 +2667,9 @@ func deliverSessionNotification(target nudgeTarget, store beads.Store, sp runtim
 	} else {
 		warnMailNotify("queued for %s but no managed wake was requested (%s); it is delivered when the session next runs", target.agentKey(), skipped)
 	}
+	if held {
+		return notify.OutcomeQueuedHeld, &mailNotifyHeldError{Seat: target.agentKey(), Reason: heldReason}
+	}
 	return notify.OutcomeQueuedLocal, nil
 }
 
@@ -2661,6 +2680,26 @@ func warnMailNotify(format string, args ...any) {
 		fmt.Fprintf(nudgeWarningWriter, "gc mail notify: "+format+"\n", args...) //nolint:errcheck // best-effort warning
 	}
 }
+
+// errMailNotifyHeld is the sentinel a held notification's error matches:
+// the human-prompt guard refused the live wake, and the hint is queued for
+// the seat's next safe boundary (ga-8xlls0).
+var errMailNotifyHeld = errors.New("notification held: the seat's input box has unsent text or a dialog")
+
+// mailNotifyHeldError accompanies notify.OutcomeQueuedHeld. The hint WAS
+// queued; this error only tells the sender it was not delivered now, and
+// why (the guard's reason, e.g. human_draft).
+type mailNotifyHeldError struct {
+	Seat   string
+	Reason string
+}
+
+func (e *mailNotifyHeldError) Error() string {
+	return fmt.Sprintf("%v (seat %q, %s)", errMailNotifyHeld, e.Seat, e.Reason)
+}
+
+// Is makes errors.Is(err, errMailNotifyHeld) true.
+func (e *mailNotifyHeldError) Is(target error) bool { return target == errMailNotifyHeld }
 
 func resolveNudgeTarget(identifier string, warningWriter ...io.Writer) (nudgeTarget, error) {
 	return resolveNudgeTargetPreferringHookIdentity(identifier, false, warningWriter...)
