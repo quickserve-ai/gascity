@@ -198,6 +198,32 @@ func TestResumeAgent_ConventionAgentToml_KeepsCommentsWhenOnlySuspendedWasSet(t 
 	}
 }
 
+// TestResumeAgent_ConventionAgentToml_KeepsCommentOnSuspendedLine: a comment
+// written on the suspended line itself survives resume as its own line.
+func TestResumeAgent_ConventionAgentToml_KeepsCommentOnSuspendedLine(t *testing.T) {
+	cityTOML, agentToml := setupConventionAgent(t, "provider = \"codex\"\n  suspended = true # PRIOR VALUE for rollback: unset\n")
+	if err := configedit.NewEditor(fsys.OSFS{}, cityTOML).ResumeAgent("worker"); err != nil {
+		t.Fatalf("ResumeAgent: %v", err)
+	}
+	want := "provider = \"codex\"\n  # PRIOR VALUE for rollback: unset\n"
+	if got := string(mustReadFile(t, agentToml)); got != want {
+		t.Fatalf("agent.toml = %q, want %q", got, want)
+	}
+}
+
+// TestSuspendAgent_ConventionAgentToml_KeepsCRLF: a CRLF file gets a CRLF
+// suspended line, not a lone LF.
+func TestSuspendAgent_ConventionAgentToml_KeepsCRLF(t *testing.T) {
+	cityTOML, agentToml := setupConventionAgent(t, "# crlf\r\nprovider = \"codex\"\r\n\r\n[env]\r\nA = \"1\"\r\n")
+	if err := configedit.NewEditor(fsys.OSFS{}, cityTOML).SuspendAgent("worker"); err != nil {
+		t.Fatalf("SuspendAgent: %v", err)
+	}
+	want := "# crlf\r\nprovider = \"codex\"\r\nsuspended = true\r\n\r\n[env]\r\nA = \"1\"\r\n"
+	if got := string(mustReadFile(t, agentToml)); got != want {
+		t.Fatalf("agent.toml = %q, want %q", got, want)
+	}
+}
+
 // TestSuspendResume_ConventionAgentToml_RefusesWhatItCannotPlace: a suspended
 // key the line editor cannot place is refused, never re-encoded, and the file
 // is left as it was.

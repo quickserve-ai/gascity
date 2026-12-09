@@ -59,6 +59,11 @@ func setAgentTomlSuspendedBytes(data []byte, suspended bool) (out []byte, change
 			if suspended {
 				m := agentTomlSuspendedLineRe.FindStringSubmatch(lines[i])
 				lines[i] = m[1] + "true" + m[2]
+			} else if m := agentTomlSuspendedLineRe.FindStringSubmatch(lines[i]); strings.HasPrefix(strings.TrimLeft(m[2], " \t"), "#") {
+				// A comment written on the suspended line is often its
+				// rollback note: keep it as a line of its own.
+				indent := m[1][:len(m[1])-len(strings.TrimLeft(m[1], " \t"))]
+				lines[i] = indent + strings.TrimLeft(m[2], " \t")
 			} else {
 				lines = append(lines[:i], lines[i+1:]...)
 			}
@@ -69,7 +74,11 @@ func setAgentTomlSuspendedBytes(data []byte, suspended bool) (out []byte, change
 		default:
 			// suspended is true here (the !suspended && !has case returned).
 			at := scan.insertAt(lines)
-			lines = append(lines[:at], append([]string{"suspended = true"}, lines[at:]...)...)
+			line := "suspended = true"
+			if strings.Contains(string(data), "\r\n") {
+				line += "\r" // keep a CRLF file's line endings
+			}
+			lines = append(lines[:at], append([]string{line}, lines[at:]...)...)
 		}
 		out = []byte(strings.Join(lines, "\n"))
 	}
