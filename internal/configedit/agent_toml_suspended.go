@@ -29,7 +29,7 @@ var agentTomlSuspendedLineRe = regexp.MustCompile(`^(\s*suspended\s*=\s*)(?:true
 //
 // The edit is proven, not assumed: the result is decoded again and must equal
 // the original's values with exactly that one key changed. Anything else
-// (a suspended key written in a form this editor does not recognise, two of
+// (a suspended key written in a form this editor does not recognize, two of
 // them, a value this scanner placed inside a string or a table) is refused
 // with ErrAgentTomlInPlaceEditUnsupported.
 func setAgentTomlSuspendedBytes(data []byte, suspended bool) (out []byte, changed bool, err error) {
@@ -76,7 +76,7 @@ func setAgentTomlSuspendedBytes(data []byte, suspended bool) (out []byte, change
 
 	after := map[string]any{}
 	if _, err := toml.Decode(string(out), &after); err != nil {
-		return nil, false, fmt.Errorf("%w: the edited file no longer parses: %v", ErrAgentTomlInPlaceEditUnsupported, err)
+		return nil, false, fmt.Errorf("%w: the edited file no longer parses: %w", ErrAgentTomlInPlaceEditUnsupported, err)
 	}
 	want := make(map[string]any, len(before))
 	for k, v := range before {

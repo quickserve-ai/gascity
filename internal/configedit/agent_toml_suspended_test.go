@@ -117,7 +117,7 @@ func TestSuspendResume_ConventionAgentToml_RoundTripIsOneLine(t *testing.T) {
 		t.Fatal("worker should be suspended in expanded config")
 	}
 	// The new line sits with the top-level keys, before the [env] table.
-	if strings.Index(suspendedBody, "suspended = true\n\n[env]") < 0 {
+	if !strings.Contains(suspendedBody, "suspended = true\n\n[env]") {
 		t.Fatalf("suspended line not placed after the last top-level key:\n%s", suspendedBody)
 	}
 
@@ -165,7 +165,7 @@ func TestSuspendAgent_ConventionAgentToml_AlreadySuspendedIsNotRewritten(t *test
 }
 
 // TestSuspendAgent_ConventionAgentToml_CreatesFileWhenMissing keeps the old
-// behaviour for an agent with no agent.toml yet.
+// behavior for an agent with no agent.toml yet.
 func TestSuspendAgent_ConventionAgentToml_CreatesFileWhenMissing(t *testing.T) {
 	cityTOML, agentToml := setupConventionAgent(t, "")
 	if err := configedit.NewEditor(fsys.OSFS{}, cityTOML).SuspendAgent("worker"); err != nil {
