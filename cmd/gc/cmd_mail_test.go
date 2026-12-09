@@ -2580,6 +2580,45 @@ func TestMailReplyNotifyNudgeError(t *testing.T) {
 	}
 }
 
+// TestMailReplyNotifyHeldTellsTheSender: a reply whose wake the human-prompt
+// guard held prints the held line naming the seat, not "nudge failed", keeps
+// the Replied line, and reports held (not notified) in JSON (ga-8xlls0).
+func TestMailReplyNotifyHeldTellsTheSender(t *testing.T) {
+	nf := func(_, _ string) error {
+		return &mailNotifyHeldError{Seat: "alice", Reason: "human_draft"}
+	}
+	store := beads.NewMemStore()
+	mp := beadmail.New(store)
+	mp.Send("alice", "bob", "Hello", "first") //nolint:errcheck
+	var stdout, stderr bytes.Buffer
+	if code := doMailReply(mp, events.Discard, "gc-1", "bob", "RE: Hello", "reply body", nf, &stdout, &stderr); code != 0 {
+		t.Fatalf("doMailReply = %d, want 0; stderr: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Replied to gc-1") {
+		t.Errorf("stdout = %q, want the unchanged reply confirmation", stdout.String())
+	}
+	wantErr := "gc mail reply: held: alice's input box has unsent text or a dialog (human_draft); the notice is queued for its next safe boundary, not delivered now\n"
+	if stderr.String() != wantErr {
+		t.Errorf("stderr = %q, want %q", stderr.String(), wantErr)
+	}
+
+	store = beads.NewMemStore()
+	mp = beadmail.New(store)
+	mp.Send("alice", "bob", "Hello", "first") //nolint:errcheck
+	stdout.Reset()
+	stderr.Reset()
+	if code := doMailReplyJSON(mp, events.Discard, "gc-1", "bob", "RE: Hello", "reply body", nf, true, &stdout, &stderr); code != 0 {
+		t.Fatalf("doMailReplyJSON = %d, want 0; stderr: %s", code, stderr.String())
+	}
+	var res mailActionResult
+	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
+		t.Fatalf("decode %q: %v", stdout.String(), err)
+	}
+	if res.Notified || !res.Held || res.HeldReason != "human_draft" {
+		t.Errorf("notified/held/held_reason = %v/%v/%q, want false/true/human_draft", res.Notified, res.Held, res.HeldReason)
+	}
+}
+
 func TestCmdMailReply_FallsBackToGCSessionIDWhenAliasMissing(t *testing.T) {
 	t.Setenv("GC_BEADS", "file")
 	t.Setenv("GC_MAIL", "")
