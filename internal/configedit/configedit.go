@@ -632,14 +632,16 @@ func removeAgentTomlConvention(fs fsys.FS, agentTomlPath, name string) error {
 }
 
 // WriteLocalDiscoveredAgentSuspended writes the suspended state to
-// agents/<name>/agent.toml using an atomic temp-file rename. When
-// suspended is false and the file would become empty (no other fields),
-// the durable content is cleared instead.
+// agents/<name>/agent.toml using an atomic temp-file rename.
 //
-// Decoding into map[string]any (rather than a typed struct) preserves
-// any user-set fields the caller didn't ask about. TOML comments and
-// key ordering are not preserved — that is a limitation of the
-// underlying decode/encode round trip, not this helper.
+// The edit is in place: suspend sets or adds one top-level `suspended = true`
+// line, resume removes it, and every other byte of the file (comments, key
+// order, multi-line strings) is kept. A file that already says what was asked
+// is not written. When the edit cannot be made as one line, the call fails
+// with ErrAgentTomlInPlaceEditUnsupported instead of re-encoding the file: a
+// decode/re-encode round trip drops every comment, which on 2026-11-05 erased
+// a seat's provider-move rollback history (ga-x5p20y). When resume leaves the
+// file with nothing in it but whitespace, the durable content is cleared.
 //
 // Writes and removals resolve a symlinked agent.toml to its checked-in target
 // first, so a linked config is updated/cleared at the target rather than having
@@ -647,40 +649,32 @@ func removeAgentTomlConvention(fs fsys.FS, agentTomlPath, name string) error {
 func WriteLocalDiscoveredAgentSuspended(fs fsys.FS, cityRoot string, agent config.Agent, suspended bool) error {
 	agentTomlPath := filepath.Join(cityRoot, "agents", agent.Name, "agent.toml")
 
-	values := make(map[string]any)
 	data, err := fs.ReadFile(agentTomlPath)
 	switch {
 	case err == nil:
-		if len(bytes.TrimSpace(data)) > 0 {
-			if _, decodeErr := toml.Decode(string(data), &values); decodeErr != nil {
-				return fmt.Errorf("reading agents/%s/agent.toml: %w", agent.Name, decodeErr)
-			}
-		}
 	case os.IsNotExist(err):
-		// Start from an empty config; suspend=true may create the file.
+		// No durable config yet: suspend creates it; resume has nothing to clear.
+		data = nil
 	default:
 		return fmt.Errorf("reading agents/%s/agent.toml: %w", agent.Name, err)
 	}
 
-	if suspended {
-		values["suspended"] = true
-	} else {
-		delete(values, "suspended")
+	out, changed, err := setAgentTomlSuspendedBytes(data, suspended)
+	if err != nil {
+		return fmt.Errorf("editing agents/%s/agent.toml: %w", agent.Name, err)
 	}
-
-	if len(values) == 0 {
+	if !changed {
+		return nil
+	}
+	if len(bytes.TrimSpace(out)) == 0 {
 		return removeAgentTomlConvention(fs, agentTomlPath, agent.Name)
 	}
 
-	var buf bytes.Buffer
-	if err := toml.NewEncoder(&buf).Encode(values); err != nil {
-		return fmt.Errorf("encoding agents/%s/agent.toml: %w", agent.Name, err)
-	}
 	writePath, err := resolveAgentTomlTarget(fs, agentTomlPath, agent.Name)
 	if err != nil {
 		return err
 	}
-	if err := fsys.WriteFileAtomic(fs, writePath, buf.Bytes(), 0o644); err != nil {
+	if err := fsys.WriteFileAtomic(fs, writePath, out, 0o644); err != nil {
 		return fmt.Errorf("writing agents/%s/agent.toml: %w", agent.Name, err)
 	}
 	return nil
