@@ -60,8 +60,53 @@ func TestCmdMailReply_ExplicitFromResolvesLikeSend(t *testing.T) {
 	}
 }
 
-// gc handoff --target --from human hands off as the operator even from a
-// seat; a self-handoff mails as the session, so --from is refused there.
+// A live session may reply only as itself: --from human forges the operator and
+// --from <peer> forges that seat, exactly as on gc mail send (ga-vwlgmh). The
+// session's own name still replies.
+func TestCmdMailReply_FromRejectsIdentityNotOwnedByLiveSession(t *testing.T) {
+	clearMailIdentityEnv(t)
+	cityPath := writeCrossCityTestCity(t)
+	store, err := openCityStoreAt(cityPath)
+	if err != nil {
+		t.Fatalf("openCityStoreAt: %v", err)
+	}
+	createMailIdentitySession(t, store, "qlandia/peer", "peer", "peer-session")
+	createMailIdentitySession(t, store, "qlandia/worker", "worker", "worker-session")
+	orig, err := beadmail.New(store).Send("peer", "worker", "status", "local thread")
+	if err != nil {
+		t.Fatalf("seed Send: %v", err)
+	}
+	t.Setenv("GC_ALIAS", "worker")
+
+	for _, from := range []string{"human", "qlandia/human", "peer", "westeros/mayor"} {
+		for _, notify := range []bool{false, true} {
+			var stdout, stderr bytes.Buffer
+			if code := cmdMailReplyFromJSON([]string{orig.ID}, from, "", "forged", notify, false, &stdout, &stderr); code == 0 {
+				t.Fatalf("reply --from %s (notify=%v) as worker = 0, want a refusal; stdout=%s", from, notify, stdout.String())
+			}
+			if !strings.Contains(stderr.String(), "gc mail reply: --from") || !strings.Contains(stderr.String(), "does not match this session's own identity") {
+				t.Fatalf("reply --from %s (notify=%v) stderr = %q, want the own-identity refusal", from, notify, stderr.String())
+			}
+			if n := countMessageBeads(t, cityPath); n != 1 {
+				t.Fatalf("message beads after reply --from %s = %d, want 1 (the original only)", from, n)
+			}
+		}
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := cmdMailReplyFromJSON([]string{orig.ID}, "worker", "", "own reply", false, false, &stdout, &stderr); code != 0 {
+		t.Fatalf("reply --from worker as worker = %d; stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+	}
+	if n := countMessageBeads(t, cityPath); n != 2 {
+		t.Fatalf("message beads after own reply = %d, want 2", n)
+	}
+}
+
+// gc handoff --target --from takes the same own-identity check as gc mail
+// send: a seat may not hand off as the operator or a peer, its own name works,
+// and a caller with no session identity (the operator's terminal) may still
+// name human (ga-vwlgmh). A self-handoff mails as the session, so --from is
+// refused there.
 func TestCmdHandoff_FromNamesTargetSender(t *testing.T) {
 	clearMailIdentityEnv(t)
 	t.Setenv("GC_BEADS", "file")
@@ -88,13 +133,27 @@ func TestCmdHandoff_FromNamesTargetSender(t *testing.T) {
 	t.Setenv("GC_ALIAS", "sender")
 
 	var stdout, stderr bytes.Buffer
+	for _, from := range []string{"human", "recipient"} {
+		stderr.Reset()
+		if code := cmdHandoffRemoteFrom([]string{"context cycle"}, "recipient", from, false, &stdout, &stderr); code == 0 {
+			t.Fatalf("handoff --target --from %s as sender = 0, want a refusal; stdout=%s", from, stdout.String())
+		}
+		if !strings.Contains(stderr.String(), "gc handoff: --from") || !strings.Contains(stderr.String(), "does not match this session's own identity") {
+			t.Fatalf("handoff --from %s stderr = %q, want the own-identity refusal", from, stderr.String())
+		}
+		assertNoMessageBeads(t, cityPath)
+	}
+
+	t.Setenv("GC_ALIAS", "")
+	stderr.Reset()
 	if code := cmdHandoffRemoteFrom([]string{"context cycle"}, "recipient", "human", false, &stdout, &stderr); code != 0 {
-		t.Fatalf("handoff --target --from human = %d; stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+		t.Fatalf("handoff --target --from human with no session identity = %d; stdout=%s stderr=%s", code, stdout.String(), stderr.String())
 	}
 	if stored := mailSendTestFindMessage(t, cityPath); stored.From != "human" {
 		t.Fatalf("From = %q, want human", stored.From)
 	}
 
+	t.Setenv("GC_ALIAS", "sender")
 	stderr.Reset()
 	if code := cmdHandoffWithFrom([]string{"context cycle"}, "", "human", false, "", false, &stdout, &stderr); code == 0 || !strings.Contains(stderr.String(), "--from needs --target") {
 		t.Fatalf("self-handoff --from = %d, stderr=%q; want the --target refusal", code, stderr.String())

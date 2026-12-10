@@ -101,7 +101,7 @@ or ID. Subject is required unless --auto is set.`,
 	cmd.Flags().StringVar(&hookFormat, "hook-format", "", "format hook output for a provider")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "emit JSON summary")
 	cmd.Flags().BoolVar(&force, "force", false, "destroy a target even when it has live background subagents")
-	cmd.Flags().StringVar(&from, "from", "", "sender identity for --target (default: as gc mail send; refused when none; --from human sends as the operator)")
+	cmd.Flags().StringVar(&from, "from", "", "sender identity for --target (default: as gc mail send; refused when none; a session may name only itself)")
 	return cmd
 }
 
@@ -235,7 +235,7 @@ func cmdHandoffRemoteFrom(args []string, target, from string, force bool, stdout
 	var sender string
 	var ok bool
 	if from = strings.TrimSpace(from); from != "" {
-		sender, ok = resolveExplicitMailSender(mailCityRosterFor(cfg, cityPath), cityPath, cfg, sessStore, from, nil, stderr, "gc handoff", false)
+		sender, ok = resolveExplicitMailSender(mailCityRosterFor(cfg, cityPath), cityPath, cfg, sessStore, from, nil, stderr, "gc handoff")
 	} else {
 		sender, ok = resolveDefaultMailSenderForCommand(cityPath, cfg, sessStore, stderr, "gc handoff")
 	}
