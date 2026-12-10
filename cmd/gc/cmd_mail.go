@@ -1320,9 +1320,11 @@ func mailSendUsageError(args []string, all bool, to, subject, message string, st
 // form, which stays identity-checked here — the local city is the one place
 // identity can and must be checked. Shared by send, reply and handoff --target
 // so they accept the same --from values: upstream #4857's own-identity check
-// applies to local and foreign senders alike, so a live session cannot mail as
-// "human", as another seat, or as a peer city's address (ga-vwlgmh); see
-// mailSenderAuthorizedCached for who is exempt.
+// applies to local and foreign senders alike, so a live session that reaches it
+// cannot mail as "human", as another seat, or as a peer city's address
+// (ga-vwlgmh); see mailSenderAuthorizedCached for who is exempt. Two paths do
+// not reach it: an exec: provider whose store cannot be opened, and a send to a
+// remote city (remoteMailSender, ga-4m19a6).
 func resolveExplicitMailSender(roster mail.CityRoster, cityPath string, cfg *config.City, sessStore beads.Store, sender string, cache *mailIdentitySessionCache, stderr io.Writer, cmdName string) (string, bool) {
 	kind, addr := roster.ResolveCityAddress(sender)
 	if kind == mail.CityAddressForeign {

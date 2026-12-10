@@ -93,7 +93,19 @@ func TestCmdMailReply_FromRejectsIdentityNotOwnedByLiveSession(t *testing.T) {
 		}
 	}
 
+	// A caller whose identity names no live session fails closed.
+	t.Setenv("GC_ALIAS", "ghost")
 	var stdout, stderr bytes.Buffer
+	if code := cmdMailReplyFromJSON([]string{orig.ID}, "human", "", "forged", false, false, &stdout, &stderr); code == 0 {
+		t.Fatalf("reply --from human as an unresolvable caller = 0, want a refusal; stdout=%s", stdout.String())
+	}
+	if n := countMessageBeads(t, cityPath); n != 1 {
+		t.Fatalf("message beads after the unresolvable caller's reply = %d, want 1 (the original only)", n)
+	}
+
+	t.Setenv("GC_ALIAS", "worker")
+	stdout.Reset()
+	stderr.Reset()
 	if code := cmdMailReplyFromJSON([]string{orig.ID}, "worker", "", "own reply", false, false, &stdout, &stderr); code != 0 {
 		t.Fatalf("reply --from worker as worker = %d; stdout=%s stderr=%s", code, stdout.String(), stderr.String())
 	}
@@ -157,5 +169,25 @@ func TestCmdHandoff_FromNamesTargetSender(t *testing.T) {
 	stderr.Reset()
 	if code := cmdHandoffWithFrom([]string{"context cycle"}, "", "human", false, "", false, &stdout, &stderr); code == 0 || !strings.Contains(stderr.String(), "--from needs --target") {
 		t.Fatalf("self-handoff --from = %d, stderr=%q; want the --target refusal", code, stderr.String())
+	}
+
+	stderr.Reset()
+	if code := cmdHandoffRemoteFrom([]string{"context cycle"}, "recipient", "sender", false, &stdout, &stderr); code != 0 {
+		t.Fatalf("handoff --target --from sender as sender = %d; stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+	}
+	after, err := openCityStoreAt(cityPath)
+	if err != nil {
+		t.Fatalf("openCityStoreAt after own handoff: %v", err)
+	}
+	all, err := after.List(beads.ListQuery{Type: "message", TierMode: beads.TierBoth})
+	if err != nil {
+		t.Fatalf("List messages: %v", err)
+	}
+	from := map[string]int{}
+	for _, b := range all {
+		from[b.From]++
+	}
+	if len(all) != 2 || from["human"] != 1 || from["sender"] != 1 {
+		t.Fatalf("messages by From = %v, want one from human and one from sender", from)
 	}
 }
