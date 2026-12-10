@@ -1318,16 +1318,17 @@ func mailSendUsageError(args []string, all bool, to, subject, message string, st
 // --from carrying a peer city's segment is accepted verbatim: only its own
 // city can check that identity. A local-city qualifier strips to the bare
 // form, which stays identity-checked here — the local city is the one place
-// identity can and must be checked. Shared by send, reply and handoff so they
-// resolve the same --from values. authorize applies upstream #4857's
-// own-identity check (gc mail send) to local and foreign senders alike, so a
-// live session cannot send as a peer city's address; reply and handoff
-// --target keep the carry's rule (fork #205), under which a seat may name
-// "human".
-func resolveExplicitMailSender(roster mail.CityRoster, cityPath string, cfg *config.City, sessStore beads.Store, sender string, cache *mailIdentitySessionCache, stderr io.Writer, cmdName string, authorize bool) (string, bool) {
+// identity can and must be checked. Shared by send, reply and handoff --target
+// so they accept the same --from values: upstream #4857's own-identity check
+// applies to local and foreign senders alike, so a live session that reaches it
+// cannot mail as "human", as another seat, or as a peer city's address
+// (ga-vwlgmh); see mailSenderAuthorizedCached for who is exempt. Two paths do
+// not reach it: an exec: provider whose store cannot be opened, and a send to a
+// remote city (remoteMailSender, ga-4m19a6).
+func resolveExplicitMailSender(roster mail.CityRoster, cityPath string, cfg *config.City, sessStore beads.Store, sender string, cache *mailIdentitySessionCache, stderr io.Writer, cmdName string) (string, bool) {
 	kind, addr := roster.ResolveCityAddress(sender)
 	if kind == mail.CityAddressForeign {
-		if authorize && !mailSenderAuthorizedCached(cityPath, cfg, sessStore, addr, cache) {
+		if !mailSenderAuthorizedCached(cityPath, cfg, sessStore, addr, cache) {
 			fmt.Fprintf(stderr, "%s: --from %q does not match this session's own identity\n", cmdName, sender) //nolint:errcheck // best-effort stderr
 			return "", false
 		}
@@ -1336,19 +1337,13 @@ func resolveExplicitMailSender(roster mail.CityRoster, cityPath string, cfg *con
 	if kind == mail.CityAddressLocal {
 		sender = addr
 	}
-	if !authorize && sender == "human" {
-		return sender, true
-	}
 	resolved, err := resolveMailIdentityWithConfigCached(cityPath, cfg, sessStore, sender, cache)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: invalid sender %q: %v\n", cmdName, sender, err) //nolint:errcheck // best-effort stderr
 		return "", false
 	}
-	if !authorize {
-		return resolved, true
-	}
-	// gc mail send: a session may claim only its own identity, "human"
-	// included (#4070, upstream #4857); see mailSenderAuthorizedCached.
+	// A session may claim only its own identity, "human" included (#4070,
+	// upstream #4857).
 	if !mailSenderAuthorizedCached(cityPath, cfg, sessStore, resolved, cache) {
 		fmt.Fprintf(stderr, "%s: --from %q does not match this session's own identity\n", cmdName, sender) //nolint:errcheck // best-effort stderr
 		return "", false
@@ -2433,7 +2428,8 @@ it can request a wake for a non-running recipient.
 Unread mail alone does not request a wake.
 Use -s/--subject for the reply subject and -m/--message for the reply body.
 The sender defaults as for gc mail send; with no identity the reply is
-refused, and --from overrides it (--from human replies as the operator).
+refused. --from overrides it: a session may name only its own identity, and
+--from human replies as the operator from a terminal with no session identity.
 
 With --context/--city-url the reply is sent inside a REMOTE city (the reply
 is addressed by that city to the original sender); the sender is
@@ -2713,7 +2709,7 @@ func cmdMailSendJSONFull(args []string, notify bool, all bool, from string, to s
 		runMetadata = orderMailRunMetadata(sender)
 	} else if store != nil {
 		var ok bool
-		if sender, ok = resolveExplicitMailSender(roster, cityPath, cfg, sessStore, sender, idCache, stderr, "gc mail send", true); !ok {
+		if sender, ok = resolveExplicitMailSender(roster, cityPath, cfg, sessStore, sender, idCache, stderr, "gc mail send"); !ok {
 			return 1
 		}
 	}
@@ -3483,7 +3479,9 @@ func cmdMailReplyFromJSON(args []string, from, subject, message string, notify b
 	var cityPath string
 	var cfg *config.City
 	var notifySetupErr error
-	if sender != "human" || notify {
+	// An explicit "human" needs the store too: only the session's own
+	// identity says whether this caller may mail as the operator.
+	if explicitFrom || sender != "human" || notify {
 		switch {
 		case strings.HasPrefix(providerName, "exec:"):
 			var err error
@@ -3510,9 +3508,9 @@ func cmdMailReplyFromJSON(args []string, from, subject, message string, notify b
 			}
 			cfg, _ = loadCityConfig(cityPath, stderr)
 		}
-		if sender != "human" && store != nil {
+		if store != nil && (explicitFrom || sender != "human") {
 			if explicitFrom {
-				resolved, ok := resolveExplicitMailSender(mailCityRosterFor(cfg, cityPath), cityPath, cfg, cliSessionStore(store, cfg, cityPath), sender, nil, stderr, "gc mail reply", false)
+				resolved, ok := resolveExplicitMailSender(mailCityRosterFor(cfg, cityPath), cityPath, cfg, cliSessionStore(store, cfg, cityPath), sender, nil, stderr, "gc mail reply")
 				if !ok {
 					return 1
 				}

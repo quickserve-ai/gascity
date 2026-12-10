@@ -2061,7 +2061,7 @@ gc handoff [subject] [message] [flags]
 |------|------|---------|-------------|
 | `--auto` | bool |  | Send handoff mail without requesting restart (for PreCompact hooks) |
 | `--force` | bool |  | destroy a target even when it has live background subagents |
-| `--from` | string |  | sender identity for --target (default: as gc mail send; refused when none; --from human sends as the operator) |
+| `--from` | string |  | sender identity for --target (default: as gc mail send; refused when none; a session may name only itself) |
 | `--hook-format` | string |  | format hook output for a provider |
 | `--json` | bool |  | emit JSON summary |
 | `--target` | string |  | Remote session alias or ID to handoff (kills only controller-restartable sessions) |
@@ -2690,7 +2690,8 @@ it can request a wake for a non-running recipient.
 Unread mail alone does not request a wake.
 Use -s/--subject for the reply subject and -m/--message for the reply body.
 The sender defaults as for gc mail send; with no identity the reply is
-refused, and --from overrides it (--from human replies as the operator).
+refused. --from overrides it: a session may name only its own identity, and
+--from human replies as the operator from a terminal with no session identity.
 
 With --context/--city-url the reply is sent inside a REMOTE city (the reply
 is addressed by that city to the original sender); the sender is
