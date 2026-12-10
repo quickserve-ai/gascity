@@ -2518,9 +2518,9 @@ func TestMailReplySuccess(t *testing.T) {
 	mp.Send("alice", "bob", "Hello", "first") //nolint:errcheck
 
 	var stdout, stderr bytes.Buffer
-	code := doMailReply(mp, events.Discard, "gc-1", "bob", "RE: Hello", "reply body", nil, &stdout, &stderr)
+	code := doMailReplyJSON(mp, events.Discard, "gc-1", "bob", "RE: Hello", "reply body", nil, false, &stdout, &stderr)
 	if code != 0 {
-		t.Fatalf("doMailReply = %d, want 0; stderr: %s", code, stderr.String())
+		t.Fatalf("doMailReplyJSON = %d, want 0; stderr: %s", code, stderr.String())
 	}
 	if !strings.Contains(stdout.String(), "Replied to gc-1") {
 		t.Errorf("stdout = %q, want reply confirmation", stdout.String())
@@ -2543,9 +2543,9 @@ func TestMailReplyNotifySuccess(t *testing.T) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	code := doMailReply(mp, events.Discard, "gc-1", "bob", "RE: Hello", "reply body", nf, &stdout, &stderr)
+	code := doMailReplyJSON(mp, events.Discard, "gc-1", "bob", "RE: Hello", "reply body", nf, false, &stdout, &stderr)
 	if code != 0 {
-		t.Fatalf("doMailReply = %d, want 0; stderr: %s", code, stderr.String())
+		t.Fatalf("doMailReplyJSON = %d, want 0; stderr: %s", code, stderr.String())
 	}
 	if !strings.Contains(stdout.String(), "Replied to gc-1") {
 		t.Errorf("stdout = %q, want reply confirmation", stdout.String())
@@ -2568,9 +2568,9 @@ func TestMailReplyNotifyNudgeError(t *testing.T) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	code := doMailReply(mp, events.Discard, "gc-1", "bob", "RE: Hello", "reply body", nf, &stdout, &stderr)
+	code := doMailReplyJSON(mp, events.Discard, "gc-1", "bob", "RE: Hello", "reply body", nf, false, &stdout, &stderr)
 	if code != 0 {
-		t.Fatalf("doMailReply = %d, want 0 (nudge failure is non-fatal); stderr: %s", code, stderr.String())
+		t.Fatalf("doMailReplyJSON = %d, want 0 (nudge failure is non-fatal); stderr: %s", code, stderr.String())
 	}
 	if !strings.Contains(stdout.String(), "Replied to gc-1") {
 		t.Errorf("stdout = %q, want reply confirmation", stdout.String())
@@ -2591,8 +2591,8 @@ func TestMailReplyNotifyHeldTellsTheSender(t *testing.T) {
 	mp := beadmail.New(store)
 	mp.Send("alice", "bob", "Hello", "first") //nolint:errcheck
 	var stdout, stderr bytes.Buffer
-	if code := doMailReply(mp, events.Discard, "gc-1", "bob", "RE: Hello", "reply body", nf, &stdout, &stderr); code != 0 {
-		t.Fatalf("doMailReply = %d, want 0; stderr: %s", code, stderr.String())
+	if code := doMailReplyJSON(mp, events.Discard, "gc-1", "bob", "RE: Hello", "reply body", nf, false, &stdout, &stderr); code != 0 {
+		t.Fatalf("doMailReplyJSON = %d, want 0; stderr: %s", code, stderr.String())
 	}
 	if !strings.Contains(stdout.String(), "Replied to gc-1") {
 		t.Errorf("stdout = %q, want the unchanged reply confirmation", stdout.String())
