@@ -87,6 +87,11 @@ const (
 	// OutcomeQueuedLocal means the hint was durably queued for a local
 	// seat's next safe boundary (today's deferred-nudge queue).
 	OutcomeQueuedLocal Outcome = "queued_local"
+	// OutcomeQueuedHeld means the live surface refused because a person's
+	// text or a dialog is on screen; the hint is queued for the next safe
+	// boundary, exactly as OutcomeQueuedLocal, but was NOT delivered now
+	// (ga-8xlls0).
+	OutcomeQueuedHeld Outcome = "queued_held"
 	// OutcomeQueuedRemote means a remote service accepted the hint;
 	// acceptance is NOT delivery (the ga-bjbaui spike's headline finding).
 	OutcomeQueuedRemote Outcome = "queued_remote"
