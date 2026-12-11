@@ -144,6 +144,10 @@ jobs:
           retention-days: 5
 
       - name: Summarize findings and enforce reachable vulnerability policy
+        # Runs even when an earlier step failed. GitHub can refuse the SARIF upload
+        # (govulncheck can write duplicate stacks), and this verdict must not go
+        # missing with it. The failed step still fails the job.
+        if: ${{ !cancelled() }}
         run: |
           set -uo pipefail
           # Deliberately one command doing both jobs. govulncheck already exits 3 only
