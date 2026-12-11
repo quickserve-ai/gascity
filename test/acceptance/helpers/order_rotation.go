@@ -8,26 +8,13 @@ import "strings"
 const orderNeverFiredMark = ": never fired"
 
 // NeverFiredOrders returns the orders that order-firing-current's detail lines
-// list as never fired, leaving out those named in except. The check reads ok
-// while a young controller has not dispatched an order yet, so a caller that
-// waits for the first dispatch rotation has to read the lines, not the status
-// alone. Pass cron orders in except: they first fire on their schedule, not at
-// start.
-func NeverFiredOrders(details []string, except ...string) []string {
+// list as never fired. The check reads ok while a young controller has not
+// dispatched an order yet, so a caller that waits for the first dispatch
+// rotation has to read the lines, not the status alone.
+func NeverFiredOrders(details []string) []string {
 	var names []string
 	for _, d := range details {
-		name, _, found := strings.Cut(strings.TrimSpace(d), orderNeverFiredMark)
-		if !found {
-			continue
-		}
-		excepted := false
-		for _, e := range except {
-			if name == e {
-				excepted = true
-				break
-			}
-		}
-		if !excepted {
+		if name, _, found := strings.Cut(strings.TrimSpace(d), orderNeverFiredMark); found {
 			names = append(names, name)
 		}
 	}

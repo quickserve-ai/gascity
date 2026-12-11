@@ -635,25 +635,21 @@ const firstOrderCycleTimeout = 4 * time.Minute
 // their own process groups, which gc cleans up only on its own exit.
 const firstOrderCyclePollCheck = 30 * time.Second
 
-// firstCycleCronOrders are the built-in cron orders: each first fires on its
-// schedule, so a fresh city lists it as never fired for hours. One missing here
-// costs the wait its whole bound, not the step.
-var firstCycleCronOrders = []string{"mol-dog-stale-db"}
-
 // waitForFirstOrderCycle polls, starting polls only within
-// firstOrderCycleTimeout, for one doctor read in which order-firing-current
-// is ok and lists no never-fired order but the cron ones, before
-// doctor-after-start judges the city (ga-riugvm). The status alone is not
-// enough: a controller up for seconds reads ok because no order has had time to
-// be late, and by the full run a minute later a one-minute order the rotation
-// has not reached is an error. The wait never decides the step: the full doctor
-// run that follows is unchanged and judges the city as it is then. So an order
-// the check reports as stale at that run still fails the step; one the check itself grades ok
-// (never fired, controller up less than 1.5 of its intervals) passes as it
-// always did. When no further poll may start it returns without a verdict. The
-// gc CLI has no whole-command deadline, so a poll can overrun the bound by the
-// CLI's own start-up and exit time, and one that hangs outside its check holds
-// the step, as any gc call in this test would.
+// firstOrderCycleTimeout, for one doctor read in which order-firing-current is
+// ok and lists no never-fired order, before doctor-after-start judges the city
+// (ga-riugvm). The status alone is not enough: a controller up for seconds
+// reads ok because no order has had time to be late, and by the full run a
+// minute later a one-minute order the rotation has not reached is an error. The
+// wait never decides the step: the full doctor run that follows is unchanged
+// and judges the city as it is then. So an order the check reports as stale at
+// that run still fails the step, unless the topology's DoctorGaps excuse the
+// check; one the check itself grades ok (never fired, controller up less than
+// 1.5 of its intervals) passes as it always did. When no further poll may start
+// it returns without a verdict. The gc CLI has no whole-command deadline, so a
+// poll can overrun the bound by the CLI's own start-up and exit time, and one
+// that hangs outside its check holds the step, as any gc call in this test
+// would.
 func waitForFirstOrderCycle(t *testing.T, run *helpers.TopologyRun) {
 	t.Helper()
 	start := time.Now()
@@ -666,9 +662,9 @@ func waitForFirstOrderCycle(t *testing.T, run *helpers.TopologyRun) {
 				if r.Name != "order-firing-current" {
 					continue
 				}
-				unreached := helpers.NeverFiredOrders(r.Details, firstCycleCronOrders...)
+				unreached := helpers.NeverFiredOrders(r.Details)
 				if r.Status == "ok" && len(unreached) == 0 {
-					t.Logf("order-firing-current read ok with every cooldown order fired after %s", time.Since(start).Round(time.Second))
+					t.Logf("order-firing-current read ok with every order fired after %s", time.Since(start).Round(time.Second))
 					return
 				}
 				last = fmt.Sprintf("status %s, never fired: %s", r.Status, strings.Join(unreached, ", "))
