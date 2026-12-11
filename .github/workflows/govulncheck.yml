@@ -155,8 +155,10 @@ jobs:
           # merely imported or merely required, so the policy this repo wants is the
           # tool's own exit code. Re-deriving it from parsed output would be a second
           # implementation of the same rule, free to drift from the first.
-          govulncheck -show verbose ./... > govulncheck-results/govulncheck.txt 2>&1
-          status=$?
+          # The runner's shell is `bash -e`, so a bare nonzero exit would end the step
+          # here, before the summary below is written.
+          status=0
+          govulncheck -show verbose ./... > govulncheck-results/govulncheck.txt 2>&1 || status=$?
 
           {
             echo "## govulncheck"
