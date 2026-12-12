@@ -23,8 +23,8 @@ expires = "2026-12-31"
 [[audit_baseline]]
 scope = "all"
 resource = "fixed_sleep"
-baseline_calls = 513
-baseline_files = 189
+baseline_calls = 512
+baseline_files = 188
 reported_calls = 447
 reported_files = 157
 owner_bead = "ga-cp3hwi"
@@ -64,8 +64,8 @@ expires = "2026-12-31"
 [[debt]]
 scope = "untagged"
 resource = "fixed_sleep"
-baseline_calls = 329
-baseline_files = 126
+baseline_calls = 328
+baseline_files = 125
 reported_calls = 295
 reported_files = 114
 owner_bead = "ga-cp3hwi"
@@ -566,8 +566,8 @@ expires = "2026-12-31"
 [[small_debt]]
 scope = "untagged"
 resource = "fixed_sleep"
-baseline_calls = 329
-baseline_files = 126
+baseline_calls = 328
+baseline_files = 125
 reported_calls = 287
 reported_files = 113
 owner_bead = "ga-cp3hwi"

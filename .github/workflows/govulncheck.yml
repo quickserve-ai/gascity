@@ -144,6 +144,10 @@ jobs:
           retention-days: 5
 
       - name: Summarize findings and enforce reachable vulnerability policy
+        # Runs even when an earlier step failed. GitHub can refuse the SARIF upload
+        # (govulncheck can write duplicate stacks), and this verdict must not go
+        # missing with it. The failed step still fails the job.
+        if: ${{ !cancelled() }}
         run: |
           set -uo pipefail
           # Deliberately one command doing both jobs. govulncheck already exits 3 only
@@ -151,8 +155,10 @@ jobs:
           # merely imported or merely required, so the policy this repo wants is the
           # tool's own exit code. Re-deriving it from parsed output would be a second
           # implementation of the same rule, free to drift from the first.
-          govulncheck -show verbose ./... > govulncheck-results/govulncheck.txt 2>&1
-          status=$?
+          # The runner's shell is `bash -e`, so a bare nonzero exit would end the step
+          # here, before the summary below is written.
+          status=0
+          govulncheck -show verbose ./... > govulncheck-results/govulncheck.txt 2>&1 || status=$?
 
           {
             echo "## govulncheck"

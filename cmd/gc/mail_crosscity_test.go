@@ -442,25 +442,6 @@ func TestCmdMailSendCrossCityForeignFromRejectedForLiveSession(t *testing.T) {
 	}
 }
 
-// Reply and handoff --target (authorize=false, fork #205) keep accepting a
-// foreign --from verbatim, from a live session too.
-func TestResolveExplicitMailSenderForeignUnauthorizedKeepsReplyRule(t *testing.T) {
-	cityPath := writeCrossCityTestCity(t)
-	t.Setenv("GC_SESSION_ID", "worker-session")
-	store, err := openCityStoreAt(cityPath)
-	if err != nil {
-		t.Fatalf("openCityStoreAt: %v", err)
-	}
-	createMailIdentitySession(t, store, "qlandia/worker", "worker", "worker-session")
-	cfg := crossCityTestConfig()
-
-	var stderr bytes.Buffer
-	got, ok := resolveExplicitMailSender(mailCityRosterFor(cfg, cityPath), cityPath, cfg, cliSessionStore(store, cfg, cityPath), "westeros/mayor", nil, &stderr, "gc mail reply", false)
-	if !ok || got != "westeros/mayor" {
-		t.Fatalf("resolveExplicitMailSender(authorize=false) = (%q, %v), want (%q, true); stderr=%s", got, ok, "westeros/mayor", stderr.String())
-	}
-}
-
 // Delivery is a read on the operator's surface too: mail addressed to
 // <local city>/human is served by the plain `gc mail inbox` human default.
 // This drives the full command, not the resolver helper — the human

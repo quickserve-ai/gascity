@@ -3272,16 +3272,22 @@ func TestRecordStartCrashDisabledWhenNoRuntimeDir(t *testing.T) {
 // slow-but-healthy setup commands killed mid-flight by the fixed wall-clock
 // deadline (e.g. a large `git worktree add` checkout streaming progress past
 // setup_timeout). With the activity budget enabled, output resets the idle
-// clock, so a command that streams for 3x the idle window and exits 0 must
+// clock, so a command that streams for 2.5x the idle window and exits 0 must
 // succeed.
+//
+// Each output gap (0.2 s) is a tenth of the idle budget (2 s). A 3x per-gap
+// margin (0.1 s gaps, 300 ms budget) killed this test on a loaded bazel runner
+// (fork nightly 2026-12-06, ga-aitcnj): one sleep plus its fork/exec ran past
+// 300 ms. The property under test is the total runtime outliving the budget,
+// not how tight each gap is.
 func TestRunSetupCommandActivityStreamingSurvivesIdleWindow(t *testing.T) {
 	ops := &tmuxStartOps{tm: &Tmux{}, setupMaxTimeout: 30 * time.Second}
 
 	err := ops.runSetupCommand(
 		context.Background(),
-		"for i in 1 2 3 4 5 6 7 8 9 10; do echo progress $i; sleep 0.1; done; exit 0",
+		"i=0; while [ $i -lt 25 ]; do i=$((i+1)); echo progress $i; sleep 0.2; done; exit 0",
 		map[string]string{},
-		300*time.Millisecond, // idle budget — total runtime (~1s) far exceeds it
+		2*time.Second, // idle budget — total runtime (~5s) far exceeds it
 	)
 	if err != nil {
 		t.Fatalf("streaming setup command killed despite visible progress: %v", err)
