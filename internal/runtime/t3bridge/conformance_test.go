@@ -3,6 +3,7 @@ package t3bridge
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -126,6 +127,29 @@ func t3BridgeConformanceServerFor(t *testing.T) *t3BridgeTestServer {
 	t3BridgeConformanceServers.Store(t, server)
 	t.Cleanup(func() { t3BridgeConformanceServers.Delete(t) })
 	return server
+}
+
+// TestMain isolates the legacy state directory before any provider is built.
+// With GC_EXEC_STATE_DIR unset, NewProvider removes $HOME/.t3/gc-bridge of
+// whoever runs the tests. The conformance factory calls the constructor before
+// its config helper runs, and the proof ledger allows no setup statement in the
+// conformance test itself, so the isolation lives here.
+func TestMain(m *testing.M) {
+	os.Exit(runIsolated(m))
+}
+
+func runIsolated(m *testing.M) int {
+	dir, err := os.MkdirTemp("", "gc-t3bridge-test-")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "t3bridge tests: create legacy state directory: %v\n", err)
+		return 1
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	if err := os.Setenv("GC_EXEC_STATE_DIR", dir); err != nil {
+		fmt.Fprintf(os.Stderr, "t3bridge tests: set GC_EXEC_STATE_DIR: %v\n", err)
+		return 1
+	}
+	return m.Run()
 }
 
 func TestT3Bridge_RunProviderConformance(t *testing.T) {
