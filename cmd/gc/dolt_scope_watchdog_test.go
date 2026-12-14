@@ -833,7 +833,9 @@ func TestManagedDoltScopeWatchdogAttributesAnExternalStopSignal(t *testing.T) {
 		t.Fatalf("signal watchdog: %v", err)
 	}
 
-	logData := waitForFileText(t, logPath, "stop signal attribution", 15*time.Second)
+	// The attribution is several log lines. Read the log once the escalation that
+	// follows them is in it: a read at the first line can miss the rest.
+	logData := waitForFileText(t, logPath, "escalated to the emergency spool at", 15*time.Second)
 	for _, want := range []string{
 		"received terminated",
 		fmt.Sprintf("terminating dolt sql-server pid %d", doltPID),
@@ -848,7 +850,6 @@ func TestManagedDoltScopeWatchdogAttributesAnExternalStopSignal(t *testing.T) {
 	// ga-drkbcd R2: an external stop nobody asked for is the same operational
 	// class as an unexpected clean exit — the data plane goes down and no gc
 	// stop explains it — so it escalates CRITICAL, not warn.
-	waitForFileText(t, logPath, "escalated to the emergency spool at", 15*time.Second)
 	spoolData := readManagedDoltEmergencySpoolRecord(t, cityPath)
 	for _, want := range []string{`"severity": "critical"`, "external-stop-signal", managedDoltWatchdogAlarmActor} {
 		if !strings.Contains(spoolData, want) {
