@@ -707,7 +707,7 @@ func TestCmdMailSendRemote_FromMustBeOwnIdentity(t *testing.T) {
 				t.Setenv(tc.env, tc.value)
 			}
 			requests, gotFrom := 0, ""
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := newRemoteMailTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests++
 				var body map[string]any
 				_ = json.NewDecoder(r.Body).Decode(&body)

@@ -2742,7 +2742,7 @@ control plane (a hardened city requires the context's grant_command). The
 sender then defaults to "&lt;local city&gt;/&lt;identity&gt;" (e.g. citadel/mayor) so the
 far side knows which city to answer with 'gc --context &lt;city&gt; mail send';
 --from overrides it: a session may name only its own identity, bare or as
-"<local city>/<identity>". The remote city stores an unknown sender literally, but
+"&lt;local city&gt;/&lt;identity&gt;". The remote city stores an unknown sender literally, but
 if it has a session whose alias equals that string (a rig named after the
 sending city) the message binds to that session — do not name a rig after a
 city that mails you. --all and --notify are refused for a remote city.
