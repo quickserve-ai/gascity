@@ -31,8 +31,10 @@ jobs:
 
       - name: Fetch the v1.5.0-rc1 tag for the split-storage upgrade scenario
         # TestSplitStorageMigratedFormulaCompletes builds gc from this tag; the
-        # checkout above is shallow and tagless.
-        run: git fetch --no-tags --depth=1 origin +refs/tags/v1.5.0-rc1:refs/tags/v1.5.0-rc1
+        # checkout above is shallow and tagless. The tag is upstream's release
+        # and a fork does not carry it, so it is fetched from upstream by name
+        # (ga-pmxgxk).
+        run: git fetch --no-tags --depth=1 https://github.com/gastownhall/gascity.git +refs/tags/v1.5.0-rc1:refs/tags/v1.5.0-rc1
 
       - name: Tier B lifecycle tests
         env:
@@ -46,6 +48,9 @@ jobs:
 
   tier-c:
     name: Tier C acceptance tests (Ollama)
+    # Upstream only: it needs the OLLAMA_API_KEY secret, which the
+    # quickserve-ai fork does not have (ga-pmxgxk).
+    if: github.repository == 'gastownhall/gascity'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:

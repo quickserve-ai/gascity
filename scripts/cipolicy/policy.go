@@ -365,7 +365,13 @@ const (
 	// (workflow env FLEET_BD_TAG, checked against its SHA256SUMS) instead of
 	// building upstream's BD_CURRENT_REF; two steps become one. Reviewed delta:
 	// one env key, one step's commands; no new job, trigger, permission or secret.
-	expectedNightlyExecutionHash = "416352f5ec515530665537a80c811995bb6761103c2fb39d766bd0043d407ac1"
+	// Carry (ga-pmxgxk, freeze d): the tier-b job fetches tag v1.5.0-rc1 from
+	// github.com/gastownhall/gascity by URL, not from origin, since a fork does
+	// not carry upstream's release tags; and the tier-c job gains
+	// `if: github.repository == 'gastownhall/gascity'`, since the quickserve-ai
+	// fork has no OLLAMA_API_KEY. Reviewed delta: one step command, one job
+	// condition; no new job, trigger, permission or secret.
+	expectedNightlyExecutionHash = "86f0da8ff9d0336d0dfea750d8622a86873fd685583e3e8b88ad483ab3473bb7"
 	// Setup action: reviewed delta (Go module fetch resilience) is setup-go
 	// `cache: false` and one step right after it,
 	// `uses: ./.github/actions/go-mod-download`.
