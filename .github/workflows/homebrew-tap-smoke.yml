@@ -15,6 +15,10 @@ concurrency:
 jobs:
   tap-smoke:
     name: Tap install smoke
+    # Upstream only: it smokes upstream's tap, on a Blacksmith macOS runner the
+    # quickserve-ai fork does not have, so there the job queued for a day and
+    # was cancelled, every day (ga-3o2gtz).
+    if: github.repository == 'gastownhall/gascity'
     runs-on: blacksmith-12vcpu-macos-15
     timeout-minutes: 30
     env:

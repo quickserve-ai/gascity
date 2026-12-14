@@ -34,7 +34,10 @@ concurrency:
 jobs:
   measure:
     name: measure the Blacksmith worker host
-    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    # Upstream only: it measures the Blacksmith host behind upstream's RBE pool.
+    # The quickserve-ai fork has no Blacksmith runner, so there it only ever
+    # queued and was cancelled (ga-3o2gtz).
+    if: github.repository == 'gastownhall/gascity' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     # The pool runs on blacksmith-32vcpu-ubuntu-2404; the 2-vCPU runner of the
     # same image measured byte-identically (#6995) at a sixteenth of the cost.
     runs-on: blacksmith-2vcpu-ubuntu-2404
