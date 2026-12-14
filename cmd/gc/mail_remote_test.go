@@ -676,3 +676,62 @@ func TestCmdMailRemote_NotPersisted500GetsLocalVerdict(t *testing.T) {
 		t.Fatalf("reply exit = %d, want %d; stderr=%q", code, mailSendNotPersistedExit, errb.String())
 	}
 }
+
+// With a live session identity in the environment, an explicit --from to a
+// remote city may name only that session, bare or qualified with the local
+// city. Anything else is refused before any request leaves: the peer's API
+// accepts "human" and every configured seat, so nothing downstream can.
+func TestCmdMailSendRemote_FromMustBeOwnIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name, env, value, from string
+		want                   string // the From on the wire; "" = refused, no request
+	}{
+		{"alias claims human", "GC_ALIAS", "worker", "human", ""},
+		{"alias claims human, padded", "GC_ALIAS", "worker", " human ", ""},
+		{"alias claims controller", "GC_ALIAS", "worker", "controller", ""},
+		{"alias claims another seat", "GC_ALIAS", "worker", "mayor", ""},
+		{"alias claims another seat of its city", "GC_ALIAS", "worker", "alpha/mayor", ""},
+		{"alias claims its name in a peer city", "GC_ALIAS", "worker", "citadel/worker", ""},
+		{"agent claims human", "GC_AGENT", "rig/worker", "human", ""},
+		{"session id claims human", "GC_SESSION_ID", "s-1", "human", ""},
+		{"own alias", "GC_ALIAS", "worker", "worker", "worker"},
+		{"own alias, city-qualified", "GC_ALIAS", "worker", "alpha/worker", "alpha/worker"},
+		{"own agent name", "GC_AGENT", "rig/worker", "alpha/rig/worker", "alpha/rig/worker"},
+		{"no session identity", "", "", "human", "human"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearRemoteMailIdentityEnv(t)
+			t.Setenv("GC_HOME", t.TempDir())
+			seedLocalCity(t)
+			if tc.env != "" {
+				t.Setenv(tc.env, tc.value)
+			}
+			requests, gotFrom := 0, ""
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				gotFrom, _ = body["from"].(string)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte(remoteMailMessageJSON))
+			}))
+			defer srv.Close()
+
+			var out, errb bytes.Buffer
+			code := cmdMailSendRemote(remoteTestClient(t, srv.URL), remoteTestTarget(srv.URL), []string{"mayor", "x"}, false, false, tc.from, "", "", "", "", false, &out, &errb)
+			if tc.want == "" {
+				if code == 0 || requests != 0 {
+					t.Fatalf("code=%d requests=%d, want a refusal before any request", code, requests)
+				}
+				if !strings.Contains(errb.String(), "does not match this session's own identity") {
+					t.Errorf("stderr=%q", errb.String())
+				}
+				return
+			}
+			if code != 0 || requests != 1 || gotFrom != tc.want {
+				t.Fatalf("code=%d requests=%d from=%q, want one request from %q; stderr=%q", code, requests, gotFrom, tc.want, errb.String())
+			}
+		})
+	}
+}
