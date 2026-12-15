@@ -2284,7 +2284,8 @@ With --context/--city-url the message is sent to a REMOTE city over the
 control plane (a hardened city requires the context's grant_command). The
 sender then defaults to "<local city>/<identity>" (e.g. citadel/mayor) so the
 far side knows which city to answer with 'gc --context <city> mail send';
---from overrides it. The remote city stores an unknown sender literally, but
+--from overrides it: a session may name only its own identity, bare or as
+"<local city>/<identity>". The remote city stores an unknown sender literally, but
 if it has a session whose alias equals that string (a rig named after the
 sending city) the message binds to that session — do not name a rig after a
 city that mails you. --all and --notify are refused for a remote city.
