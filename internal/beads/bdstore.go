@@ -3528,6 +3528,10 @@ func (s *BdStore) Ready(query ...ReadyQuery) ([]Bead, error) {
 		if q.Assignee != "" && bead.Assignee != q.Assignee {
 			continue
 		}
+		// The caller's own row predicate, before the veto (ga-yysbeu).
+		if !keepsReadyCandidate(q, bead) {
+			continue
+		}
 		candidates = append(candidates, bead)
 	}
 	filtered, filterErr := s.filterReadyByWorkOutcome(candidates)

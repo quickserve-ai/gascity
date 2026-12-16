@@ -430,6 +430,13 @@ func (s *NativeDoltStore) Ready(queries ...ReadyQuery) ([]Bead, error) {
 				continue
 			}
 			seen[bead.ID] = true
+			// The caller's own row predicate, before the veto (ga-yysbeu).
+			// After the seen mark, so a dropped row still claims its id and a
+			// later duplicate cannot take its place: the answer is the one the
+			// caller gets by filtering afterwards.
+			if !keepsReadyCandidate(q, bead) {
+				continue
+			}
 			beads = append(beads, bead)
 		}
 		// Work-outcome filtering must see the full candidate set before the

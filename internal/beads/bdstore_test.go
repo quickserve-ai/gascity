@@ -2811,6 +2811,24 @@ func TestBdStoreReadyExcludesDependentWhenBlockerClosedAsWorkOutcomeBlocked(t *t
 	}
 }
 
+// TestBdStoreReadyPrefilterSkipsTheVetoForDroppedRows: a caller's row
+// predicate runs before the work-outcome veto (ga-yysbeu), so a candidate the
+// caller drops costs no blocker lookup.
+func TestBdStoreReadyPrefilterSkipsTheVetoForDroppedRows(t *testing.T) {
+	runner, listArgs := bdStoreWorkOutcomeReadyRunner("")
+	s := beads.NewBdStore("/city", runner)
+	got, err := s.Ready(beads.ReadyQuery{Prefilter: &beads.ReadyPrefilter{Keep: func(b beads.Bead) bool { return b.ID != "bd-dependent" }}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("Ready() = %+v, want empty: the prefilter drops bd-dependent", got)
+	}
+	if len(*listArgs) != 0 {
+		t.Fatalf("Ready() looked up blockers %v for a row the prefilter dropped", *listArgs)
+	}
+}
+
 // TestBdStoreReadyKeepsDependentWhenBlockerClosedWithNoWorkOutcome is the
 // paired negative: the same shape, but the blocker closed carrying no
 // gc.work_outcome at all (the legacy/pre-ADR-0009 case). That must still

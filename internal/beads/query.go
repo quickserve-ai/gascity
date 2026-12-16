@@ -267,6 +267,27 @@ type ReadyQuery struct {
 	// default Ready reads to TierBoth so no-history and ephemeral policy rows
 	// remain reachable under bd 1.0.4.
 	TierMode TierMode
+	// Prefilter, when set, drops candidates the caller will discard anyway
+	// BEFORE the work-outcome veto, so the veto reads edges and blockers only
+	// for rows the caller keeps (ga-yysbeu: gc ready's --unassigned and
+	// --metadata-field kept 23 of a 4,565-row qcore frontier, and the veto over
+	// all 4,565 was 32 of the call's 52 s). It never changes which rows a
+	// caller that applies the same predicate afterwards would get; Limit is
+	// still applied after the veto. A store without a veto may ignore it, so a
+	// caller keeps its own filter. A pointer, so ReadyQuery stays comparable.
+	// Carry-only until upstream #8082's predicate pushdown arrives.
+	Prefilter *ReadyPrefilter
+}
+
+// ReadyPrefilter carries a caller's row predicate into Ready. See
+// ReadyQuery.Prefilter.
+type ReadyPrefilter struct {
+	Keep func(Bead) bool
+}
+
+// keepsReadyCandidate reports whether a Ready candidate survives q's prefilter.
+func keepsReadyCandidate(q ReadyQuery, b Bead) bool {
+	return q.Prefilter == nil || q.Prefilter.Keep == nil || q.Prefilter.Keep(b)
 }
 
 func readyQueryFromArgs(queries []ReadyQuery) ReadyQuery {
