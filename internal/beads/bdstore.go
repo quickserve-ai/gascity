@@ -3521,12 +3521,34 @@ func (s *BdStore) Ready(query ...ReadyQuery) ([]Bead, error) {
 	s.noteInlineDependencyProjection(issues, allBeads)
 	candidates := make([]Bead, 0, len(issues))
 	now := time.Now().UTC()
+	// The caller's own row predicate runs before the veto (ga-yysbeu). bd does
+	// not promise one row per id, and the veto keys dependencies by id, so the
+	// FIRST copy of an id decides for every copy: a later copy is kept exactly
+	// when the first was, and the rows the veto sees are the unfiltered ones
+	// minus whole ids. Only when a prefilter is set; without one nothing here
+	// changes.
+	prefiltered := 0
+	var firstKept map[string]bool
+	if q.Prefilter != nil && q.Prefilter.Keep != nil {
+		firstKept = make(map[string]bool)
+	}
 	for _, bead := range allBeads {
 		if !IsReadyCandidateForTier(bead, now, q.TierMode) {
 			continue
 		}
 		if q.Assignee != "" && bead.Assignee != q.Assignee {
 			continue
+		}
+		if firstKept != nil {
+			keep, seen := firstKept[bead.ID]
+			if !seen {
+				keep = keepsReadyCandidate(q, bead)
+				firstKept[bead.ID] = keep
+			}
+			if !keep {
+				prefiltered++
+				continue
+			}
 		}
 		candidates = append(candidates, bead)
 	}
@@ -3539,7 +3561,9 @@ func (s *BdStore) Ready(query ...ReadyQuery) ([]Bead, error) {
 		result = result[:q.Limit]
 	}
 	if parseErr != nil {
-		if len(result) == 0 {
+		// A frontier the prefilter emptied is a partial read, not a failed
+		// one: the rows it dropped are rows bd did return (navani's #396 read).
+		if len(result) == 0 && prefiltered == 0 {
 			return nil, fmt.Errorf("bd ready: %w", parseErr)
 		}
 		return result, &PartialResultError{Op: "bd ready", Err: parseErr}

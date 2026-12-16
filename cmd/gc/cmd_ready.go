@@ -329,7 +329,7 @@ func readyBeadsForOpts(legs []readyLeg, opts readyOpts) ([]readyBead, error) {
 	if err != nil {
 		return nil, err
 	}
-	items, owners, err := readReadyCandidates(legs, status)
+	items, owners, err := readReadyCandidates(legs, status, readyPrefilterForOpts(opts, filters))
 	if err != nil {
 		return nil, err
 	}
@@ -421,9 +421,9 @@ func readyBlockedByForRows(items []beads.Bead, owners map[string]readyLeg) (map[
 // Ownership is recorded at MERGE time rather than re-probed afterwards: the
 // merge is first-leg-wins, and a co-resident bead that is open in one leg and
 // in_progress in another would resolve to the wrong store under a fresh probe.
-func readReadyCandidates(legs []readyLeg, status string) ([]beads.Bead, map[string]readyLeg, error) {
+func readReadyCandidates(legs []readyLeg, status string, prefilter *beads.ReadyPrefilter) ([]beads.Bead, map[string]readyLeg, error) {
 	if status == "" {
-		items, err := federateReadyBeads(legs, beads.ReadyQuery{TierMode: beads.FederatedReadTier})
+		items, err := federateReadyBeads(legs, beads.ReadyQuery{TierMode: beads.FederatedReadTier, Prefilter: prefilter})
 		return items, nil, err
 	}
 	if status == readyStatusOpen {
@@ -557,6 +557,24 @@ type metadataFieldFilter struct {
 	// of the filter, and invisible in production only because the generated
 	// work_query always passes key=value.
 	present bool
+}
+
+// readyPrefilterForOpts hands gc ready's own row filters to each leg's Ready, so
+// a store's work-outcome veto runs only on rows this command keeps (ga-yysbeu:
+// the undrawn-dispatch watch's call kept 23 of a 4,565-row qcore frontier and
+// spent 32 of its 52 s vetoing the rest). It is exactly filterReadyBeads for one
+// row, and filterReadyBeads still runs over the merged set afterwards, so a
+// store that ignores it answers the same. nil when no row filter is set, so a
+// bare gc ready asks the question it always asked. Carry-only: upstream #8082's
+// predicate pushdown replaces it at the re-sync.
+func readyPrefilterForOpts(opts readyOpts, filters []metadataFieldFilter) *beads.ReadyPrefilter {
+	if !opts.unassigned && strings.TrimSpace(opts.assignee) == "" && len(opts.excludeTypes) == 0 &&
+		len(opts.excludeLabels) == 0 && len(filters) == 0 {
+		return nil
+	}
+	return &beads.ReadyPrefilter{Keep: func(b beads.Bead) bool {
+		return len(filterReadyBeads([]beads.Bead{b}, opts, filters)) == 1
+	}}
 }
 
 // parseMetadataFieldFilters parses repeated --metadata-field flags.
