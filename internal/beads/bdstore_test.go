@@ -2829,6 +2829,54 @@ func TestBdStoreReadyPrefilterSkipsTheVetoForDroppedRows(t *testing.T) {
 	}
 }
 
+func bdStoreReadyRowsRunner(rows string) beads.CommandRunner {
+	return func(_, name string, args ...string) ([]byte, error) {
+		if len(args) > 0 && args[0] == "ready" {
+			return []byte(rows), nil
+		}
+		return nil, fmt.Errorf("unexpected command: %s %s", name, strings.Join(args, " "))
+	}
+}
+
+// TestBdStoreReadyPrefilterKeepsAPartialReadPartial: a tolerant-parse failure
+// is a hard error only when bd returned no usable row. Rows the prefilter
+// drops are rows bd returned, so emptying the frontier with the prefilter
+// leaves the read partial (navani's #396 read, item 2).
+func TestBdStoreReadyPrefilterKeepsAPartialReadPartial(t *testing.T) {
+	runner := bdStoreReadyRowsRunner(`[
+		{"id":"bd-good","title":"good","status":"open","issue_type":"task","created_at":"2025-01-15T10:30:00Z","assignee":"someone"},
+		{"id":"bd-bad","title":"bad","status":"open","issue_type":"task","created_at":"not-a-time"}
+	]`)
+	s := beads.NewBdStore("/city", runner)
+	got, err := s.Ready(beads.ReadyQuery{Prefilter: &beads.ReadyPrefilter{Keep: func(b beads.Bead) bool { return b.Assignee == "" }}})
+	if len(got) != 0 {
+		t.Fatalf("Ready() = %+v, want empty: the prefilter drops bd-good", got)
+	}
+	var partial *beads.PartialResultError
+	if !errors.As(err, &partial) {
+		t.Fatalf("Ready() error = %v, want *beads.PartialResultError: bd returned a usable row, the prefilter dropped it", err)
+	}
+}
+
+// TestBdStoreReadyPrefilterLetsTheFirstCopyOfAnIdDecide: bd does not promise
+// one row per id, so the first copy decides for every copy, and the rows the
+// veto sees are the unfiltered ones minus whole ids (navani's #396 read, item 3).
+func TestBdStoreReadyPrefilterLetsTheFirstCopyOfAnIdDecide(t *testing.T) {
+	runner := bdStoreReadyRowsRunner(`[
+		{"id":"bd-dup","title":"dup","status":"open","issue_type":"task","created_at":"2025-01-15T10:30:00Z","assignee":"someone"},
+		{"id":"bd-dup","title":"dup","status":"open","issue_type":"task","created_at":"2025-01-15T10:30:00Z"},
+		{"id":"bd-free","title":"free","status":"open","issue_type":"task","created_at":"2025-01-15T10:30:00Z"}
+	]`)
+	s := beads.NewBdStore("/city", runner)
+	got, err := s.Ready(beads.ReadyQuery{Prefilter: &beads.ReadyPrefilter{Keep: func(b beads.Bead) bool { return b.Assignee == "" }}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].ID != "bd-free" {
+		t.Fatalf("Ready() = %+v, want only bd-free: bd-dup's first copy is assigned, so no copy of it survives", got)
+	}
+}
+
 // TestBdStoreReadyKeepsDependentWhenBlockerClosedWithNoWorkOutcome is the
 // paired negative: the same shape, but the blocker closed carrying no
 // gc.work_outcome at all (the legacy/pre-ADR-0009 case). That must still

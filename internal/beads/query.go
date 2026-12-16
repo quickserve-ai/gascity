@@ -271,10 +271,13 @@ type ReadyQuery struct {
 	// BEFORE the work-outcome veto, so the veto reads edges and blockers only
 	// for rows the caller keeps (ga-yysbeu: gc ready's --unassigned and
 	// --metadata-field kept 23 of a 4,565-row qcore frontier, and the veto over
-	// all 4,565 was 32 of the call's 52 s). It never changes which rows a
-	// caller that applies the same predicate afterwards would get; Limit is
-	// still applied after the veto. A store without a veto may ignore it, so a
-	// caller keeps its own filter. A pointer, so ReadyQuery stays comparable.
+	// all 4,565 was 32 of the call's 52 s). With no store Limit it never
+	// changes which rows a caller that applies the same predicate afterwards
+	// gets. With Limit > 0 the page is filled from rows that pass, where
+	// limit-then-filter could come up short; gc ready passes no store Limit.
+	// Limit is still applied after the veto. A store without a veto may ignore
+	// it, so a caller keeps its own filter. A pointer, so ReadyQuery stays
+	// comparable.
 	// Carry-only until upstream #8082's predicate pushdown arrives.
 	Prefilter *ReadyPrefilter
 }
