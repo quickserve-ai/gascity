@@ -169,6 +169,10 @@ type startCandidate struct {
 	info  sessionpkg.Info
 	tp    TemplateParams
 	order int
+	// adoptingLive marks the prepare of a runtime that is already running
+	// (pending-create recovery): its conversation is the live process's, so
+	// no login move is judged against it (ga-sr0lhb).
+	adoptingLive bool
 
 	// configured mirrors configuredNames[name()] at the pipeline's true
 	// construction site (reconcileSessionBeadsTracedWithNamedDemand). It
@@ -1323,7 +1327,7 @@ func buildPreparedStartWithTranscript(
 		// A conversation started under another Claude login is not resumable
 		// even when its transcript reads present (ga-sr0lhb): it is cleared as
 		// a stale key and reads gone. v2 reads the same through transcriptOf.
-		if loginMoved(candidate.info, tp) {
+		if !candidate.adoptingLive && loginMoved(candidate.info, tp) {
 			present, probeable = false, true
 		}
 		if probeable {
@@ -3574,7 +3578,7 @@ func recoverRunningPendingCreate(
 	// any persisted start-prep mutation (a stale-resume started_config_hash clear
 	// before a session-key/instance-token mint error) is folded onto it the moment it
 	// lands, so the abort residue below matches the store.
-	prepared, partialInfo, err := buildPreparedStart(startCandidate{info: info, tp: tp}, cfg, store)
+	prepared, partialInfo, err := buildPreparedStart(startCandidate{info: info, tp: tp, adoptingLive: true}, cfg, store)
 	if err != nil {
 		if trace != nil {
 			trace.RecordDecision(TraceSiteReconcilerPendingCreate, TraceReasonPendingCreateRebuildFailed, TraceOutcomeFailed, tp.TemplateName, tp.SessionName, traceRecordPayload{

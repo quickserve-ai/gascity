@@ -32,13 +32,16 @@ func launchLoginKey(tp TemplateParams) string {
 // Claude login than the one tp launches under (ga-sr0lhb). Claude refuses to
 // resume it ("This session belongs to another account"), and a projects
 // folder shared between logins makes its transcript read present under both,
-// so the transcript probe alone cannot see the move. Only a Claude-family
-// launch is judged, and only a row whose login was recorded at a committed
-// start: an unrecorded one (from before started_login_key, or adopted) keeps
-// the probe's verdict.
+// so the transcript probe alone cannot see the move. Judged only for a
+// committed conversation (started_config_hash set: a rotation clears it, so a
+// replacement key's retry before its commit is never judged against the old
+// login), of a Claude launch (the provider's builtin ancestor or command is
+// exactly claude), whose login was recorded at that commit. An unrecorded
+// one (from before started_login_key, or adopted) keeps the probe's verdict.
 func loginMoved(row session.Info, tp TemplateParams) bool {
 	started := strings.TrimSpace(row.StartedLoginKey)
-	if started == "" || !strings.Contains(strings.ToLower(sessionTranscriptProvider(tp.ResolvedProvider, row)), "claude") {
+	if started == "" || strings.TrimSpace(row.StartedConfigHash) == "" ||
+		!strings.EqualFold(sessionTranscriptProvider(tp.ResolvedProvider, row), "claude") {
 		return false
 	}
 	return started != launchLoginKey(tp)

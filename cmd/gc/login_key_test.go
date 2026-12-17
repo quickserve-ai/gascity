@@ -63,6 +63,7 @@ func TestBuildPreparedStartFreshAcrossALoginMove(t *testing.T) {
 		{"same login resumes", oldLogin, keyOf(oldLogin), true},
 		{"moved to a login sharing the projects folder starts fresh", newLogin, keyOf(oldLogin), false},
 		{"a row from before the field resumes as before", newLogin, "", true},
+		{"a running runtime's recovery never judges the login", newLogin, keyOf(oldLogin), true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			store := beads.NewMemStore()
@@ -78,7 +79,7 @@ func TestBuildPreparedStartFreshAcrossALoginMove(t *testing.T) {
 				t.Fatal(err)
 			}
 			operator := map[string]string{"CLAUDE_CONFIG_DIR": c.launch}
-			candidate := startCandidate{info: sessiontest.SeedBead(t, row), tp: TemplateParams{
+			candidate := startCandidate{adoptingLive: strings.HasPrefix(c.name, "a running runtime"), info: sessiontest.SeedBead(t, row), tp: TemplateParams{
 				TemplateName: "worker", SessionName: "worker", Command: "claude", WorkDir: workDir, ResolvedProvider: claudeResumeProvider(),
 				Env: maps.Clone(operator), OperatorEnv: operator,
 			}}
@@ -117,20 +118,23 @@ func TestLoginMoved(t *testing.T) {
 	claude := func(dir string) TemplateParams {
 		return TemplateParams{OperatorEnv: map[string]string{"CLAUDE_CONFIG_DIR": dir}, ResolvedProvider: claudeResumeProvider()}
 	}
-	other := func(dir string) TemplateParams {
-		return TemplateParams{OperatorEnv: map[string]string{"CLAUDE_CONFIG_DIR": dir}, ResolvedProvider: &config.ResolvedProvider{Name: "codex", Command: "codex"}}
+	other := func(name, dir string) TemplateParams {
+		return TemplateParams{OperatorEnv: map[string]string{"CLAUDE_CONFIG_DIR": dir}, ResolvedProvider: &config.ResolvedProvider{Name: name, Command: name}}
 	}
+	committed := func(login string) session.Info { return session.Info{StartedLoginKey: login, StartedConfigHash: "h-1"} }
 	for _, c := range []struct {
 		name  string
 		row   session.Info
 		tp    TemplateParams
 		moved bool
 	}{
-		{"claude, same login", session.Info{StartedLoginKey: launchLoginKey(claude(a))}, claude(a), false},
-		{"claude, moved", session.Info{StartedLoginKey: launchLoginKey(claude(a))}, claude(b), true},
-		{"claude, moved to no named login", session.Info{StartedLoginKey: launchLoginKey(claude(a))}, claude(""), true},
-		{"claude, unrecorded", session.Info{}, claude(b), false},
-		{"another provider, moved dir", session.Info{StartedLoginKey: launchLoginKey(claude(a)), Provider: "codex"}, other(b), false},
+		{"claude, same login", committed(launchLoginKey(claude(a))), claude(a), false},
+		{"claude, moved", committed(launchLoginKey(claude(a))), claude(b), true},
+		{"claude, moved to no named login", committed(launchLoginKey(claude(a))), claude(""), true},
+		{"claude, unrecorded", committed(""), claude(b), false},
+		{"claude, uncommitted replacement key (rotation cleared the hash)", session.Info{StartedLoginKey: launchLoginKey(claude(a))}, claude(b), false},
+		{"another provider, moved dir", committed(launchLoginKey(claude(a))), other("codex", b), false},
+		{"a provider merely named like claude, moved dir", committed(launchLoginKey(claude(a))), other("claude-migrate", b), false},
 	} {
 		if got := loginMoved(c.row, c.tp); got != c.moved {
 			t.Errorf("%s: loginMoved %v, want %v", c.name, got, c.moved)
