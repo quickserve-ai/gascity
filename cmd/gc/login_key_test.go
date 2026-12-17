@@ -178,8 +178,10 @@ func TestV2TranscriptOfReadsALoginMove(t *testing.T) {
 		{"reopened (hash cleared, key kept), moved", newLogin, keyOf(oldLogin), sessTranscriptAbsent},
 	} {
 		k := startKit(t, intentStart, "creating")
-		kv := []string{"generation", "4", "instance_token", "tok-4", "provider", "claude", "work_dir", workDir,
-			"session_key", "k-1", "wake_attempts", "0"}
+		kv := []string{
+			"generation", "4", "instance_token", "tok-4", "provider", "claude", "work_dir", workDir,
+			"session_key", "k-1", "wake_attempts", "0",
+		}
 		if !strings.HasPrefix(c.name, "reopened") {
 			kv = append(kv, "started_config_hash", "h-1")
 		}
@@ -187,8 +189,10 @@ func TestV2TranscriptOfReadsALoginMove(t *testing.T) {
 			kv = append(kv, loginKeyMetadata, c.started)
 		}
 		row := poolRow("gc-1", "worker", 1, "creating", kv...)
-		tp := TemplateParams{TemplateName: "worker", Command: "claude", WorkDir: workDir, ResolvedProvider: claudeResumeProvider(),
-			OperatorEnv: map[string]string{"CLAUDE_CONFIG_DIR": c.launch}}
+		tp := TemplateParams{
+			TemplateName: "worker", Command: "claude", WorkDir: workDir, ResolvedProvider: claudeResumeProvider(),
+			OperatorEnv: map[string]string{"CLAUDE_CONFIG_DIR": c.launch},
+		}
 		if got := transcriptOf(effectReads{}, k.p.World, sessionInfoFromBead(row), tp); got != c.want {
 			t.Errorf("%s: transcriptOf = %v, want %v", c.name, got, c.want)
 		}
