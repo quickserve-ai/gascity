@@ -258,7 +258,8 @@ type preparedStart struct {
 	liveHash      string
 	provisionHash string
 	launchHash    string
-	// loginKey is the Claude login this start runs under (launchLoginKey),
+	// loginKey is the Claude login this start runs under, bound to its
+	// session key (recordedLogin),
 	// recorded with the hashes so a later start can tell a login move.
 	loginKey string
 	// promptDelivered reports whether a delivery mechanism was selected for
@@ -1327,7 +1328,8 @@ func buildPreparedStartWithTranscript(
 		// A conversation started under another Claude login is not resumable
 		// even when its transcript reads present (ga-sr0lhb): it is cleared as
 		// a stale key and reads gone. v2 reads the same through transcriptOf.
-		if !candidate.adoptingLive && loginMoved(candidate.info, tp) {
+		moved := !candidate.adoptingLive && loginMoved(candidate.info, tp)
+		if moved {
 			present, probeable = false, true
 		}
 		if probeable {
@@ -1344,7 +1346,7 @@ func buildPreparedStartWithTranscript(
 		// still runs for it, since firstStart reads its result. A provider with
 		// no session_id_flag would resume any key it is handed, so its key is
 		// still cleared (staleResumeKeyClears).
-		if probeable && !present && staleResumeKeyClears(candidate.info, tp.ResolvedProvider) {
+		if probeable && !present && (moved || staleResumeKeyClears(candidate.info, tp.ResolvedProvider)) {
 			var sessFront *sessionpkg.Store
 			if store != nil {
 				sessFront = sessionFrontDoor(store)
@@ -1520,7 +1522,7 @@ func buildPreparedStartWithTranscript(
 		liveHash:          liveHash,
 		provisionHash:     provisionHash,
 		launchHash:        launchHash,
-		loginKey:          launchLoginKey(tp),
+		loginKey:          recordedLogin(tp, candidate.info.SessionKey),
 		promptDelivered:   promptDelivered,
 		promptHash:        promptHash,
 		transcriptRoots:   transcriptRoots,

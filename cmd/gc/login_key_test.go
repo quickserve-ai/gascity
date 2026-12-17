@@ -51,8 +51,8 @@ func TestBuildPreparedStartFreshAcrossALoginMove(t *testing.T) {
 	if err := os.Symlink(root, filepath.Join(newLogin, "projects")); err != nil { // the shared projects folder
 		t.Fatal(err)
 	}
-	keyOf := func(dir string) string {
-		return launchLoginKey(TemplateParams{OperatorEnv: map[string]string{"CLAUDE_CONFIG_DIR": dir}})
+	keyOf := func(dir string) string { // the login recorded for k-1 at its commit under dir
+		return recordedLogin(TemplateParams{OperatorEnv: map[string]string{"CLAUDE_CONFIG_DIR": dir}}, "k-1")
 	}
 	for _, c := range []struct {
 		name    string
@@ -64,12 +64,16 @@ func TestBuildPreparedStartFreshAcrossALoginMove(t *testing.T) {
 		{"moved to a login sharing the projects folder starts fresh", newLogin, keyOf(oldLogin), false},
 		{"a row from before the field resumes as before", newLogin, "", true},
 		{"a running runtime's recovery never judges the login", newLogin, keyOf(oldLogin), true},
+		{"reopened (hash cleared, key kept) after a move starts fresh", newLogin, keyOf(oldLogin), false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			store := beads.NewMemStore()
 			meta := map[string]string{
 				"session_name": "worker", "template": "worker", "state": "asleep", "provider": "claude", "work_dir": workDir,
 				"session_key": "k-1", "started_config_hash": "h-1",
+			}
+			if strings.HasPrefix(c.name, "reopened") {
+				delete(meta, "started_config_hash") // the stopped-reopen batch clears it and keeps the key
 			}
 			if c.started != "" {
 				meta[loginKeyMetadata] = c.started
@@ -103,8 +107,8 @@ func TestBuildPreparedStartFreshAcrossALoginMove(t *testing.T) {
 			if !strings.Contains(cmd, "--session-id "+key) || strings.Contains(cmd, "k-1") {
 				t.Fatalf("command %q; want --session-id %s and no k-1", cmd, key)
 			}
-			if prepared.loginKey != keyOf(c.launch) {
-				t.Fatalf("prepared login key %q; want the launch's %q, recorded at commit", prepared.loginKey, keyOf(c.launch))
+			if want := recordedLogin(candidate.tp, key); prepared.loginKey != want {
+				t.Fatalf("prepared login key %q; want %q, the launch's login bound to the new key", prepared.loginKey, want)
 			}
 		})
 	}
@@ -121,20 +125,24 @@ func TestLoginMoved(t *testing.T) {
 	other := func(name, dir string) TemplateParams {
 		return TemplateParams{OperatorEnv: map[string]string{"CLAUDE_CONFIG_DIR": dir}, ResolvedProvider: &config.ResolvedProvider{Name: name, Command: name}}
 	}
-	committed := func(login string) session.Info { return session.Info{StartedLoginKey: login, StartedConfigHash: "h-1"} }
+	rec := func(tp TemplateParams, key string) session.Info { // a row whose login was recorded for k-1
+		return session.Info{SessionKey: key, StartedConfigHash: "h-1", StartedLoginKey: recordedLogin(tp, "k-1")}
+	}
 	for _, c := range []struct {
 		name  string
 		row   session.Info
 		tp    TemplateParams
 		moved bool
 	}{
-		{"claude, same login", committed(launchLoginKey(claude(a))), claude(a), false},
-		{"claude, moved", committed(launchLoginKey(claude(a))), claude(b), true},
-		{"claude, moved to no named login", committed(launchLoginKey(claude(a))), claude(""), true},
-		{"claude, unrecorded", committed(""), claude(b), false},
-		{"claude, uncommitted replacement key (rotation cleared the hash)", session.Info{StartedLoginKey: launchLoginKey(claude(a))}, claude(b), false},
-		{"another provider, moved dir", committed(launchLoginKey(claude(a))), other("codex", b), false},
-		{"a provider merely named like claude, moved dir", committed(launchLoginKey(claude(a))), other("claude-migrate", b), false},
+		{"claude, same login", rec(claude(a), "k-1"), claude(a), false},
+		{"claude, moved", rec(claude(a), "k-1"), claude(b), true},
+		{"claude, moved to no named login", rec(claude(a), "k-1"), claude(""), true},
+		{"claude, from no named login to one", rec(claude(""), "k-1"), claude(b), true},
+		{"claude, unrecorded", session.Info{SessionKey: "k-1", StartedConfigHash: "h-1"}, claude(b), false},
+		{"claude, rotated key: the record is another conversation's", rec(claude(a), "k-2"), claude(b), false},
+		{"claude, reopened (hash cleared, key kept): still judged", session.Info{SessionKey: "k-1", StartedLoginKey: recordedLogin(claude(a), "k-1")}, claude(b), true},
+		{"another provider, moved dir", rec(claude(a), "k-1"), other("codex", b), false},
+		{"a provider merely named like claude, moved dir", rec(claude(a), "k-1"), other("claude-migrate", b), false},
 	} {
 		if got := loginMoved(c.row, c.tp); got != c.moved {
 			t.Errorf("%s: loginMoved %v, want %v", c.name, got, c.moved)
@@ -155,8 +163,8 @@ func TestV2TranscriptOfReadsALoginMove(t *testing.T) {
 	if err := os.Symlink(root, filepath.Join(newLogin, "projects")); err != nil {
 		t.Fatal(err)
 	}
-	keyOf := func(dir string) string {
-		return launchLoginKey(TemplateParams{OperatorEnv: map[string]string{"CLAUDE_CONFIG_DIR": dir}})
+	keyOf := func(dir string) string { // the login recorded for k-1 at its commit under dir
+		return recordedLogin(TemplateParams{OperatorEnv: map[string]string{"CLAUDE_CONFIG_DIR": dir}}, "k-1")
 	}
 	for _, c := range []struct {
 		name    string
@@ -167,10 +175,14 @@ func TestV2TranscriptOfReadsALoginMove(t *testing.T) {
 		{"same login", oldLogin, keyOf(oldLogin), sessTranscriptPresent},
 		{"moved, shared projects", newLogin, keyOf(oldLogin), sessTranscriptAbsent},
 		{"unrecorded, shared projects", newLogin, "", sessTranscriptPresent},
+		{"reopened (hash cleared, key kept), moved", newLogin, keyOf(oldLogin), sessTranscriptAbsent},
 	} {
 		k := startKit(t, intentStart, "creating")
 		kv := []string{"generation", "4", "instance_token", "tok-4", "provider", "claude", "work_dir", workDir,
-			"session_key", "k-1", "started_config_hash", "h-1", "wake_attempts", "0"}
+			"session_key", "k-1", "wake_attempts", "0"}
+		if !strings.HasPrefix(c.name, "reopened") {
+			kv = append(kv, "started_config_hash", "h-1")
+		}
 		if c.started != "" {
 			kv = append(kv, loginKeyMetadata, c.started)
 		}

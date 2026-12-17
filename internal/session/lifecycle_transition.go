@@ -437,8 +437,8 @@ type CommitStartedPatchInput struct {
 	// (gastownhall/gascity#3513).
 	StartsAwakeInterval bool
 	Now                 time.Time
-	// LoginKey is the hash of the Claude login this start ran under
-	// (launchLoginKey), "" for none. Always written, so a start under no
+	// LoginKey is the Claude login this start ran under, bound to its
+	// session key (recordedLogin in cmd/gc), "" for unknown. Always written, so a start under no
 	// named login clears an older one (ga-sr0lhb).
 	LoginKey string
 	// PrimedAt, when non-zero and PromptHash is non-empty, records that this
