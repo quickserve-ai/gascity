@@ -1926,6 +1926,9 @@ func runPreparedStartCandidate(
 	var phases startPhaseTimings
 	startCallBegin := time.Now()
 	startedFresh, err := startPreparedStartCandidate(startCtx, item, cityPath, store, sp, cfg, &phases, sessionStaleKeyDetectionWaiter, warmClaim)
+	if !startedFresh && err == nil {
+		item.loginKey = "" // warm reuse of a live runtime: its login predates this prepare, so it is recorded unknown (ga-sr0lhb)
+	}
 	startCtxErr := startCtx.Err()
 	// diedDuringStartup starts true when the provider/resume layer already
 	// reported the death directly (runtime.ErrSessionDiedDuringStartup,
