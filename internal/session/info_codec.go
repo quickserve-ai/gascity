@@ -183,6 +183,7 @@ var infoKeyCodec = []infoKeySpec{
 	{"started_provision_hash", func(i *Info, v string) { i.StartedProvisionHash = v }},
 	{"started_launch_hash", func(i *Info, v string) { i.StartedLaunchHash = v }},
 	{"started_live_hash", func(i *Info, v string) { i.StartedLiveHash = v }},
+	{"started_login_key", func(i *Info, v string) { i.StartedLoginKey = v }},
 	{"live_hash", func(i *Info, v string) { i.LiveHash = v }},
 	{"startup_dialog_verified", func(i *Info, v string) { i.StartupDialogVerified = v }},
 	{"config_drift_deferred_at", func(i *Info, v string) { i.ConfigDriftDeferredAt = v }},

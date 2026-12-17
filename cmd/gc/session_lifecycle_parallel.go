@@ -254,6 +254,9 @@ type preparedStart struct {
 	liveHash      string
 	provisionHash string
 	launchHash    string
+	// loginKey is the Claude login this start runs under (launchLoginKey),
+	// recorded with the hashes so a later start can tell a login move.
+	loginKey string
 	// promptDelivered reports whether a delivery mechanism was selected for
 	// THIS incarnation's rendered startup prompt (S19 confirmation signal 1)
 	// — a pure routing decision, not I/O: it means delivery was
@@ -1317,6 +1320,12 @@ func buildPreparedStartWithTranscript(
 	} else if sk := strings.TrimSpace(candidate.info.SessionKey); sk != "" && agentCfg.WorkDir != "" {
 		provider := sessionTranscriptProvider(tp.ResolvedProvider, candidate.info)
 		present, probeable := staleResumeKeyProbe(transcriptRoots, provider, agentCfg.WorkDir, sk)
+		// A conversation started under another Claude login is not resumable
+		// even when its transcript reads present (ga-sr0lhb): it is cleared as
+		// a stale key and reads gone. v2 reads the same through transcriptOf.
+		if loginMoved(candidate.info, tp) {
+			present, probeable = false, true
+		}
 		if probeable {
 			if present {
 				transcriptState = sessTranscriptPresent
@@ -1507,6 +1516,7 @@ func buildPreparedStartWithTranscript(
 		liveHash:          liveHash,
 		provisionHash:     provisionHash,
 		launchHash:        launchHash,
+		loginKey:          launchLoginKey(tp),
 		promptDelivered:   promptDelivered,
 		promptHash:        promptHash,
 		transcriptRoots:   transcriptRoots,
@@ -3145,6 +3155,7 @@ func startCommitPatch(prepared *preparedStart, info sessionpkg.Info, now time.Ti
 		LiveHash:      prepared.liveHash,
 		ProvisionHash: prepared.provisionHash,
 		LaunchHash:    prepared.launchHash,
+		LoginKey:      prepared.loginKey,
 		CoreBreakdown: coreBreakdown,
 		// The heal pass may already have projected "awake" onto this bead
 		// before the commit landed; confirm from there too so the commit still
@@ -3608,6 +3619,8 @@ func recoverRunningPendingCreate(
 		LiveHash:      prepared.liveHash,
 		ProvisionHash: prepared.provisionHash,
 		LaunchHash:    prepared.launchHash,
+		// LoginKey stays "": a recovered runtime may predate the current
+		// login, so it is recorded unknown (ga-sr0lhb).
 		CoreBreakdown: coreBreakdown,
 		// WI-6 R3: state/sleep_reason read off the caller's coherent infoByID
 		// snapshot (Info.MetadataState is the raw state metadata verbatim, so the

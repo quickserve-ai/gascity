@@ -437,6 +437,10 @@ type CommitStartedPatchInput struct {
 	// (gastownhall/gascity#3513).
 	StartsAwakeInterval bool
 	Now                 time.Time
+	// LoginKey is the hash of the Claude login this start ran under
+	// (launchLoginKey), "" for none. Always written, so a start under no
+	// named login clears an older one (ga-sr0lhb).
+	LoginKey string
 	// PrimedAt, when non-zero and PromptHash is non-empty, records that this
 	// start's launch path attempted delivery of the rendered startup prompt
 	// (S19 §2 confirmation signal 1). Emitted atomically with
@@ -461,6 +465,7 @@ func CommitStartedPatch(input CommitStartedPatchInput) MetadataPatch {
 		"started_live_hash":          input.LiveHash,
 		"started_provision_hash":     input.ProvisionHash,
 		"started_launch_hash":        input.LaunchHash,
+		"started_login_key":          input.LoginKey,
 		"continuation_reset_pending": "",
 		ResetCommittedAtKey:          "",
 		resumeSeededKey:              "",

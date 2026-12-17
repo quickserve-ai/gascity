@@ -8416,6 +8416,13 @@ func relaunchAgentForLaunchDrift(
 		// no buildPreparedStart residue to fold.
 		return false, nil
 	}
+	if loginMoved(info, tp) {
+		// ga-sr0lhb: the conversation belongs to another Claude login. A warm
+		// relaunch would resume it; the full restart starts fresh and records
+		// the new login. No side effects yet.
+		fmt.Fprintf(stderr, "session reconciler: relaunch for %s crosses a Claude login change; falling back to full restart\n", name) //nolint:errcheck
+		return false, nil
+	}
 	// The relaunch starts the row's agent again: it runs under the runtime
 	// lease (I-LEASE), taken without waiting before the preparation's writes,
 	// and its provider call runs on the lease's Watch. A name another holder
