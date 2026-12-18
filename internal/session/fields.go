@@ -492,6 +492,7 @@ var registry = slices.Concat([]Field{
 	same(ClassAdvisory, false, sites(op("cmd/gc/cmd_session_bind_cloud.go", "cmdSessionBindCloud"), op("cmd/gc/cmd_nudge.go", "deliverClaudeCloudNotify")),
 		MetadataCloudWakeBindingSuspect, MetadataCloudWakeBindingSuspectAt, MetadataCloudWakeLastOutcome, MetadataCloudWakeLastOutcomeAt),
 	same(ClassBaseline, false, sites(legacyCommit), "started_provision_hash", "started_launch_hash", "started_live_hash", "live_hash", "core_hash_breakdown"),
+	same(ClassBaseline, false, sites(legacyCommit), "started_login_key"), // ga-sr0lhb: the login a start ran under
 	same(ClassAssignmentIdentity, false, sites(legacy(srcPoolNames, "createPoolSessionBeadWithIdentifiers"), opCreate), "template", "session_name"),
 	same(ClassLaunchConfig, false, sites(legacyCreate), NamedSessionModeMetadata),
 	same(ClassAssignmentIdentity, false, sites(op("cmd/gc/cmd_session.go", "cmdSessionNew"), op(srcManager, "Manager.stampConfiguredNamedSession")), NamedSessionMetadataKey),

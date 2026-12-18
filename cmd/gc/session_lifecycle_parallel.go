@@ -175,6 +175,10 @@ type startCandidate struct {
 	info  sessionpkg.Info
 	tp    TemplateParams
 	order int
+	// adoptingLive marks the prepare of a runtime that is already running
+	// (pending-create recovery): its conversation is the live process's, so
+	// no login move is judged against it (ga-sr0lhb).
+	adoptingLive bool
 
 	// configured mirrors configuredNames[name()] at the pipeline's true
 	// construction site (reconcileSessionBeadsTracedWithNamedDemand). It
@@ -284,6 +288,10 @@ type preparedStart struct {
 	// session it started matches.
 	prePolicyProvisionHash string
 	prePolicyLaunchHash    string
+	// loginKey is the Claude login this start runs under, bound to its
+	// session key (recordedLogin),
+	// recorded with the hashes so a later start can tell a login move.
+	loginKey string
 	// promptDelivered reports whether a delivery mechanism was selected for
 	// THIS incarnation's rendered startup prompt (S19 confirmation signal 1)
 	// — a pure routing decision, not I/O: it means delivery was
@@ -1550,6 +1558,13 @@ func buildPreparedStartWithTranscript(
 	} else if sk := strings.TrimSpace(candidate.info.SessionKey); sk != "" && agentCfg.WorkDir != "" {
 		provider := sessionTranscriptProvider(tp.ResolvedProvider, candidate.info)
 		present, probeable := staleResumeKeyProbe(transcriptRoots, provider, agentCfg.WorkDir, sk)
+		// A conversation started under another Claude login is not resumable
+		// even when its transcript reads present (ga-sr0lhb): it is cleared as
+		// a stale key and reads gone. v2 reads the same through transcriptOf.
+		moved := !candidate.adoptingLive && loginMoved(candidate.info, tp)
+		if moved {
+			present, probeable = false, true
+		}
 		if probeable {
 			if present {
 				transcriptState = sessTranscriptPresent
@@ -1564,7 +1579,7 @@ func buildPreparedStartWithTranscript(
 		// still runs for it, since firstStart reads its result. A provider with
 		// no session_id_flag would resume any key it is handed, so its key is
 		// still cleared (staleResumeKeyClears).
-		if probeable && !present && staleResumeKeyClears(candidate.info, tp.ResolvedProvider) {
+		if probeable && !present && (moved || staleResumeKeyClears(candidate.info, tp.ResolvedProvider)) {
 			var sessFront *sessionpkg.Store
 			if store != nil {
 				sessFront = sessionFrontDoor(store)
@@ -1722,20 +1737,21 @@ func buildPreparedStartWithTranscript(
 	agentCfg.Env = git.ApplySSHKeepaliveEnv(agentCfg.Env)
 	agentCfg = runtime.SyncWorkDirEnv(agentCfg)
 	return &preparedStart{
-		candidate:              candidate,
-		cfg:                    agentCfg,
-		coreHash:               coreHash,
-		coreBreakdown:          coreBreakdown,
-		liveHash:               liveHash,
-		provisionHash:          provisionHash,
+		candidate: candidate,
+		cfg: agentCfg,
+		coreHash: coreHash,
+		coreBreakdown: coreBreakdown,
+		liveHash: liveHash,
+		provisionHash: provisionHash,
 		prePolicyProvisionHash: prePolicyProvisionHash,
-		launchHash:             launchHash,
-		prePolicyLaunchHash:    prePolicyLaunchHash,
-		promptDelivered:        promptDelivered,
-		promptHash:             promptHash,
-		transcriptRoots:        transcriptRoots,
-		conversationReset:      conversationReset,
-		resumed:                resumed,
+		launchHash: launchHash,
+		prePolicyLaunchHash: prePolicyLaunchHash,
+		loginKey: recordedLogin(tp, candidate.info.SessionKey),
+		promptDelivered: promptDelivered,
+		promptHash: promptHash,
+		transcriptRoots: transcriptRoots,
+		conversationReset: conversationReset,
+		resumed: resumed,
 	}, candidate.info, nil
 }
 
@@ -2327,6 +2343,9 @@ func runPreparedStartCandidate(
 	}
 	storeOnly := startWitness != sessionpkg.StartRuntimeWitnessProviderStart &&
 		(preStartUnanswered || errors.Is(startBoundaryErr, errStartRuntimeIdentityUnavailable))
+	if !startedFresh && startBoundaryErr == nil {
+		item.loginKey = "" // warm reuse of a live runtime: its login predates this prepare, so it is recorded unknown (ga-sr0lhb)
+	}
 	startCtxErr := startCtx.Err()
 	currentIdentityPositiveMatch := false
 	// A startup nudge the runtime handed back (one held behind a dialog
@@ -4048,6 +4067,7 @@ func startCommitPatch(prepared *preparedStart, info sessionpkg.Info, now time.Ti
 		LiveHash:      prepared.liveHash,
 		ProvisionHash: prepared.provisionHash,
 		LaunchHash:    prepared.launchHash,
+		LoginKey:      prepared.loginKey,
 		CoreBreakdown: coreBreakdown,
 		// The heal pass may already have projected "awake" onto this bead
 		// before the commit landed; confirm from there too so the commit still
@@ -4537,7 +4557,7 @@ func recoverRunningPendingCreate(
 	// any persisted start-prep mutation (a stale-resume started_config_hash clear
 	// before a session-key/instance-token mint error) is folded onto it the moment it
 	// lands, so the abort residue below matches the store.
-	prepared, partialInfo, err := buildPreparedStart(startCandidate{info: info, tp: tp}, cfg, store)
+	prepared, partialInfo, err := buildPreparedStart(startCandidate{info: info, tp: tp, adoptingLive: true}, cfg, store)
 	if err != nil {
 		if trace != nil {
 			trace.RecordDecision(TraceSiteReconcilerPendingCreate, TraceReasonPendingCreateRebuildFailed, TraceOutcomeFailed, tp.TemplateName, tp.SessionName, traceRecordPayload{
@@ -4582,6 +4602,8 @@ func recoverRunningPendingCreate(
 		LiveHash:      prepared.liveHash,
 		ProvisionHash: prepared.provisionHash,
 		LaunchHash:    prepared.launchHash,
+		// LoginKey stays "": a recovered runtime may predate the current
+		// login, so it is recorded unknown (ga-sr0lhb).
 		CoreBreakdown: coreBreakdown,
 		// WI-6 R3: state/sleep_reason read off the caller's coherent infoByID
 		// snapshot (Info.MetadataState is the raw state metadata verbatim, so the

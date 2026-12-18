@@ -78,13 +78,27 @@ func prepareAdoption(_ context.Context, r effectReads, v txView) (*preparedStart
 		return nil, errTemplateUnresolved
 	}
 	repaired := foldInfo(v.Row, concretePoolWorkDirRepairPatch(startCandidate{info: v.Row, tp: res.TP}, v.World.CityPath, v.World.Env.Cfg)) // the dir prepare launches in
-	return prepareRow(r, v.World, v.Row, res.TP, transcriptOf(r, v.World, repaired, res.TP))
+	prepared, err := prepareRow(r, v.World, v.Row, res.TP, transcriptProbeOf(r, v.World, repaired, res.TP))
+	if prepared != nil {
+		prepared.loginKey = "" // ga-sr0lhb: the running process may predate the current login; record it unknown
+	}
+	return prepared, err
 }
 
 // transcriptOf is the state of row's session key's transcript in the work
 // dir its launch runs in (S-1), read-only: unknown with no key, no work dir
 // or no probe.
 func transcriptOf(r effectReads, w *World, row session.Info, tp TemplateParams) sessTranscriptState {
+	if strings.TrimSpace(row.SessionKey) != "" && loginMoved(row, tp) { // ga-sr0lhb: a conversation of another Claude login reads gone
+		return sessTranscriptAbsent
+	}
+	return transcriptProbeOf(r, w, row, tp)
+}
+
+// transcriptProbeOf is transcriptOf's probe alone, with no login judged: the
+// reading for a runtime already running (adoption), whose conversation is
+// the live process's whatever the template names now (ga-sr0lhb).
+func transcriptProbeOf(r effectReads, w *World, row session.Info, tp TemplateParams) sessTranscriptState {
 	sk := strings.TrimSpace(row.SessionKey)
 	if sk == "" {
 		return sessTranscriptUnknown
