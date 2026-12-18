@@ -14,25 +14,22 @@ import (
 	"github.com/gastownhall/gascity/internal/config"
 )
 
-func loginTP(dir string, minting bool) TemplateParams {
+func loginTP(dir string) TemplateParams {
 	tp := TemplateParams{OperatorEnv: map[string]string{}}
 	if dir != "" {
 		tp.OperatorEnv["CLAUDE_CONFIG_DIR"] = dir
-	}
-	if minting {
-		tp.ResolvedProvider = &config.ResolvedProvider{SessionIDFlag: "--session-id"}
 	}
 	return tp
 }
 
 func TestLaunchLoginKey(t *testing.T) {
-	if launchLoginKey(loginTP("", false)) != "" || launchLoginKey(loginTP("~/x", false)) != "" || launchLoginKey(loginTP("rel", false)) != "" {
+	if launchLoginKey(loginTP("")) != "" || launchLoginKey(loginTP("~/x")) != "" || launchLoginKey(loginTP("rel")) != "" {
 		t.Fatal("want no login key for an absent, ~ or relative CLAUDE_CONFIG_DIR")
 	}
-	if launchLoginKey(loginTP("/a/b", false)) != launchLoginKey(loginTP("/a/b/", false)) {
+	if launchLoginKey(loginTP("/a/b")) != launchLoginKey(loginTP("/a/b/")) {
 		t.Fatal("want the cleaned path to hash the same")
 	}
-	if launchLoginKey(loginTP("/a/b", false)) == launchLoginKey(loginTP("/a/c", false)) {
+	if launchLoginKey(loginTP("/a/b")) == launchLoginKey(loginTP("/a/c")) {
 		t.Fatal("want different logins to hash differently")
 	}
 }
