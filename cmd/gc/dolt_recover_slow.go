@@ -1,0 +1,266 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/gastownhall/gascity/internal/fsys"
+)
+
+// A managed Dolt server that is alive and still holds its port is SLOW, not
+// down. Recovery used to stop it whenever one 5 s query probe failed, and on
+// a loaded host that probe fails for a healthy server: the stop drops every
+// connection, the replacement starts cold into the same load, and the next
+// failed probe stops it again. One laptop city logged seven such exits on
+// 2026-12-15 and 2026-12-18, at host loads of 150 to 700: six recovery stops
+// and one kill of a just-started server (ga-do3sk7).
+//
+// So recovery declines to stop a live server for a grace period. The grace
+// runs from the first declined recovery of an episode, and an episode lasts
+// while declines keep coming less than managedDoltRecoverSlowEpisodeGap apart.
+// It measures how long recovery has been asked for, NOT continuous failure:
+// queries may succeed in between, and no one calls recovery while they do. So
+// at the end of the grace recovery probes again (managedDoltRecoverReprobes)
+// and restarts only a server that fails every one. A dead server, one whose
+// port is refused or held by another process, or a read-only one is
+// recovered at once, exactly as before.
+
+const (
+	// managedDoltRecoverSlowGrace is how long recovery keeps declining to
+	// stop a live, listening server before treating it as wedged.
+	managedDoltRecoverSlowGrace = 10 * time.Minute
+	// managedDoltRecoverSlowEpisodeGap ends an episode: a decline that comes
+	// this long after the previous one starts a new grace period instead of
+	// inheriting an old one.
+	managedDoltRecoverSlowEpisodeGap = 5 * time.Minute
+	managedDoltRecoverSlowMarkerName = "dolt-recover-slow.json"
+	// managedDoltRecoverReprobes is how many more probes a server past its
+	// grace gets before the restart; one success ends the episode instead.
+	managedDoltRecoverReprobes = 2
+)
+
+// managedDoltLiveness is what recovery can tell about the managed server.
+type managedDoltLiveness int
+
+const (
+	// managedDoltNotLive: no live managed pid, or its port is refused or held
+	// by another process. Recovered as before.
+	managedDoltNotLive managedDoltLiveness = iota
+	// managedDoltLive: alive, owned, and the port holder.
+	managedDoltLive
+	// managedDoltLivenessUnknown: the managed pid is alive but ownership or
+	// the port holder could not be read (lsof has a 2 s limit and times out
+	// on a loaded host) and the port does not refuse a connection. Treated
+	// as live: "could not tell" must not switch this off under the load it is
+	// for. ManagedOwned=false also covers a pid read as belonging to another
+	// config; holding our port, that is classed unknown too and declined for
+	// the grace. Stop would not have touched it either, so the cost is a
+	// later error, not a wrong kill.
+	managedDoltLivenessUnknown
+)
+
+func (l managedDoltLiveness) String() string {
+	switch l {
+	case managedDoltLive:
+		return "live"
+	case managedDoltLivenessUnknown:
+		return "unknown"
+	default:
+		return "not live"
+	}
+}
+
+// managedDoltRecoverReprobeDelay spaces the end-of-grace probes; tests zero it.
+var managedDoltRecoverReprobeDelay = 2 * time.Second
+
+// managedDoltRecoverWriteMarker writes the grace marker; tests replace it.
+var managedDoltRecoverWriteMarker = writeManagedDoltRecoverSlowMarker
+
+// managedDoltPortRefusesFn reports whether a TCP connect to the port is
+// refused (nothing listening); tests replace it.
+var managedDoltPortRefusesFn = managedDoltPortRefuses
+
+// managedDoltRecoverNow is the clock the slow-server grace reads; tests pin it.
+var managedDoltRecoverNow = time.Now
+
+type managedDoltRecoverSlowMarker struct {
+	PID       int   `json:"pid"`
+	FirstUnix int64 `json:"first_unix"`
+	LastUnix  int64 `json:"last_unix"`
+}
+
+// defaultManagedDoltLiveListener classifies the managed server. Live: the
+// managed pid is alive, owned by this city's data dir, and holds the port.
+// Not live: no live managed pid, another process holds the port, or the port
+// refuses a connection. Anything else is unknown, with the pid alive.
+func defaultManagedDoltLiveListener(cityPath, host, port string) (int, managedDoltLiveness) {
+	layout, err := resolveManagedDoltRuntimeLayout(cityPath)
+	if err != nil {
+		return 0, managedDoltNotLive
+	}
+	info := inspectManagedDoltProcessWithLayout(layout, port, false)
+	return classifyManagedDoltLiveness(info, func() bool { return managedDoltPortRefusesFn(host, port) })
+}
+
+func classifyManagedDoltLiveness(info managedDoltProcessInspection, portRefuses func() bool) (int, managedDoltLiveness) {
+	pid := info.ManagedPID
+	switch {
+	case pid <= 0:
+		return 0, managedDoltNotLive
+	case info.PortHolderPID > 0 && info.PortHolderPID != pid:
+		return pid, managedDoltNotLive
+	case info.ManagedOwned && info.PortHolderPID == pid:
+		return pid, managedDoltLive
+	case portRefuses():
+		return pid, managedDoltNotLive
+	default:
+		return pid, managedDoltLivenessUnknown
+	}
+}
+
+// managedDoltPortRefuses is true only when a connect is actively refused. A
+// connect that succeeds or times out is not evidence that the server is gone.
+func managedDoltPortRefuses(host, port string) bool {
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(managedDoltConnectHost(host), port), time.Second)
+	if err == nil {
+		_ = conn.Close()
+		return false
+	}
+	return errors.Is(err, syscall.ECONNREFUSED)
+}
+
+func managedDoltRecoverSlowMarkerPath(cityPath string) string {
+	layout, err := resolveManagedDoltRuntimeLayout(cityPath)
+	if err != nil || layout.PackStateDir == "" {
+		return ""
+	}
+	return filepath.Join(layout.PackStateDir, managedDoltRecoverSlowMarkerName)
+}
+
+// recoverManagedDoltDeclineSlowServer decides whether recovery leaves the
+// current server running: true while a live listener is inside its grace,
+// false when recovery should go on to stop and restart.
+//
+// A decline is a SUCCESSFUL recovery (exit 0, report.DeclinedSlow): the
+// server is up, and the bd caller's single retry after recovery
+// (bdCommandRunnerWithManagedRetryErr) should run against it. Returned as an
+// error, it would fail that caller at once with no retry.
+func recoverManagedDoltDeclineSlowServer(cityPath, host, port, user string, ops managedDoltRecoveryOps, report *managedDoltRecoverReport) bool {
+	if ops.liveListener == nil {
+		return false
+	}
+	pid, liveness := ops.liveListener(cityPath, host, port)
+	if liveness == managedDoltNotLive {
+		clearManagedDoltRecoverSlowMarker(cityPath)
+		return false
+	}
+	now := managedDoltRecoverNow()
+	path := managedDoltRecoverSlowMarkerPath(cityPath)
+	if path == "" {
+		return false // no marker, no bounded grace: recover as before
+	}
+	marker := readManagedDoltRecoverSlowMarker(path)
+	last := time.Unix(marker.LastUnix, 0)
+	if marker.PID != pid || marker.FirstUnix <= 0 || now.Sub(last) > managedDoltRecoverSlowEpisodeGap {
+		marker = managedDoltRecoverSlowMarker{PID: pid, FirstUnix: now.Unix()}
+	}
+	marker.LastUnix = now.Unix()
+	waited := now.Sub(time.Unix(marker.FirstUnix, 0))
+	if waited >= managedDoltRecoverSlowGrace {
+		clearManagedDoltRecoverSlowMarker(cityPath)
+		// The grace counts recovery calls, not continuous failure, so probe
+		// again before treating the server as wedged. One answer ends the
+		// episode: the server is slow, not stuck.
+		for i := 0; i < managedDoltRecoverReprobes; i++ {
+			time.Sleep(managedDoltRecoverReprobeDelay)
+			if ops.queryProbe(host, port, user) == nil {
+				managedDoltCleanupLogf("recovery declined at the end of the grace: pid %d on port %s answered a re-probe", pid, port)
+				if report != nil {
+					report.HadPID = true
+					report.PID = pid
+					report.DeclinedSlow = true
+				}
+				return true
+			}
+		}
+		return false // wedged: restart
+	}
+	// Decline only with the marker on disk. Without it every attempt would
+	// start a fresh grace, and a wedged server would never be restarted.
+	if err := managedDoltRecoverWriteMarker(path, marker); err != nil {
+		managedDoltCleanupLogf("recovery not declined for pid %d: grace marker not written: %v", pid, err)
+		return false
+	}
+	managedDoltCleanupLogf("recovery declined: pid %d on port %s is %s; slow for %s of %s",
+		pid, port, liveness, waited.Truncate(time.Second), managedDoltRecoverSlowGrace)
+	if report != nil {
+		report.HadPID = true
+		report.PID = pid
+		report.DeclinedSlow = true
+	}
+	return true
+}
+
+func readManagedDoltRecoverSlowMarker(path string) managedDoltRecoverSlowMarker {
+	var marker managedDoltRecoverSlowMarker
+	if path == "" {
+		return marker
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return marker
+	}
+	if json.Unmarshal(data, &marker) != nil {
+		return managedDoltRecoverSlowMarker{}
+	}
+	return marker
+}
+
+func writeManagedDoltRecoverSlowMarker(path string, marker managedDoltRecoverSlowMarker) error {
+	if path == "" {
+		return fmt.Errorf("no marker path")
+	}
+	data, err := json.Marshal(marker)
+	if err != nil {
+		return err
+	}
+	return fsys.WriteFileAtomic(fsys.OSFS{}, path, data, 0o644)
+}
+
+func clearManagedDoltRecoverSlowMarker(cityPath string) {
+	if path := managedDoltRecoverSlowMarkerPath(cityPath); path != "" {
+		_ = os.Remove(path)
+	}
+}
+
+// recoverManagedDoltKeepSlowNewServer keeps a just-started server that failed
+// its post-start health check, when it is alive and holds the port. Killing
+// it left the data plane down until the next controller tick, on a host whose
+// load is the reason the check failed (ga-do3sk7: 26 s after a recovery
+// restart). The state is published so callers find it, and recovery succeeds
+// (report.KeptSlowNew) so the caller's retry runs. A dead server, a different
+// pid, or a failed publish falls back to the cleanup, as before.
+func recoverManagedDoltKeepSlowNewServer(cityPath, host string, ops managedDoltRecoveryOps, report *managedDoltRecoverReport, cause error) bool {
+	if ops.liveListener == nil || report == nil || report.PID <= 0 || report.Port <= 0 {
+		return false
+	}
+	pid, liveness := ops.liveListener(cityPath, host, strconv.Itoa(report.Port))
+	if liveness == managedDoltNotLive || pid != report.PID {
+		return false
+	}
+	if err := ops.publish(cityPath); err != nil {
+		return false
+	}
+	managedDoltCleanupLogf("recovery kept new pid %d on port %d: alive and holds its port, first health check failed: %v",
+		pid, report.Port, cause)
+	report.Healthy = false
+	report.KeptSlowNew = true
+	return true
+}

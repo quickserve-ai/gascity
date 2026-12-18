@@ -19,6 +19,12 @@ type managedDoltRecoverReport struct {
 	Port              int
 	Healthy           bool
 	Restarted         bool
+
+	// DeclinedSlow: the server was alive and held its port, so recovery left
+	// it running (dolt_recover_slow.go). KeptSlowNew: the restarted server
+	// failed its first health check but was alive, so it was kept.
+	DeclinedSlow bool
+	KeptSlowNew  bool
 }
 
 type managedDoltRecoveryOps struct {
@@ -29,6 +35,10 @@ type managedDoltRecoveryOps struct {
 	start            func(cityPath, host, port, user, logLevel string, timeout time.Duration) (managedDoltStartReport, error)
 	publish          func(cityPath string) error
 	failedCleanup    func(cityPath string, pid, port int, cause error) error
+
+	// liveListener classifies the managed server as live, not live or
+	// unknown. nil disables the slow-server grace (dolt_recover_slow.go).
+	liveListener func(cityPath, host, port string) (int, managedDoltLiveness)
 }
 
 func defaultManagedDoltRecoveryOps() managedDoltRecoveryOps {
@@ -46,6 +56,7 @@ func defaultManagedDoltRecoveryOps() managedDoltRecoveryOps {
 		},
 		publish:       publishManagedDoltRuntimeStateIfOwned,
 		failedCleanup: cleanupFailedManagedDoltRecovery,
+		liveListener:  defaultManagedDoltLiveListener,
 	}
 }
 
@@ -149,6 +160,16 @@ func recoverManagedDoltProcessWithOps(cityPath, host, port, user, logLevel strin
 				return report, fmt.Errorf("publish managed dolt runtime state: %w", err)
 			}
 			recoverManagedDoltPopulateReportFromRuntimeState(cityPath, port, &report)
+			clearManagedDoltRecoverSlowMarker(cityPath)
+			return report, nil
+		}
+	}
+
+	// A read-only server is restarted at once; any other failed probe of a
+	// server that is alive and holds its port is slowness until the grace
+	// runs out (ga-do3sk7).
+	if !report.DiagnosedReadOnly {
+		if recoverManagedDoltDeclineSlowServer(cityPath, host, port, user, ops, &report) {
 			return report, nil
 		}
 	}
@@ -183,6 +204,9 @@ func recoverManagedDoltProcessWithOps(cityPath, host, port, user, logLevel strin
 
 	health, err := ops.healthCheck(host, strconv.Itoa(report.Port), user)
 	if err != nil {
+		if recoverManagedDoltKeepSlowNewServer(cityPath, host, ops, &report, err) {
+			return report, nil
+		}
 		return report, ops.failedCleanup(cityPath, report.PID, report.Port, err)
 	}
 	if health.ReadOnly == "true" {
@@ -191,7 +215,11 @@ func recoverManagedDoltProcessWithOps(cityPath, host, port, user, logLevel strin
 	}
 	report.Healthy = health.QueryReady
 	if !report.Healthy {
-		return report, ops.failedCleanup(cityPath, report.PID, report.Port, fmt.Errorf("dolt server on %s:%d is not query-ready after recovery", managedDoltConnectHost(host), report.Port))
+		notReady := fmt.Errorf("dolt server on %s:%d is not query-ready after recovery", managedDoltConnectHost(host), report.Port)
+		if recoverManagedDoltKeepSlowNewServer(cityPath, host, ops, &report, notReady) {
+			return report, nil
+		}
+		return report, ops.failedCleanup(cityPath, report.PID, report.Port, notReady)
 	}
 	if err := ops.publish(cityPath); err != nil {
 		return report, ops.failedCleanup(cityPath, report.PID, report.Port, fmt.Errorf("publish managed dolt runtime state: %w", err))
