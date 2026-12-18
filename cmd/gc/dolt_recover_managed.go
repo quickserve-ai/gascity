@@ -233,8 +233,26 @@ func cleanupFailedManagedDoltRecovery(cityPath string, pid, port int, cause erro
 	}
 	cleanupErrs := make([]error, 0, 3)
 	if pid > 0 {
+		// ga-drkbcd: this SIGTERM is one of gc's own stops, so record the
+		// intent first; otherwise the scope watchdog sees the clean exit and
+		// alarms UNEXPECTED CLEAN EXIT for a stop we asked for (ga-do3sk7,
+		// 2026-12-18 10:42:52Z). Advisory: a failed write costs a false alarm,
+		// never the cleanup.
+		intentConfig := ""
+		if layout, layoutErr := resolveManagedDoltRuntimeLayout(cityPath); layoutErr == nil {
+			ttl := managedDoltStopIntentTTLForGrace(resolveManagedDoltStopTimeout(cityPath))
+			if recErr := recordManagedDoltStopIntentWithTTL(layout.ConfigFile, pid, "gc managed dolt failed-recovery cleanup", ttl); recErr != nil {
+				managedDoltCleanupLogf("recording failed-recovery stop intent for pid %d: %v", pid, recErr)
+			} else {
+				intentConfig = layout.ConfigFile
+			}
+		}
 		if err := terminateManagedDoltPID(cityPath, pid); err != nil {
 			cleanupErrs = append(cleanupErrs, fmt.Errorf("cleanup failed: %w", err))
+			// A stop that failed explains no future exit (dolt_stop_managed.go).
+			if intentConfig != "" {
+				_ = clearManagedDoltStopIntent(intentConfig)
+			}
 		}
 	}
 	layout, err := resolveManagedDoltRuntimeLayout(cityPath)
