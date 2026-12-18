@@ -3,12 +3,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/config"
+	"github.com/gastownhall/gascity/internal/events"
+	"github.com/gastownhall/gascity/internal/mail/beadmail"
+	"github.com/gastownhall/gascity/internal/notify"
 	"github.com/gastownhall/gascity/internal/runtime"
 	"github.com/gastownhall/gascity/internal/runtime/tmux"
 	"github.com/gastownhall/gascity/internal/session"
@@ -227,5 +233,164 @@ func TestTryDeliverQueuedNudgesByPollerRecordsAWithheldSubmit(t *testing.T) {
 	}
 	if len(recs) != 1 || recs[0].Outcome != nudgeDeliveryOutcomeSubmitWithheld || recs[0].Reason != tmux.NudgeDeferReasonQuestionDialog {
 		t.Fatalf("records = %+v, want one submit_withheld/question_dialog", recs)
+	}
+}
+
+// heldDraftError is what the tmux guard returns when an attached person's
+// unsent draft sits in the composer, wrapped the way a caller layer might.
+func heldDraftError(sessionName string) error {
+	return fmt.Errorf("worker nudge: %w", &tmux.NudgeDeferredError{
+		Session: sessionName,
+		Reason:  tmux.NudgeDeferReasonHumanDraft,
+		Stage:   "before_type",
+	})
+}
+
+// startLiveMailSeat is startGuardTestSession for the mail notify path: env
+// isolated, and the seat's idle wait succeeds so the live wake is attempted.
+func startLiveMailSeat(t *testing.T) (string, *runtime.Fake, session.Info, nudgeTarget) {
+	t.Helper()
+	clearGCEnv(t)
+	disableManagedDoltRecoveryForTest(t)
+	clearInheritedCityRoutingEnv(t)
+	t.Setenv("GC_BEADS", "file")
+	dir := t.TempDir()
+	fake := runtime.NewFake()
+	info, target, _ := startGuardTestSession(t, dir, fake)
+	fake.WaitForIdleErrors[info.SessionName] = nil
+	return dir, fake, info, target
+}
+
+// TestDeliverSessionNotificationReportsAHeldNudge is ga-8xlls0's transport
+// half: a live wake the human-prompt guard refuses is still queued, exactly
+// as before, but reported as queued_held with the guard's reason, not as the
+// plain queued_local a sender cannot tell from a wake.
+func TestDeliverSessionNotificationReportsAHeldNudge(t *testing.T) {
+	dir, fake, info, target := startLiveMailSeat(t)
+	store := openNudgeBeadStore(dir).Store
+	fake.NudgeErrors = map[string]error{info.SessionName: heldDraftError(info.SessionName)}
+
+	outcome, err := deliverSessionNotification(target, store, fake, notify.Notification{Kind: notify.KindMailArrival, Sender: "human", Ref: notifyBeadRefPrefix + "gc-mail-7"})
+	if outcome != notify.OutcomeQueuedHeld {
+		t.Fatalf("outcome = %q, want %q", outcome, notify.OutcomeQueuedHeld)
+	}
+	if !errors.Is(err, errMailNotifyHeld) {
+		t.Fatalf("err = %v, want errMailNotifyHeld", err)
+	}
+	var held *mailNotifyHeldError
+	if !errors.As(err, &held) || held.Reason != tmux.NudgeDeferReasonHumanDraft {
+		t.Fatalf("err = %#v, want a *mailNotifyHeldError with reason %q", err, tmux.NudgeDeferReasonHumanDraft)
+	}
+	pending, _, _, err := listQueuedNudges(dir, target.agentKey(), time.Now())
+	if err != nil {
+		t.Fatalf("listQueuedNudges: %v", err)
+	}
+	if len(pending) != 1 || pending[0].Message != "You have mail from human" {
+		t.Fatalf("pending = %+v, want the held notice queued", pending)
+	}
+}
+
+// TestDeliverSessionNotificationDeliveredIsNotHeld is the control: with no
+// guard refusal the same seat is woken live and nothing reads as held.
+func TestDeliverSessionNotificationDeliveredIsNotHeld(t *testing.T) {
+	dir, fake, _, target := startLiveMailSeat(t)
+	store := openNudgeBeadStore(dir).Store
+
+	outcome, err := deliverSessionNotification(target, store, fake, notify.Notification{Kind: notify.KindMailArrival, Sender: "human"})
+	if err != nil || outcome != notify.OutcomeDelivered {
+		t.Fatalf("outcome, err = %q, %v; want %q, nil", outcome, err, notify.OutcomeDelivered)
+	}
+}
+
+// TestMailSendNotifyHeldTellsTheSender is ga-8xlls0's sender half, end to
+// end from doMailSendJSON through the real session transport: the Sent line
+// is unchanged and first, stderr carries the held line (not "nudge
+// failed"), and --json says held with the reason and notified=false.
+func TestMailSendNotifyHeldTellsTheSender(t *testing.T) {
+	dir, fake, info, target := startLiveMailSeat(t)
+	nudgeStore := openNudgeBeadStore(dir).Store
+	fake.NudgeErrors = map[string]error{info.SessionName: heldDraftError(info.SessionName)}
+	nf := func(_, messageID string) error {
+		return sendMailNotifyWithWorker(target, nudgeStore, fake, "human", messageID)
+	}
+	recipients := map[string]bool{"human": true, "worker": true}
+	wantHeld := "gc mail send: held: worker's input box has unsent text or a dialog (human_draft); the notice is queued for its next safe boundary, not delivered now\n"
+
+	var stdout, stderr bytes.Buffer
+	if code := doMailSend(beadmail.New(beads.NewMemStore()), events.Discard, recipients, "human", []string{"worker", "urgent"}, nf, &stdout, &stderr); code != 0 {
+		t.Fatalf("doMailSend = %d, want 0; stderr: %s", code, stderr.String())
+	}
+	if got := stdout.String(); got != "Sent message gc-1 to worker\n" {
+		t.Fatalf("stdout = %q, want the unchanged Sent line", got)
+	}
+	if got := stderr.String(); got != wantHeld {
+		t.Fatalf("stderr = %q, want %q", got, wantHeld)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := doMailSendJSON(beadmail.New(beads.NewMemStore()), events.Discard, recipients, "human", []string{"worker", "urgent"}, nf, "", true, &stdout, &stderr); code != 0 {
+		t.Fatalf("doMailSendJSON = %d, want 0; stderr: %s", code, stderr.String())
+	}
+	if got := stderr.String(); got != wantHeld {
+		t.Fatalf("json stderr = %q, want %q", got, wantHeld)
+	}
+	var res mailActionResult
+	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
+		t.Fatalf("decoding %q: %v", stdout.String(), err)
+	}
+	if !res.OK || !res.Held || res.HeldReason != tmux.NudgeDeferReasonHumanDraft || res.Notified {
+		t.Fatalf("result = %+v, want ok, held, held_reason human_draft, notified false", res)
+	}
+}
+
+// TestMailSendNotifyDeliveredPrintsNoHeldLine is the control: a seat woken
+// live (and a notify that returns no error) prints no held line and no
+// held field.
+func TestMailSendNotifyDeliveredPrintsNoHeldLine(t *testing.T) {
+	dir, fake, _, target := startLiveMailSeat(t)
+	nudgeStore := openNudgeBeadStore(dir).Store
+	recipients := map[string]bool{"human": true, "worker": true}
+	for _, tc := range []struct {
+		name string
+		nf   nudgeFunc
+	}{
+		{"delivered", func(_, messageID string) error {
+			return sendMailNotifyWithWorker(target, nudgeStore, fake, "human", messageID)
+		}},
+		{"notify-ok", func(_, _ string) error { return nil }},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := doMailSendJSON(beadmail.New(beads.NewMemStore()), events.Discard, recipients, "human", []string{"worker", "fyi"}, tc.nf, "", true, &stdout, &stderr); code != 0 {
+			t.Fatalf("%s: doMailSendJSON = %d; stderr: %s", tc.name, code, stderr.String())
+		}
+		if stderr.Len() != 0 {
+			t.Fatalf("%s: stderr = %q, want empty", tc.name, stderr.String())
+		}
+		if strings.Contains(stdout.String(), `"held`) {
+			t.Fatalf("%s: json = %s, want no held field", tc.name, stdout.String())
+		}
+		var res mailActionResult
+		if err := json.Unmarshal(stdout.Bytes(), &res); err != nil || !res.Notified {
+			t.Fatalf("%s: result = %+v (err %v), want notified", tc.name, res, err)
+		}
+	}
+}
+
+// TestMailSendAllNotifyHeldTellsTheSender: the --all broadcast prints the
+// same held line for each held recipient and keeps its Sent lines.
+func TestMailSendAllNotifyHeldTellsTheSender(t *testing.T) {
+	nf := func(to, _ string) error {
+		return &mailNotifyHeldError{Seat: to, Reason: tmux.NudgeDeferReasonQuestionDialog}
+	}
+	recipients := map[string]bool{"human": true, "worker": true}
+	var stdout, stderr bytes.Buffer
+	doMailSendAllJSON(beadmail.New(beads.NewMemStore()), events.Discard, recipients, "human", []string{"all hands"}, nf, false, &stdout, &stderr)
+	if !strings.Contains(stdout.String(), "Sent message gc-1 to worker\n") {
+		t.Fatalf("stdout = %q, want the Sent line", stdout.String())
+	}
+	want := "gc mail send: held: worker's input box has unsent text or a dialog (question_dialog); the notice is queued for its next safe boundary, not delivered now\n"
+	if !strings.Contains(stderr.String(), want) || strings.Contains(stderr.String(), "nudge worker failed") {
+		t.Fatalf("stderr = %q, want %q and no failure line", stderr.String(), want)
 	}
 }
