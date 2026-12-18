@@ -471,6 +471,12 @@ type Info struct {
 	StartedProvisionHash string // started_provision_hash (raw)
 	StartedLaunchHash    string // started_launch_hash (raw)
 	StartedLiveHash      string // started_live_hash (raw)
+	// StartedLoginKey is the RAW started_login_key metadata: "<login>/<session
+	// key>", the Claude login (a short hash of the operator env's absolute
+	// CLAUDE_CONFIG_DIR, or "none") a committed start ran under, bound to its
+	// conversation's key; "" when unknown (ga-sr0lhb).
+	// A restart in place resumes its conversation only under the same login.
+	StartedLoginKey string // started_login_key (raw)
 	// LiveHash / StartupDialogVerified are the RAW live_hash / startup_dialog_verified
 	// metadata, verbatim. They are two of the fresh-wake conversation-reset keys
 	// (FreshWakeConversationResetKeys) a fresh wake clears; preWakeCommit's fresh-wake

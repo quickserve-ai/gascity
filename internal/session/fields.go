@@ -418,6 +418,7 @@ var registry = slices.Concat([]Field{
 	{Key: beadmeta.PerDispatchModelMetadataKey, Class: ClassAdvisory, NoWriter: "retired auto-stamp: no production writer; the work-option doctor clears the residue"},
 },
 	same(ClassBaseline, false, sites(legacyCommit), "started_provision_hash", "started_launch_hash", "started_live_hash", "live_hash", "core_hash_breakdown"),
+	same(ClassBaseline, false, sites(legacyCommit), "started_login_key"), // ga-sr0lhb: the login a start ran under
 	same(ClassAssignmentIdentity, false, sites(legacy(srcPoolNames, "createPoolSessionBeadWithIdentifiers"), opCreate), "template", "session_name"),
 	same(ClassLaunchConfig, false, sites(legacyCreate), NamedSessionModeMetadata),
 	same(ClassAssignmentIdentity, false, sites(op("cmd/gc/cmd_session.go", "cmdSessionNew")), NamedSessionMetadataKey),

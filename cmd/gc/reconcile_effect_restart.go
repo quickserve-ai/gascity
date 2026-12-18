@@ -186,6 +186,10 @@ func relaunchCall(ctx context.Context, c txCaps, p relaunchPlan) (relaunched, er
 		out.Err = runtime.ErrRelaunchUnsupported
 		return out, nil
 	}
+	if loginMoved(p.row, p.tp) { // ga-sr0lhb: a warm relaunch cannot rotate the key; the full start does, and records the login
+		out.Err = errors.New(causeRelaunchLoginMoved)
+		return out, nil
+	}
 	prepared, err := prepareRow(c.reads, p.w, p.row, p.tp, transcriptOf(c.reads, p.w, p.row, p.tp))
 	switch {
 	case err != nil:
@@ -247,6 +251,10 @@ func relaunchResultStep(v txView) txStep {
 	step.Facts.Events = []events.Event{{Type: events.SessionDraining, Actor: "gc", Subject: res.TP.DisplayName(), Message: "config drift detected", SessionID: v.Row.ID}}
 	return drainBeginChecks(v, drainConfigDrift, step)
 }
+
+// causeRelaunchLoginMoved: the row's conversation was started under another
+// Claude login (ga-sr0lhb); the relaunch falls back to the full restart.
+const causeRelaunchLoginMoved = "relaunch across a Claude login change"
 
 // causeStopActive: a stop request stands; the fallback drain begins none.
 const causeStopActive = "stop-active"

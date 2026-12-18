@@ -143,8 +143,10 @@ func foldPreWake(_ context.Context, r effectReads, v txView) (preWakeFold, error
 	f.repair = concretePoolWorkDirRepairPatch(startCandidate{info: next, tp: tp}, v.World.CityPath, v.World.Env.Cfg)
 	next = foldInfo(next, f.repair)
 	// Only a key whose transcript is gone and that staleResumeKeyClears is
-	// reset; an allocated key no start committed yet is kept.
-	if f.transcript = transcriptOf(r, v.World, next, tp); f.transcript == sessTranscriptAbsent && staleResumeKeyClears(next, tp.ResolvedProvider) {
+	// reset; an allocated key no start committed yet is kept. A key whose
+	// conversation belongs to another Claude login is reset either way, a
+	// reopened one included (ga-sr0lhb).
+	if f.transcript = transcriptOf(r, v.World, next, tp); f.transcript == sessTranscriptAbsent && (staleResumeKeyClears(next, tp.ResolvedProvider) || loginMoved(next, tp)) {
 		f.reset = clearStaleResumeKeyMetadata("", nil) // its patch only
 		// The stale key stays findable (ga-oe8h), as legacy's clear stamps it from its read.
 		session.StampPriorSessionKeyInfo(f.reset, next)
