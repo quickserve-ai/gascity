@@ -249,6 +249,7 @@ func (f compactScriptFixture) runWithArgs(t *testing.T, mode string, args []stri
 		"GC_DOLT_COMPACT_ALERT_TO",
 		"GC_DOLT_CONFIG_FILE",
 		"GC_FAKE_DOLT_COMPACT_MODE",
+		"GC_FAKE_DOLT_DIFF_STAT_TABLES",
 		"GC_FAKE_DOLT_COUNT_FILE",
 		"GC_FAKE_DOLT_STATE_FILE",
 		"GC_FAKE_DOLT_HASH_STATE_FILE",
@@ -1388,6 +1389,19 @@ case "$query" in
       esac
       exit 0
     fi
+    # Writer-race defers require the committed-root proof (ga-1b7c5u): the
+    # drift names the verified table, unless a test names its own tables.
+    if [ -n "${GC_FAKE_DOLT_DIFF_STAT_TABLES:-}" ]; then
+      # Word splitting is the point: one cell per listed table.
+      print_cells $GC_FAKE_DOLT_DIFF_STAT_TABLES
+      exit 0
+    fi
+    case "$mode" in
+      writer_race_during_verify|writer_race_db_hash_empty_pre_probe|writer_race_after_postverify_before_db_hash|writer_race_db_hash_during_verify|remote_writer_race_before_flatten|writer_race_before_flatten|writer_race_same_count_hash_drift_only|row_count_decreases_with_writer_race|same_count_hash_drift_with_writer_race)
+        print_cell beads
+        exit 0
+        ;;
+    esac
     printf 'unexpected DOLT_DIFF_STAT query: %%s\n' "$query" >&2
     exit 64
     ;;
@@ -6724,6 +6738,51 @@ func TestCompactScriptDefersWhenWriterDeletesRows(t *testing.T) {
 	}
 	if strings.Contains(string(data), "DOLT_GC") {
 		t.Fatalf("concurrent-DELETE defer must skip GC this run:\n%s", string(data))
+	}
+}
+
+// Every HEAD-proven writer-race defer also needs the committed-root proof: a
+// writer explains values in the verified tables, never a committed table
+// outside them that the flatten commit lost (ga-1b7c5u). With the drift
+// naming such a table, each of these runs must quarantine and skip GC where it
+// used to defer.
+func TestCompactScriptWriterRaceDefersRequireCommittedRootProof(t *testing.T) {
+	for _, mode := range []string{
+		"writer_race_before_flatten",
+		"writer_race_during_verify",
+		"row_count_decreases_with_writer_race",
+		"same_count_hash_drift_with_writer_race",
+		"writer_race_same_count_hash_drift_only",
+		"writer_race_db_hash_during_verify",
+		"writer_race_after_postverify_before_db_hash",
+		"writer_race_db_hash_empty_pre_probe",
+	} {
+		t.Run(mode, func(t *testing.T) {
+			fixture := newCompactScriptFixture(t)
+			out, err := fixture.run(t, mode, "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500",
+				"GC_FAKE_DOLT_DIFF_STAT_TABLES=beads ghost_table")
+			if err == nil {
+				t.Fatalf("a writer-race run whose committed root lost a table outside the verified set must not succeed:\n%s", out)
+			}
+			if !strings.Contains(out, "ghost_table (outside verified set)") {
+				t.Fatalf("output should name the unproven table:\n%s", out)
+			}
+			quarantine := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
+			if _, statErr := os.Stat(quarantine); statErr != nil {
+				t.Fatalf("expected a quarantine marker: %v\n%s", statErr, out)
+			}
+			pendingGC := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-pending-gc", "beads")
+			if _, statErr := os.Stat(pendingGC); !os.IsNotExist(statErr) {
+				t.Fatalf("no defer may record a pending-GC retry after a lost table; stat=%v\n%s", statErr, out)
+			}
+			data, readErr := os.ReadFile(fixture.doltLog)
+			if readErr != nil {
+				t.Fatalf("read dolt log: %v", readErr)
+			}
+			if strings.Contains(string(data), "DOLT_GC") {
+				t.Fatalf("GC must not run after a lost table:\n%s", string(data))
+			}
+		})
 	}
 }
 

@@ -356,6 +356,71 @@ func TestCompactScriptRealDoltWriterBeforeResetDoesNotHideALostTable(t *testing.
 	}
 }
 
+// The absorbed-writer defer (Option A) proves only that the gained tables
+// kept every pre-flight row. A committed table missing from the working set
+// at preflight is outside those tables, and the flatten commit loses it. An
+// absorbed INSERT, which Option A admits on its own, must not turn that into a
+// defer: the committed-root proof has to pass on that path too, so the run
+// quarantines and names the table (ga-1b7c5u).
+func TestCompactScriptRealDoltAbsorbedInsertDoesNotHideALostTable(t *testing.T) {
+	realDolt, err := exec.LookPath("dolt")
+	if err != nil {
+		t.Skipf("dolt not found: %v", err)
+	}
+	shimDir := flattenWindowShim(t, realDolt)
+	cityPath, dataDir, port := setupFlattenWindowDB(t, realDolt)
+	doltServerQueryForCompactTest(t, realDolt, port,
+		"CREATE TABLE extra (id int primary key); INSERT INTO extra VALUES (1), (2); CALL DOLT_COMMIT('-Am', 'seed extra');")
+	doltServerQueryForCompactTest(t, realDolt, port, "DROP TABLE extra")
+	out, err := runFlattenWindowCompact(t, realDolt, shimDir, cityPath, dataDir, port,
+		"GC_TEST_BEFORE_FLATTEN_SQL=INSERT INTO beads VALUES (4, 'fourth');")
+	assertShimSideSQLRan(t, shimDir, "before.done", out)
+	if err == nil {
+		t.Fatalf("compact succeeded although the flatten commit lost a committed table:\n%s", out)
+	}
+	if strings.Contains(out, "absorbed-writer race), not corruption; deferring") {
+		t.Fatalf("the absorbed-writer defer admitted a flatten that lost a committed table:\n%s", out)
+	}
+	marker := filepath.Join(cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
+	check := compactMarkerValue(t, marker, "reset_snapshot_check")
+	want := "matched, but the committed root also changed outside the verified tables: [extra (outside verified set)]"
+	if check != want {
+		t.Fatalf("reset_snapshot_check = %q, want %q\n%s", check, want, out)
+	}
+	if strings.Contains(out, "running DOLT_GC --full") {
+		t.Fatalf("full GC must not run after the flatten lost a table:\n%s", out)
+	}
+}
+
+// Control for the test above: an absorbed INSERT with nothing lost still
+// defers through the absorbed-writer path; the committed-root proof admits
+// the gained table as a verified one.
+func TestCompactScriptRealDoltAbsorbedInsertStillDefers(t *testing.T) {
+	realDolt, err := exec.LookPath("dolt")
+	if err != nil {
+		t.Skipf("dolt not found: %v", err)
+	}
+	shimDir := flattenWindowShim(t, realDolt)
+	cityPath, dataDir, port := setupFlattenWindowDB(t, realDolt)
+	out, err := runFlattenWindowCompact(t, realDolt, shimDir, cityPath, dataDir, port,
+		"GC_TEST_BEFORE_FLATTEN_SQL=INSERT INTO beads VALUES (4, 'fourth');")
+	assertShimSideSQLRan(t, shimDir, "before.done", out)
+	if err != nil {
+		t.Fatalf("compact failed: %v\n%s", err, out)
+	}
+	marker := filepath.Join(cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
+	if _, statErr := os.Stat(marker); statErr == nil {
+		data, _ := os.ReadFile(marker)
+		t.Fatalf("an absorbed INSERT quarantined the database:\nmarker:\n%s\noutput:\n%s", data, out)
+	}
+	if !strings.Contains(out, "absorbed-writer race), not corruption; deferring") {
+		t.Fatalf("the absorbed INSERT should defer through the absorbed-writer path:\n%s", out)
+	}
+	if rows := doltServerQueryForCompactTest(t, realDolt, port, "SELECT COUNT(*) FROM beads AS OF 'HEAD'"); len(rows) != 1 || rows[0] != "4" {
+		t.Fatalf("the flatten commit should carry the absorbed row: got %q\n%s", rows, out)
+	}
+}
+
 // Controls: a content change made inside the flatten call, after the
 // reset-time snapshot read and before DOLT_RESET (the stand-in for a flatten
 // that rewrote a row), differs from everything the script read. It must
