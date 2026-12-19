@@ -2744,7 +2744,17 @@ func TestCompactScriptQuarantinesMixedSignalsDespiteWriterRace(t *testing.T) {
 // writer-race defer: the gain+drift quarantine is downgraded to a skip, so the
 // run exits 0, logs the defer message, writes NO quarantine marker, and does not
 // run DOLT_GC (GC is left for the next run after the writer settles).
+// assertCompactWriterRaceDeferred checks a writer-race defer and the one
+// decision record it leaves (ga-xluyfg.1).
 func assertCompactWriterRaceDeferred(t *testing.T, fixture compactScriptFixture, out string, err error, expectedDeferMessage string) {
+	t.Helper()
+	assertCompactWriterRaceDeferredDecisionOnly(t, fixture, out, err, expectedDeferMessage)
+	assertCompactDeferRecord(t, fixture, out)
+}
+
+// assertCompactWriterRaceDeferredDecisionOnly checks the defer itself: exit 0,
+// no quarantine, a pending-GC marker and no GC this run.
+func assertCompactWriterRaceDeferredDecisionOnly(t *testing.T, fixture compactScriptFixture, out string, err error, expectedDeferMessage string) {
 	t.Helper()
 	if err != nil {
 		t.Fatalf("writer-race defer must exit 0 (skip, not failure): %v\n%s", err, out)
@@ -6760,6 +6770,7 @@ func TestCompactScriptDefersWhenWriterDeletesRows(t *testing.T) {
 	if strings.Contains(string(data), "DOLT_GC") {
 		t.Fatalf("concurrent-DELETE defer must skip GC this run:\n%s", string(data))
 	}
+	assertCompactDeferRecord(t, fixture, out)
 }
 
 // Every HEAD-proven writer-race defer also needs the committed-root proof: a
@@ -6844,6 +6855,7 @@ func TestCompactScriptDefersWhenWriterCommitsCausingSameCountHashDrift(t *testin
 	if strings.Contains(string(data), "DOLT_GC") {
 		t.Fatalf("concurrent-UPDATE same-count defer must skip GC this run:\n%s", string(data))
 	}
+	assertCompactDeferRecord(t, fixture, out)
 }
 
 // Control: a row-count decrease with a STABLE HEAD (no proven concurrent writer)

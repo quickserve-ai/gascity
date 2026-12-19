@@ -104,6 +104,7 @@ go_test(
         "backup_registration_test.go",
         "cleanup_test.go",
         "compact_backup_remotes_test.go",
+        "compact_decision_records_test.go",
         "compact_flatten_window_real_dolt_test.go",
         "compact_history_protection_real_dolt_test.go",
         "compact_history_protection_test.go",

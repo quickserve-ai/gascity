@@ -500,6 +500,10 @@ pending_gc_dir="$PACK_STATE_DIR/compact-pending-gc"
 pending_push_dir="$PACK_STATE_DIR/compact-pending-push"
 pending_push_backup_dir="$PACK_STATE_DIR/compact-pending-push-backup"
 quarantine_dir="$PACK_STATE_DIR/compact-quarantine"
+# One JSON line per writer-race defer and per restore after a failed flatten
+# (record_compact_decision); the oldest lines go past compact_decisions_max.
+compact_decisions_file="$PACK_STATE_DIR/compact-decisions.jsonl"
+compact_decisions_max=2000
 notify_state_root="$PACK_STATE_DIR/compact-notify-state"
 
 # DB discovery uses rig metadata.json files first (authoritative), with a
@@ -1909,6 +1913,58 @@ emit_compact_quarantine_event() {
   gc event emit dolt.compact.quarantine --actor controller --message "$_ca_msg" || true
 }
 
+# json_text VALUE — VALUE as the inside of a JSON string: backslash and
+# double quote escaped, control characters dropped.
+json_text() {
+  printf '%s' "$1" | tr -d '\000-\037' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+}
+
+# record_compact_decision DB KIND PATH OUTCOME — one durable record of a
+# compactor decision (ga-xluyfg.1): a dolt.compact.<KIND> event and one JSON
+# line in compact_decisions_file. KIND is defer (a writer-race defer; PATH
+# names the branch that decided) or restore (after a failed flatten). It
+# reads the flatten state the caller left: the preflight head ($head), the
+# pre-reset head, which is a SAMPLE taken before the flatten call and is
+# labelled so, the flatten head and whether DOLT_COMMIT's hash was parsed,
+# the committed-root check and the drifted tables. Ids and table names only,
+# never row data. The record is evidence, not a gate: a failure to write it
+# never changes the decision or the exit code, and says so on stderr.
+record_compact_decision() {
+  _rd_db="$1"
+  _rd_kind="$2"
+  _rd_path="$3"
+  _rd_outcome="$4"
+  _rd_root_check="${db_root_drift_result:-not run}"
+  # A restore runs before any proof; a value left here belongs to an
+  # earlier database in this run.
+  if [ "$_rd_kind" = "restore" ]; then _rd_root_check="not run"; fi
+  _rd_parsed=false
+  if [ -n "${flatten_commit:-}" ]; then _rd_parsed=true; fi
+  _rd_tables=$(printf '%s %s' "${verify_counts_gain_drift_tables:-}" "${verify_counts_same_count_drift_tables:-}" | tr -s ' ' | sed -e 's/^ //' -e 's/ $//')
+  _rd_line=$(printf '{"ts":"%s","db":"%s","kind":"%s","path":"%s","outcome":"%s","preflight_head":"%s","pre_reset_head_sampled":"%s","flatten_head":"%s","flatten_commit_parsed":%s,"committed_root_check":"%s","drift_tables":"%s"}' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(json_text "$_rd_db")" "$_rd_kind" "$(json_text "$_rd_path")" "$(json_text "$_rd_outcome")" \
+    "$(json_text "${head:-}")" "$(json_text "${head_before_reset:-}")" "$(json_text "${flatten_head:-}")" "$_rd_parsed" \
+    "$(json_text "$_rd_root_check")" "$(json_text "$_rd_tables")")
+  gc event emit "dolt.compact.$_rd_kind" --actor controller \
+    --message "db=$_rd_db kind=$_rd_kind path=$_rd_path outcome=$_rd_outcome" >/dev/null 2>&1 || \
+    printf 'compact: db=%s WARN: dolt.compact.%s event not emitted\n' "$_rd_db" "$_rd_kind" >&2
+  if ! { mkdir -p "$PACK_STATE_DIR" && printf '%s\n' "$_rd_line" >> "$compact_decisions_file"; } 2>/dev/null; then
+    printf 'compact: db=%s WARN: decision record not written to %s (kind=%s path=%s outcome=%s); the decision stands\n' \
+      "$_rd_db" "$compact_decisions_file" "$_rd_kind" "$_rd_path" "$_rd_outcome" >&2
+    return 0
+  fi
+  _rd_count=$(wc -l < "$compact_decisions_file" 2>/dev/null | tr -d ' ') || _rd_count=0
+  if [ "${_rd_count:-0}" -gt "$compact_decisions_max" ] 2>/dev/null; then
+    _rd_tmp=$(mktemp "$PACK_STATE_DIR/compact-decisions.XXXXXX" 2>/dev/null) || return 0
+    if tail -n "$compact_decisions_max" "$compact_decisions_file" > "$_rd_tmp" 2>/dev/null; then
+      mv -f "$_rd_tmp" "$compact_decisions_file" 2>/dev/null || rm -f "$_rd_tmp"
+    else
+      rm -f "$_rd_tmp"
+    fi
+  fi
+  return 0
+}
+
 # quarantine_notify_error holds why the last alert did not land, for the
 # marker. Empty means delivered; callers reset it before each attempt.
 quarantine_notify_error=""
@@ -2674,11 +2730,13 @@ restore_head_if_current() {
   if [ "$current_head" = "$head" ]; then
     printf 'compact: db=%s already at pre-flatten HEAD=%s after %s\n' \
       "$db" "$head" "$reason" >&2
+    record_compact_decision "$db" restore flatten_failure already-at-head
     return 0
   fi
   if [ "$current_head" != "$expected_current" ]; then
     printf 'compact: db=%s current HEAD=%s is neither pre-flatten HEAD=%s nor expected recovery HEAD=%s after %s — refusing to move the branch; manual repair required\n' \
       "$db" "${current_head:-<empty>}" "$head" "$expected_current" "$reason" >&2
+    record_compact_decision "$db" restore flatten_failure refused
     return 1
   fi
 
@@ -2690,6 +2748,7 @@ restore_head_if_current() {
       "$db" "$head" "$restore_rc" >&2
     emit_error_file "$db" "$restore_err_tmp"
     rm -f "$restore_err_tmp"
+    record_compact_decision "$db" restore flatten_failure reset-failed
     return 1
   fi
   rm -f "$restore_err_tmp"
@@ -2698,10 +2757,12 @@ restore_head_if_current() {
   if [ "$restored_head" != "$head" ]; then
     printf 'compact: db=%s restore verification failed want_HEAD=%s got_HEAD=%s after %s — manual repair required\n' \
       "$db" "$head" "${restored_head:-<empty>}" "$reason" >&2
+    record_compact_decision "$db" restore flatten_failure verify-failed
     return 1
   fi
   printf 'compact: db=%s restored pre-flatten HEAD=%s after %s (soft reset: working set kept)\n' \
     "$db" "$head" "$reason" >&2
+  record_compact_decision "$db" restore flatten_failure soft-restored
   return 0
 }
 
@@ -2754,9 +2815,11 @@ defer_writer_race_after_flatten() {
     fi
     printf 'compact: db=%s leaving post-flatten HEAD=%s in place after writer race; pending-GC marker write failed, manual repair required before compaction or GC\n' \
       "$db" "${current_head:-<empty>}" >&2
+    record_compact_decision "$db" defer "${defer_path:-unknown}" marker-write-failed
     return 1
   fi
   preserve_head_after_writer_race_defer "$db" "$flatten_head" || true
+  record_compact_decision "$db" defer "${defer_path:-unknown}" deferred
   return 0
 }
 
@@ -3014,6 +3077,7 @@ flatten_database() {
   postflight_hash=""
   writer_race_detected=0
   preflight_excluded_tables=""
+  defer_path=""
 
   if [ -n "$only_dbs" ]; then
     case ",$only_dbs," in
@@ -3632,6 +3696,7 @@ flatten_database() {
        db_root_drift_within_verified_tables "$db" "$head" "$flatten_head" "$preflight_tmp"; then
       printf 'compact: db=%s writer race detected during flatten (snapshot_HEAD=%s pre_reset_HEAD=%s flatten_HEAD=%s post_verify_HEAD=%s) — table value hash drift with row-count increase is concurrent-writer data, not corruption; deferring, will retry next run\n' \
         "$db" "$head" "${head_before_reset:-<empty>}" "$flatten_head" "${post_verify_head:-<empty>}" >&2
+      defer_path=gain_drift_head_proven
       if ! defer_writer_race_after_flatten "$db" "$flatten_head" \
         "$remote" "$expected_remote_head" "$expected_remote_head_verified" \
         "$compacted_from_head" "$local_branch" "$remote_branch"; then
@@ -3660,6 +3725,7 @@ flatten_database() {
        db_root_drift_within_verified_tables "$db" "$head" "$flatten_head" "$preflight_tmp"; then
       printf 'compact: db=%s gain+drift proven additive-only via DOLT_DIFF(%s..%s) for tables [%s] — pre-flight rows preserved (absorbed-writer race), not corruption; deferring, will retry next run\n' \
         "$db" "$head" "$flatten_head" "${verify_counts_gain_drift_tables# }" >&2
+      defer_path=gain_drift_additive
       if ! defer_writer_race_after_flatten "$db" "$flatten_head" \
         "$remote" "$expected_remote_head" "$expected_remote_head_verified" \
         "${compacted_from_head:-}" "$local_branch" "$remote_branch"; then
@@ -3683,6 +3749,7 @@ flatten_database() {
        db_root_drift_within_verified_tables "$db" "$head" "$flatten_head" "$preflight_tmp"; then
       printf 'compact: db=%s writer race detected during flatten (snapshot_HEAD=%s pre_reset_HEAD=%s flatten_HEAD=%s post_verify_HEAD=%s) — row-count decrease is concurrent-writer DELETE, not corruption; deferring, will retry next run\n' \
         "$db" "$head" "${head_before_reset:-<empty>}" "$flatten_head" "${post_verify_head:-<empty>}" >&2
+      defer_path=decrease_head_proven
       if ! defer_writer_race_after_flatten "$db" "$flatten_head" \
         "$remote" "$expected_remote_head" "$expected_remote_head_verified" \
         "$compacted_from_head" "$local_branch" "$remote_branch"; then
@@ -3713,6 +3780,7 @@ flatten_database() {
        db_root_drift_within_verified_tables "$db" "$head" "$flatten_head" "$preflight_tmp"; then
       printf 'compact: db=%s writer race detected during flatten (snapshot_HEAD=%s pre_reset_HEAD=%s flatten_HEAD=%s post_verify_HEAD=%s) — same-count table value hash drift proven additive-only via DOLT_DIFF(%s..%s) for tables [%s] is concurrent-writer UPDATE, not corruption; deferring, will retry next run\n' \
         "$db" "$head" "${head_before_reset:-<empty>}" "$flatten_head" "${post_verify_head:-<empty>}" "$head" "$flatten_head" "${verify_counts_same_count_drift_tables# }" >&2
+      defer_path=same_count_additive
       if ! defer_writer_race_after_flatten "$db" "$flatten_head" \
         "$remote" "$expected_remote_head" "$expected_remote_head_verified" \
         "$compacted_from_head" "$local_branch" "$remote_branch"; then
@@ -3752,6 +3820,7 @@ flatten_database() {
       if [ "$flatten_reset_check_result" = "matched" ]; then
         printf 'compact: db=%s flatten commit %s matches the working set read at its reset for every verified table, and the committed-root drift is confined to verified or explained tables; drift against preflight in [%s] was written between preflight and the reset, not by the flatten; deferring, will retry next run\n' \
           "$db" "$flatten_head" "${flatten_reset_drift_tables# }" >&2
+        defer_path=reset_snapshot_match
         if ! defer_writer_race_after_flatten "$db" "$flatten_head" \
           "$remote" "$expected_remote_head" "$expected_remote_head_verified" \
           "${compacted_from_head:-}" "$local_branch" "$remote_branch"; then
@@ -3851,6 +3920,7 @@ flatten_database() {
       fi
       printf 'compact: db=%s writer race detected during flatten (snapshot_HEAD=%s pre_reset_HEAD=%s flatten_HEAD=%s post_verify_HEAD=%s pre_db_hash_HEAD=%s post_db_hash_HEAD=%s) — %s is concurrent-writer data, not corruption; deferring, will retry next run\n' \
         "$db" "$head" "${head_before_reset:-<empty>}" "$flatten_head" "${post_verify_head:-<empty>}" "${pre_db_hash_head:-<empty>}" "${post_db_hash_head:-<empty>}" "$db_hash_drift_detail" >&2
+      defer_path=db_hash_writer_race
       if ! defer_writer_race_after_flatten "$db" "$flatten_head" \
         "$remote" "$expected_remote_head" "$expected_remote_head_verified" \
         "$compacted_from_head" "$local_branch" "$remote_branch"; then
@@ -3869,6 +3939,7 @@ flatten_database() {
          db_root_drift_within_verified_tables "$db" "$head" "$flatten_head" "$preflight_tmp"; then
         printf 'compact: db=%s writer race detected during flatten (snapshot_HEAD=%s pre_reset_HEAD=%s flatten_HEAD=%s post_verify_HEAD=%s) — database value hash drift with row-count increase is concurrent-writer data, not corruption; deferring, will retry next run\n' \
           "$db" "$head" "${head_before_reset:-<empty>}" "$flatten_head" "${post_verify_head:-<empty>}" >&2
+        defer_path=db_hash_gain_drift
         if ! defer_writer_race_after_flatten "$db" "$flatten_head" \
           "$remote" "$expected_remote_head" "$expected_remote_head_verified" \
           "$compacted_from_head" "$local_branch" "$remote_branch"; then
@@ -3916,6 +3987,7 @@ flatten_database() {
       if db_root_drift_within_verified_tables "$db" "$head" "$flatten_head" "$preflight_tmp"; then
         printf 'compact: db=%s committed-root drift confined to verified table(s) [%s], first-committed unversioned table(s) [%s] and dropped dolt_ignore'"'"'d table(s) [%s] via DOLT_DIFF_STAT(%s..%s) with per-table verification passed — absorbed working-set state committed by the flatten, not corruption; deferring, will retry next run\n' \
           "$db" "${db_root_drift_proven_tables:-}" "${db_root_drift_first_committed_tables:-}" "${db_root_drift_dropped_ignored_tables:-}" "$head" "$flatten_head" >&2
+        defer_path=committed_root_confined
         if ! defer_writer_race_after_flatten "$db" "$flatten_head" \
           "$remote" "$expected_remote_head" "$expected_remote_head_verified" \
           "$compacted_from_head" "$local_branch" "$remote_branch"; then
@@ -3959,6 +4031,7 @@ flatten_database() {
   if [ -n "$flatten_head" ] && [ -n "$final_verify_head" ] && [ "$final_verify_head" != "$flatten_head" ]; then
     printf 'compact: db=%s writer race detected during flatten verification (snapshot_HEAD=%s flatten_HEAD=%s final_verify_HEAD=%s) — deferring full GC until the next quiet run\n' \
       "$db" "$head" "$flatten_head" "$final_verify_head" >&2
+    defer_path=final_fence
     if ! defer_writer_race_after_flatten "$db" "$flatten_head" \
       "$remote" "$expected_remote_head" "$expected_remote_head_verified" \
       "$compacted_from_head" "$local_branch" "$remote_branch"; then
