@@ -611,6 +611,12 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 printf 'db=%%s query=%%s\n' "$db" "$query" >> "$log"
+# The flatten call opens with its reset-time snapshot read (ga-hxnjc4). This
+# fake answers no snapshot, which run.sh reads as unavailable and fails
+# closed on; drop the read so the call dispatches as the flatten.
+case "$query" in
+  *"AS reset_table"*"DOLT_RESET"*) query=${query#*;} ;;
+esac
 # Live-database faults. A file <live_fault_dir>/after-<gc|flatten>-<db> holding
 # vanish, unserved, or transient:<n> fires once, after the next DOLT_GC or
 # flatten DOLT_RESET on <db> finishes, whatever its exit status: vanish removes
