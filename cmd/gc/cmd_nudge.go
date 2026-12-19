@@ -1993,7 +1993,7 @@ func deliverSessionNotification(target nudgeTarget, store beads.Store, sp runtim
 	if err != nil {
 		return "", err
 	}
-	held, heldReason := false, ""
+	var held *mailNotifyHeldError
 	if obs.Running {
 		handle, err := workerHandleForNudgeTarget(target, sessStore, sp)
 		if err == nil {
@@ -2022,7 +2022,12 @@ func deliverSessionNotification(target nudgeTarget, store beads.Store, sp runtim
 			// dialog is on screen. Queue exactly as below, but say so
 			// (ga-8xlls0): a held wake must not read like a delivered one.
 			if reason, ok := tmux.NudgeDeferredReason(nudgeErr); ok {
-				heldReason, held = reason, true
+				held = &mailNotifyHeldError{Seat: target.agentKey(), Reason: reason, AfterTyping: tmux.NudgeDeferredAfterTyping(nudgeErr)}
+			} else if pending, perr := handle.Pending(context.Background()); errors.Is(nudgeErr, runtime.ErrPendingInteraction) || (perr == nil && pending != nil) {
+				// A permission menu does not reach the guard: the idle wait
+				// times out behind it, or the pre-send check refuses. The
+				// seat is held all the same.
+				held = &mailNotifyHeldError{Seat: target.agentKey(), Reason: tmux.NudgeDeferReasonApprovalPrompt}
 			}
 		}
 	}
@@ -2048,8 +2053,8 @@ func deliverSessionNotification(target nudgeTarget, store beads.Store, sp runtim
 	if obs.Running {
 		maybeStartNudgePoller(target)
 	}
-	if held {
-		return notify.OutcomeQueuedHeld, &mailNotifyHeldError{Seat: target.agentKey(), Reason: heldReason}
+	if held != nil {
+		return notify.OutcomeQueuedHeld, held
 	}
 	return notify.OutcomeQueuedLocal, nil
 }
@@ -2065,6 +2070,9 @@ var errMailNotifyHeld = errors.New("notification held: the seat's input box has 
 type mailNotifyHeldError struct {
 	Seat   string
 	Reason string
+	// AfterTyping: the guard withheld the submit after wake text had reached
+	// the box, so "nothing was typed" would be untrue.
+	AfterTyping bool
 }
 
 func (e *mailNotifyHeldError) Error() string {

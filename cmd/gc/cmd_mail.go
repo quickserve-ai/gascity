@@ -25,6 +25,7 @@ import (
 	"github.com/gastownhall/gascity/internal/notify"
 	"github.com/gastownhall/gascity/internal/notify/claudecloud"
 	"github.com/gastownhall/gascity/internal/orders"
+	"github.com/gastownhall/gascity/internal/runtime/tmux"
 	"github.com/gastownhall/gascity/internal/session"
 	"github.com/gastownhall/gascity/internal/telemetry"
 	"github.com/spf13/cobra"
@@ -208,7 +209,10 @@ type mailActionResult struct {
 	// the seat's input box held unsent text or a dialog (ga-8xlls0).
 	Held       bool   `json:"held,omitempty"`
 	HeldReason string `json:"held_reason,omitempty"`
-	DryRun     bool   `json:"dry_run,omitempty"`
+	// HeldRecipients lists the --all recipients whose wake was held, so
+	// Notified (at least one wake went through) does not hide them.
+	HeldRecipients []string `json:"held_recipients,omitempty"`
+	DryRun         bool     `json:"dry_run,omitempty"`
 	// Unreached lists configured named seats a --all broadcast did NOT reach
 	// because they had no open session (ga-dwgz52).
 	Unreached []string `json:"unreached,omitempty"`
@@ -3000,11 +3004,21 @@ func doMailSendJSONRun(mp mail.Provider, rec events.Recorder, validRecipients ma
 // human-prompt guard rather than delivered (ga-8xlls0). The mail is written
 // and the notice queued; only the wake is late.
 func reportMailNotifyHeld(stderr io.Writer, cmdName, to string, held *mailNotifyHeldError) {
+	saw := to + "'s input box has unsent text or a dialog"
+	switch held.Reason {
+	case "", tmux.NudgeDeferReasonComposerNotFound, tmux.NudgeDeferReasonCaptureFailed:
+		// The guard refused because it could not tell, not because it saw one.
+		saw = "could not confirm that " + to + "'s input box was free"
+	}
 	reason := held.Reason
 	if reason == "" {
 		reason = "reason unknown"
 	}
-	fmt.Fprintf(stderr, "%s: held: %s's input box has unsent text or a dialog (%s); the notice is queued for its next safe boundary, not delivered now\n", cmdName, to, reason) //nolint:errcheck // best-effort stderr
+	typed := ""
+	if held.AfterTyping {
+		typed = "; some of the wake text reached the box and was not submitted"
+	}
+	fmt.Fprintf(stderr, "%s: held: %s (%s); the notice is queued for its next safe boundary, not delivered now%s\n", cmdName, saw, reason, typed) //nolint:errcheck // best-effort stderr
 }
 
 // doMailSendAll broadcasts a message to all live session mailboxes (excluding the
@@ -3102,6 +3116,7 @@ func doMailSendAllCoverageRun(mp mail.Provider, rec events.Recorder, validRecipi
 	var sent []mailMessageSummary
 	sentTo := map[string]bool{}
 	notified := false
+	var heldRecipients []string
 	// A failure for one recipient does not stop the broadcast. Stopping at
 	// recipient k told the operator to re-send, and the re-run duplicated to
 	// recipients 1..k-1 (ga-0ejdbv review finding 3). Every recipient is
@@ -3154,6 +3169,7 @@ func doMailSendAllCoverageRun(mp mail.Provider, rec events.Recorder, validRecipi
 			err := nudgeFn(to, m.ID)
 			switch {
 			case errors.As(err, &held):
+				heldRecipients = append(heldRecipients, to)
 				reportMailNotifyHeld(stderr, "gc mail send", to, held)
 			case err != nil:
 				fmt.Fprintf(stderr, "gc mail send --all: nudge %s failed: %v\n", to, err) //nolint:errcheck // best-effort stderr
@@ -3183,7 +3199,7 @@ func doMailSendAllCoverageRun(mp mail.Provider, rec events.Recorder, validRecipi
 		// Written on failure too: a JSON caller must learn which recipients
 		// already have the message, or it re-runs --all and duplicates to
 		// them (ga-0ejdbv round 3). The exit code still carries the verdict.
-		res := mailActionResult{SchemaVersion: "1", OK: code == 0, Command: "mail.send", Action: "send", Messages: sent, Count: intRef(len(sent)), Notified: notified, Unreached: unreached, Lost: lost, Failed: failed, Unconfirmed: unconfirmedRecipients}
+		res := mailActionResult{SchemaVersion: "1", OK: code == 0, Command: "mail.send", Action: "send", Messages: sent, Count: intRef(len(sent)), Notified: notified, HeldRecipients: heldRecipients, Unreached: unreached, Lost: lost, Failed: failed, Unconfirmed: unconfirmedRecipients}
 		if code != 0 {
 			// The shared failure shape (ok=false + error), so a consumer that
 			// reads error.exit_code keeps working (ga-0ejdbv round 4).
