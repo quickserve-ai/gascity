@@ -3,6 +3,7 @@ package dolt_test
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -86,6 +87,21 @@ func assertCompactDecisionEventFields(t *testing.T, event string) {
 	}
 }
 
+// assertCompactEventMatchesRecord fails unless the event carries exactly the
+// record's values, field by field.
+func assertCompactEventMatchesRecord(t *testing.T, event string, r compactDecisionRecord) {
+	t.Helper()
+	parsed := false
+	if r.FlattenCommitParsed != nil {
+		parsed = *r.FlattenCommitParsed
+	}
+	want := fmt.Sprintf("gc event emit dolt.compact.%s --actor controller --message db=%s kind=%s path=%s outcome=%s preflight_head=%s pre_reset_head_sampled=%s flatten_head=%s flatten_commit_parsed=%t committed_root_check=[%s] drift_tables=[%s] ts=%s",
+		r.Kind, r.DB, r.Kind, r.Path, r.Outcome, r.PreflightHead, r.PreResetHeadSampled, r.FlattenHead, parsed, r.CommittedRootCheck, r.DriftTables, r.TS)
+	if event != want {
+		t.Fatalf("decision event does not carry the record's values:\n got %s\nwant %s", event, want)
+	}
+}
+
 // compactDecisionEvents is every decision event the run emitted.
 func compactDecisionEvents(t *testing.T, fixture compactScriptFixture) []string {
 	t.Helper()
@@ -160,6 +176,7 @@ func assertCompactDeferRecord(t *testing.T, fixture compactScriptFixture, out, w
 		t.Fatalf("defer event does not name the record:\n got %s\nwant prefix %s", events[0], wantEvent)
 	}
 	assertCompactDecisionEventFields(t, events[0])
+	assertCompactEventMatchesRecord(t, events[0], r)
 }
 
 func assertCompactRestoreRecord(t *testing.T, fixture compactScriptFixture, wantOutcome string) {
@@ -185,6 +202,7 @@ func assertCompactRestoreRecord(t *testing.T, fixture compactScriptFixture, want
 		t.Fatalf("want exactly one decision event, a restore with outcome %s; got %q", wantOutcome, events)
 	}
 	assertCompactDecisionEventFields(t, events[0])
+	assertCompactEventMatchesRecord(t, events[0], r)
 }
 
 func TestCompactScriptRecordsFailedFlattenRestore(t *testing.T) {
@@ -279,4 +297,25 @@ func TestCompactScriptRecordsFailedRestoreOutcomes(t *testing.T) {
 			assertCompactRestoreRecord(t, fixture, want)
 		})
 	}
+}
+
+// A ledger whose last line lacks its newline (written by hand, or by anything
+// but this writer) must not have the new record glued onto that line.
+func TestCompactScriptDecisionLedgerKeepsLineBoundary(t *testing.T) {
+	fixture := newCompactScriptFixture(t)
+	ledger := compactDecisionLedgerPath(fixture.cityPath)
+	if err := os.MkdirAll(filepath.Dir(ledger), 0o755); err != nil {
+		t.Fatalf("mkdir ledger dir: %v", err)
+	}
+	seed := `{"ts":"seed","db":"beads","kind":"defer","path":"seed","outcome":"seed","preflight_head":"x","pre_reset_head_sampled":"x","flatten_head":"x","flatten_commit_parsed":false,"committed_root_check":"x","drift_tables":""}`
+	if err := os.WriteFile(ledger, []byte(seed), 0o644); err != nil { // no trailing newline
+		t.Fatalf("seed ledger: %v", err)
+	}
+	out, err := fixture.run(t, "writer_race_during_verify", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	assertCompactWriterRaceDeferredDecisionOnly(t, fixture, out, err, "deferring, will retry next run")
+	lines := readCompactDecisionLines(t, fixture.cityPath)
+	if len(lines) != 2 || lines[0] != seed {
+		t.Fatalf("want the seed line intact and the new record on its own line, got %d lines:\n%s", len(lines), strings.Join(lines, "\n"))
+	}
+	assertCompactDecisionKeys(t, fixture.cityPath)
 }

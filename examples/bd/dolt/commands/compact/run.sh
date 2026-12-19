@@ -1916,9 +1916,10 @@ emit_compact_quarantine_event() {
 }
 
 # json_text VALUE — VALUE as the inside of a JSON string: backslash and
-# double quote escaped, control characters dropped.
+# double quote escaped, control characters dropped. One sed, so its status is
+# the whole escape's.
 json_text() {
-  printf '%s' "$1" | tr -d '\000-\037' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+  printf '%s' "$1" | sed -e 's/[[:cntrl:]]//g' -e 's/\\/\\\\/g' -e 's/"/\\"/g'
 }
 
 # record_compact_decision DB KIND PATH OUTCOME — one durable record of a
@@ -1978,10 +1979,13 @@ record_compact_decision() {
 
   # The event goes first and carries every field, so the evidence survives
   # even when the ledger line cannot be written.
+  _rd_event="emitted"
   gc event emit "dolt.compact.$_rd_kind" --actor controller \
     --message "db=$_rd_db kind=$_rd_kind path=$_rd_path outcome=$_rd_outcome preflight_head=$_rd_preflight pre_reset_head_sampled=$_rd_prereset flatten_head=$_rd_fhead flatten_commit_parsed=$_rd_parsed committed_root_check=[$_rd_root_check] drift_tables=[$_rd_tables] ts=$_rd_ts" \
-    >/dev/null 2>&1 || \
+    >/dev/null 2>&1 || {
+    _rd_event="not emitted"
     printf 'compact: db=%s WARN: dolt.compact.%s event not emitted (path=%s outcome=%s)\n' "$_rd_db" "$_rd_kind" "$_rd_path" "$_rd_outcome" >&2 || true
+  }
 
   # Each value is escaped in its own step, so a failed escape is seen, not
   # written as an empty field.
@@ -2025,6 +2029,10 @@ record_compact_decision() {
     _rd_tmp=$(mktemp "$compact_decisions_file.XXXXXX") || exit 6
     if [ -f "$compact_decisions_file" ]; then
       tail -n "$((compact_decisions_max - 1))" "$compact_decisions_file" > "$_rd_tmp" || exit 7
+      # A last line without its newline would glue the new record onto it.
+      if [ -s "$_rd_tmp" ] && [ -n "$(tail -c 1 "$_rd_tmp")" ]; then
+        printf '\n' >> "$_rd_tmp" || exit 7
+      fi
     fi
     printf '%s\n' "$_rd_line" >> "$_rd_tmp" || exit 7
     mv -f "$_rd_tmp" "$compact_decisions_file" || exit 8
@@ -2041,8 +2049,8 @@ record_compact_decision() {
       8) _rd_why="cannot replace the ledger" ;;
       *) _rd_why="the writer ended with status $_rd_rc" ;;
     esac
-    printf 'compact: db=%s WARN: decision record not written to %s (%s; kind=%s path=%s outcome=%s); the decision stands (the dolt.compact.%s event carries it)\n' \
-      "$_rd_db" "$compact_decisions_file" "$_rd_why" "$_rd_kind" "$_rd_path" "$_rd_outcome" "$_rd_kind" >&2 || true
+    printf 'compact: db=%s WARN: decision record not written to %s (%s; kind=%s path=%s outcome=%s); the decision stands (its dolt.compact.%s event was %s)\n' \
+      "$_rd_db" "$compact_decisions_file" "$_rd_why" "$_rd_kind" "$_rd_path" "$_rd_outcome" "$_rd_kind" "$_rd_event" >&2 || true
   fi
   return 0
 }
