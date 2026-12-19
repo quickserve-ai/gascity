@@ -311,6 +311,9 @@ func TestDeliverSessionNotificationReportsAPermissionMenu(t *testing.T) {
 		{"refused at a check before typing or before Enter", func(f *runtime.Fake, s string) {
 			f.NudgeErrors = map[string]error{s: fmt.Errorf("nudge: %w", runtime.ErrPendingInteraction)}
 		}, tmux.NudgeDeferReasonApprovalPrompt, true},
+		{"refused outright, nothing sent", func(f *runtime.Fake, s string) {
+			f.NudgeErrors = map[string]error{s: fmt.Errorf("%w: %w", session.ErrPendingInteraction, runtime.ErrNudgeRefusedPendingInteraction)}
+		}, tmux.NudgeDeferReasonApprovalPrompt, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, fake, info, target := startLiveMailSeat(t)

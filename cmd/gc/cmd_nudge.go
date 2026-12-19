@@ -2026,8 +2026,13 @@ func deliverSessionNotification(target nudgeTarget, store beads.Store, sp runtim
 			} else if errors.Is(nudgeErr, runtime.ErrPendingInteraction) {
 				// A permission menu does not reach the guard: the check before
 				// typing refuses, or the one before Enter does. The error does
-				// not say which, so the text may already be in the box.
-				held = &mailNotifyHeldError{Seat: target.agentKey(), Reason: tmux.NudgeDeferReasonApprovalPrompt, MaybeTyped: true}
+				// not say which, so the text may already be in the box. A
+				// provider that refused outright (ACP) sent nothing.
+				held = &mailNotifyHeldError{
+					Seat:       target.agentKey(),
+					Reason:     tmux.NudgeDeferReasonApprovalPrompt,
+					MaybeTyped: !errors.Is(nudgeErr, runtime.ErrNudgeRefusedPendingInteraction),
+				}
 			} else if !errors.Is(nudgeErr, tmux.ErrNudgeSubmitUnconfirmed) {
 				// The idle wait times out behind a menu or dialog without
 				// naming it. Not asked after an unconfirmed submit: that wake
