@@ -2023,11 +2023,22 @@ func deliverSessionNotification(target nudgeTarget, store beads.Store, sp runtim
 			// (ga-8xlls0): a held wake must not read like a delivered one.
 			if reason, ok := tmux.NudgeDeferredReason(nudgeErr); ok {
 				held = &mailNotifyHeldError{Seat: target.agentKey(), Reason: reason, AfterTyping: tmux.NudgeDeferredAfterTyping(nudgeErr)}
-			} else if pending, perr := handle.Pending(context.Background()); errors.Is(nudgeErr, runtime.ErrPendingInteraction) || (perr == nil && pending != nil) {
-				// A permission menu does not reach the guard: the idle wait
-				// times out behind it, or the pre-send check refuses. The
-				// seat is held all the same.
-				held = &mailNotifyHeldError{Seat: target.agentKey(), Reason: tmux.NudgeDeferReasonApprovalPrompt}
+			} else if errors.Is(nudgeErr, runtime.ErrPendingInteraction) {
+				// A permission menu does not reach the guard: the check before
+				// typing refuses, or the one before Enter does. The error does
+				// not say which, so the text may already be in the box.
+				held = &mailNotifyHeldError{Seat: target.agentKey(), Reason: tmux.NudgeDeferReasonApprovalPrompt, MaybeTyped: true}
+			} else if !errors.Is(nudgeErr, tmux.ErrNudgeSubmitUnconfirmed) {
+				// The idle wait times out behind a menu or dialog without
+				// naming it. Not asked after an unconfirmed submit: that wake
+				// may have landed, and a menu up now cannot say it did not.
+				if pending, perr := handle.Pending(context.Background()); perr == nil && pending != nil {
+					reason := tmux.NudgeDeferReasonApprovalPrompt
+					if pending.Kind == "human-input" {
+						reason = tmux.NudgeDeferReasonSelectionPrompt // a person's prompt of a kind the seat does not name
+					}
+					held = &mailNotifyHeldError{Seat: target.agentKey(), Reason: reason}
+				}
 			}
 		}
 	}
@@ -2073,6 +2084,9 @@ type mailNotifyHeldError struct {
 	// AfterTyping: the guard withheld the submit after wake text had reached
 	// the box, so "nothing was typed" would be untrue.
 	AfterTyping bool
+	// MaybeTyped: a permission menu refused the wake at one of two checks,
+	// before typing or before Enter, and the error does not say which.
+	MaybeTyped bool
 }
 
 func (e *mailNotifyHeldError) Error() string {

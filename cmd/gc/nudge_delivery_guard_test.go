@@ -297,24 +297,43 @@ func TestDeliverSessionNotificationReportsAPermissionMenu(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		set  func(*runtime.Fake, string)
+		want string
+		may  bool
 	}{
 		{"idle wait timed out behind it", func(f *runtime.Fake, s string) {
 			f.WaitForIdleErrors[s] = errors.New("timed out waiting for idle")
 			f.PendingInteractions[s] = &runtime.PendingInteraction{RequestID: "r1", Kind: "approval"}
-		}},
-		{"refused just before typing", func(f *runtime.Fake, s string) {
+		}, tmux.NudgeDeferReasonApprovalPrompt, false},
+		{"idle wait timed out behind a question", func(f *runtime.Fake, s string) {
+			f.WaitForIdleErrors[s] = errors.New("timed out waiting for idle")
+			f.PendingInteractions[s] = &runtime.PendingInteraction{RequestID: "r1", Kind: "human-input"}
+		}, tmux.NudgeDeferReasonSelectionPrompt, false},
+		{"refused at a check before typing or before Enter", func(f *runtime.Fake, s string) {
 			f.NudgeErrors = map[string]error{s: fmt.Errorf("nudge: %w", runtime.ErrPendingInteraction)}
-		}},
+		}, tmux.NudgeDeferReasonApprovalPrompt, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, fake, info, target := startLiveMailSeat(t)
 			tc.set(fake, info.SessionName)
 			outcome, err := deliverSessionNotification(target, openNudgeBeadStore(dir).Store, fake, notify.Notification{Kind: notify.KindMailArrival, Sender: "human"})
 			var held *mailNotifyHeldError
-			if outcome != notify.OutcomeQueuedHeld || !errors.As(err, &held) || held.Reason != tmux.NudgeDeferReasonApprovalPrompt {
-				t.Fatalf("outcome, err = %q, %v; want %q for %q", outcome, err, notify.OutcomeQueuedHeld, tmux.NudgeDeferReasonApprovalPrompt)
+			if outcome != notify.OutcomeQueuedHeld || !errors.As(err, &held) || held.Reason != tc.want || held.MaybeTyped != tc.may {
+				t.Fatalf("outcome, err = %q, %#v; want %q for %q, maybe typed %v", outcome, err, notify.OutcomeQueuedHeld, tc.want, tc.may)
 			}
 		})
+	}
+}
+
+// TestDeliverSessionNotificationAnUnconfirmedSubmitIsNotHeld: the wake may
+// have landed, so a menu that is up afterwards does not make it "not
+// delivered".
+func TestDeliverSessionNotificationAnUnconfirmedSubmitIsNotHeld(t *testing.T) {
+	dir, fake, info, target := startLiveMailSeat(t)
+	fake.NudgeErrors = map[string]error{info.SessionName: fmt.Errorf("nudge: %w", tmux.ErrNudgeSubmitUnconfirmed)}
+	fake.PendingInteractions[info.SessionName] = &runtime.PendingInteraction{RequestID: "r1", Kind: "approval"}
+	outcome, err := deliverSessionNotification(target, openNudgeBeadStore(dir).Store, fake, notify.Notification{Kind: notify.KindMailArrival, Sender: "human"})
+	if err != nil || outcome != notify.OutcomeQueuedLocal {
+		t.Fatalf("outcome, err = %q, %v; want %q, nil", outcome, err, notify.OutcomeQueuedLocal)
 	}
 }
 
@@ -339,7 +358,8 @@ func TestReportMailNotifyHeldSaysOnlyWhatWasSeen(t *testing.T) {
 		{mailNotifyHeldError{Reason: tmux.NudgeDeferReasonCaptureFailed}, "could not confirm that worker's input box was free (capture_failed)", "unsent text"},
 		{mailNotifyHeldError{Reason: tmux.NudgeDeferReasonComposerNotFound}, "could not confirm", "unsent text"},
 		{mailNotifyHeldError{Reason: tmux.NudgeDeferReasonHumanDraft}, "unsent text or a dialog (human_draft)", "not submitted"},
-		{mailNotifyHeldError{Reason: tmux.NudgeDeferReasonHumanDraft, AfterTyping: true}, "was not submitted", "could not confirm"},
+		{mailNotifyHeldError{Reason: tmux.NudgeDeferReasonHumanDraft, AfterTyping: true}, "reached the box and was not submitted", "could not confirm"},
+		{mailNotifyHeldError{Reason: tmux.NudgeDeferReasonApprovalPrompt, MaybeTyped: true}, "may have reached the box", "could not confirm"},
 	} {
 		var stderr bytes.Buffer
 		reportMailNotifyHeld(&stderr, "gc mail send", "worker", &tc.held)

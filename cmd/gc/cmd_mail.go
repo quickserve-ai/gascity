@@ -3015,8 +3015,11 @@ func reportMailNotifyHeld(stderr io.Writer, cmdName, to string, held *mailNotify
 		reason = "reason unknown"
 	}
 	typed := ""
-	if held.AfterTyping {
+	switch {
+	case held.AfterTyping:
 		typed = "; some of the wake text reached the box and was not submitted"
+	case held.MaybeTyped:
+		typed = "; the wake text may have reached the box, and was not submitted"
 	}
 	fmt.Fprintf(stderr, "%s: held: %s (%s); the notice is queued for its next safe boundary, not delivered now%s\n", cmdName, saw, reason, typed) //nolint:errcheck // best-effort stderr
 }
