@@ -1603,7 +1603,9 @@ diff_stat_preserved_tables() {
 # Any other table (system tables such as dolt_schemas), a first-committed
 # table whose diff is not added-only or whose diff probe fails, an empty
 # DOLT_DIFF_STAT, or a DIFF_STAT probe failure fails closed. Exports the full
-# drift-table list in db_root_drift_stat_tables for the quarantine marker.
+# drift-table list in db_root_drift_stat_tables for the quarantine marker,
+# and the tables it could not prove, each with its reason, in
+# db_root_drift_unproven_tables (empty when the probe itself failed).
 db_root_drift_within_verified_tables() {
   db="$1"
   from="$2"
@@ -1613,6 +1615,7 @@ db_root_drift_within_verified_tables() {
   db_root_drift_first_committed_tables=""
   db_root_drift_dropped_ignored_tables=""
   db_root_drift_stat_tables=""
+  db_root_drift_unproven_tables=""
   [ -n "$from" ] && [ -n "$to" ] || return 1
   stat_tmp=$(mktemp)
   stat_err_tmp=$(mktemp)
@@ -1673,6 +1676,7 @@ db_root_drift_within_verified_tables() {
     esac
   done
   db_root_drift_stat_tables=${db_root_drift_stat_tables# }
+  db_root_drift_unproven_tables=${drift_unproven_tables# }
   if [ -n "$drift_unproven_tables" ]; then
     printf 'compact: db=%s committed-root drift includes unproven table(s):%s — quarantine\n' \
       "$db" "$drift_unproven_tables" >&2
@@ -3624,7 +3628,7 @@ flatten_database() {
        [ "${verify_counts_saw_probe_failure:-0}" != "1" ]; then
       if flatten_matches_reset_snapshot "$db" "$flatten_commit" "$preflight_tmp" "$reset_snapshot"; then
         if ! db_root_drift_within_verified_tables "$db" "$head" "$flatten_head" "$preflight_tmp"; then
-          flatten_reset_check_result="matched, but the committed root also changed outside the verified tables: [${db_root_drift_stat_tables# }]"
+          flatten_reset_check_result="matched, but the committed root also changed outside the verified tables: [${db_root_drift_unproven_tables:-the committed-root drift probe failed or was empty}]"
         fi
       fi
       if [ "$flatten_reset_check_result" = "matched" ]; then
