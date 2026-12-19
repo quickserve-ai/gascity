@@ -317,6 +317,15 @@ func TestCompactScriptRealDoltWriterBeforeResetDoesNotHideALostTable(t *testing.
 			lost:  "%beads",
 			why:   "invalid name",
 		},
+		{
+			// A line break in a name is printed literally in tabular output; names are read as hex since.
+			name:  "dropped table whose name holds a line break around a verified name",
+			seed:  "CREATE TABLE `beads>\n<beads` (id int primary key); INSERT INTO `beads>\n<beads` VALUES (1); CALL DOLT_COMMIT('-Am', 'seed newline');",
+			drop:  "DROP TABLE `beads>\n<beads`",
+			write: "UPDATE beads SET name = 'written' WHERE id = 2;",
+			lost:  "beads%%%beads",
+			why:   "invalid name",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -1513,18 +1513,26 @@ flatten_matches_reset_snapshot() {
 }
 
 # diff_stat_names OUT — the table names from a DOLT_DIFF_STAT name query that
-# returned CONCAT('<', table_name, '>'), one per line. Tabular output pads
-# cells with spaces, so a name's own leading or trailing space cannot be told
-# from padding; the markers carry the exact name. Any character a valid table
-# name cannot hold (a space, a glob character, a marker) becomes "%": the
-# callers' unquoted loops then neither split nor expand it, and
-# valid_table_name refuses it, so the table counts as unproven. A row without
-# both markers prints "%" for the same reason.
+# returned CONCAT('<', HEX(table_name), '>'), one per line. Tabular output
+# pads cells with spaces and prints a line break inside a name literally, so
+# a name read from the cell can alias another (a lost " beads" read as
+# "beads"; a name holding a line break read as two lines). Hex carries the
+# exact bytes in [0-9A-F] only. Each byte that is not a valid table-name
+# character (A-Za-z0-9_-) decodes to "%": the callers' unquoted loops then
+# neither split nor expand it, and valid_table_name refuses it, so the table
+# counts as unproven. A row without a well-formed hex cell prints "%".
 diff_stat_names() {
-  awk 'NR>=4 && /^\|/ {
-    if (match($0, /<.*>/)) { n = substr($0, RSTART + 1, RLENGTH - 2) } else { n = "%" }
-    gsub(/[^A-Za-z0-9_-]/, "%", n)
-    if (n == "") n = "%"
+  awk 'BEGIN { h = "0123456789ABCDEF" }
+  NR>=4 && /^\|/ {
+    if (!match($0, /<[0-9A-F]*>/)) { print "%"; next }
+    x = substr($0, RSTART + 1, RLENGTH - 2)
+    if (x == "" || length(x) % 2) { print "%"; next }
+    n = ""
+    for (i = 1; i <= length(x); i += 2) {
+      b = (index(h, substr(x, i, 1)) - 1) * 16 + (index(h, substr(x, i + 1, 1)) - 1)
+      ch = (b >= 32 && b < 127) ? sprintf("%c", b) : ""
+      n = n ((ch ~ /^[A-Za-z0-9_-]$/) ? ch : "%")
+    }
     print n
   }' "$1"
 }
@@ -1552,7 +1560,7 @@ diff_stat_preserved_tables() {
   [ -n "$from" ] && [ -n "$to" ] || return 1
   stat_tmp=$(mktemp)
   if ! dolt_query "$db" \
-    "SELECT CONCAT('<', table_name, '>') AS t FROM DOLT_DIFF_STAT('$from', '$to')" \
+    "SELECT CONCAT('<', HEX(table_name), '>') AS t FROM DOLT_DIFF_STAT('$from', '$to')" \
     > "$stat_tmp" 2>/dev/null; then
     rm -f "$stat_tmp"
     return 1
@@ -1637,7 +1645,7 @@ db_root_drift_within_verified_tables() {
   stat_tmp=$(mktemp)
   stat_err_tmp=$(mktemp)
   if ! dolt_query "$db" \
-    "SELECT CONCAT('<', table_name, '>') AS t FROM DOLT_DIFF_STAT('$from', '$to')" \
+    "SELECT CONCAT('<', HEX(table_name), '>') AS t FROM DOLT_DIFF_STAT('$from', '$to')" \
     > "$stat_tmp" 2>"$stat_err_tmp"; then
     printf 'compact: db=%s committed-root drift probe (DOLT_DIFF_STAT %s..%s) failed\n' \
       "$db" "$from" "$to" >&2

@@ -505,14 +505,18 @@ printf 'db=%%s query=%%s\n' "$db" "$query" >> "$log"
 case "$query" in
   *"AS reset_table"*"DOLT_RESET"*) query=${query#*;} ;;
 esac
-# run.sh reads DIFF_STAT table names between markers (ga-hxnjc4): answer that
-# query with each value marked, as CONCAT('<', table_name, '>') would.
+# run.sh reads DIFF_STAT table names as hex between markers (ga-hxnjc4):
+# answer that query as CONCAT('<', HEX(table_name), '>') would.
 mark_names=0
 case "$query" in
-  *"CONCAT('<', table_name, '>')"*"DOLT_DIFF_STAT"*) mark_names=1 ;;
+  *"CONCAT('<', HEX(table_name), '>')"*"DOLT_DIFF_STAT"*) mark_names=1 ;;
 esac
 marked() {
-  if [ "$mark_names" = 1 ]; then printf '<%%s>' "$1"; else printf '%%s' "$1"; fi
+  if [ "$mark_names" = 1 ]; then
+    printf '<%%s>' "$(printf '%%s' "$1" | od -An -tx1 | tr -d ' \n' | tr a-f A-F)"
+  else
+    printf '%%s' "$1"
+  fi
 }
 print_cell() {
   printf '+-------+\n'
