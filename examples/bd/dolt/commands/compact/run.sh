@@ -1425,6 +1425,91 @@ verify_counts() {
   return "$fail"
 }
 
+# reset_snapshot_query PREFLIGHT — one SELECT naming every verified table and
+# its working-set DOLT_HASHOF_TABLE, under the headers reset_table and
+# reset_value, for the flatten invocation to run just before DOLT_RESET.
+# Prints nothing when the pre-flight file names no table. Table names were
+# checked by valid_table_name when the pre-flight file was written.
+reset_snapshot_query() {
+  awk '
+    NF >= 1 {
+      part = "SELECT \047" $1 "\047 AS reset_table, DOLT_HASHOF_TABLE(\047" $1 "\047) AS reset_value"
+      q = (q == "") ? part : q " UNION ALL " part
+    }
+    END { if (q != "") print q ";" }
+  ' "$1"
+}
+
+# parse_reset_snapshot OUT — "<table> <hash>" lines from the reset_table /
+# reset_value result in the flatten invocation's tabular output: the rows
+# after that header, up to the blank line that ends the result. Prints
+# nothing when the result is absent (the read failed or never ran).
+parse_reset_snapshot() {
+  awk -F'|' '
+    inr && $0 ~ /^[[:space:]]*$/ { exit }
+    NF >= 4 {
+      a = $2; b = $3
+      gsub(/[ \t]/, "", a); gsub(/[ \t]/, "", b)
+      if (!inr) { if (a == "reset_table" && b == "reset_value") inr = 1; next }
+      if (a != "" && b != "") print a, b
+    }
+  ' "$1"
+}
+
+# flatten_matches_reset_snapshot DB FLATTEN_COMMIT PREFLIGHT SNAPSHOT —
+# succeed only when the flatten commit holds, for every table in PREFLIGHT,
+# exactly the value hash SNAPSHOT recorded for it in the working set just
+# before DOLT_RESET. That proves the flatten committed what it was given, so
+# drift against the older pre-flight snapshot was written in between. Fails
+# closed: no flatten commit (reads would be live, not pinned), a snapshot
+# that does not name every pre-flight table exactly once, an empty or failed
+# hash probe, or any table whose flatten hash differs. Sets
+# flatten_reset_check_result (for the quarantine marker) and
+# flatten_reset_drift_tables (pre-flight tables whose snapshot hash differs
+# from the pre-flight hash, i.e. where the writer landed).
+flatten_matches_reset_snapshot() {
+  db="$1"
+  fm_commit="$2"
+  fm_preflight="$3"
+  fm_snapshot="$4"
+  flatten_reset_drift_tables=""
+  if [ -z "$fm_commit" ]; then
+    flatten_reset_check_result="unavailable: flatten commit not parsed"
+    return 1
+  fi
+  if [ -z "$fm_snapshot" ]; then
+    flatten_reset_check_result="unavailable: no reset-time snapshot in the flatten output"
+    return 1
+  fi
+  fm_want=$(awk 'NF >= 1 {print $1}' "$fm_preflight" | sort)
+  fm_got=$(printf '%s\n' "$fm_snapshot" | awk 'NF >= 1 {print $1}' | sort)
+  if [ "$fm_want" != "$fm_got" ]; then
+    flatten_reset_check_result="unavailable: reset-time snapshot does not name each verified table once"
+    return 1
+  fi
+  fm_mismatch=""
+  while IFS=" " read -r fm_t _fm_cnt fm_pre_hash; do
+    [ -n "$fm_t" ] || continue
+    fm_reset_hash=$(printf '%s\n' "$fm_snapshot" | awk -v t="$fm_t" '$1 == t {print $2; exit}')
+    if ! fm_flat_hash=$(table_value_hash "$db" "$fm_t" "$fm_commit") || [ -z "$fm_flat_hash" ]; then
+      flatten_reset_check_result="unavailable: flatten-commit hash probe failed for table=$fm_t"
+      return 1
+    fi
+    if [ "$fm_flat_hash" != "$fm_reset_hash" ]; then
+      fm_mismatch="$fm_mismatch $fm_t"
+    fi
+    if [ "$fm_reset_hash" != "$fm_pre_hash" ]; then
+      flatten_reset_drift_tables="$flatten_reset_drift_tables $fm_t"
+    fi
+  done < "$fm_preflight"
+  if [ -n "$fm_mismatch" ]; then
+    flatten_reset_check_result="mismatch: flatten commit differs from the working set at its reset for table(s)$fm_mismatch"
+    return 1
+  fi
+  flatten_reset_check_result="matched"
+  return 0
+}
+
 # diff_stat_preserved_tables — emit one table name per line for every table
 # DOLT_DIFF_STAT(<from>, <to>) reports as drifted whose content is PROVEN
 # preserved: rows_deleted=0 AND rows_modified=0 for that table between the
@@ -3298,6 +3383,17 @@ flatten_database() {
   # "unproven" and therefore falls back to the safe quarantine behavior.
   head_before_reset=$(head_commit "$db" || true)
 
+  # Reset-time snapshot: the same invocation as the flatten reads every
+  # verified table's working-set value hash just before DOLT_RESET. The
+  # preflight snapshot is seconds older, so a writer's uncommitted write
+  # between the two (hq 2026-12-09, one bd metadata update) is folded into
+  # the flatten commit and reads against preflight exactly like a row the
+  # flatten rewrote. Against the reset-time hashes it does not: the flatten
+  # commit must equal what the working set held at the reset
+  # (flatten_matches_reset_snapshot). A write between this read and the
+  # CALLs below still differs and still quarantines.
+  reset_snapshot_sql=$(reset_snapshot_query "$preflight_tmp")
+
   # Soft-reset to the watermark + commit-everything is the flatten
   # transaction. Both run in a single dolt sql invocation so the session keeps
   # the USE selection across the two CALLs. History at or before the watermark
@@ -3306,9 +3402,11 @@ flatten_database() {
   reset_err_tmp=$(mktemp)
   reset_out_tmp=$(mktemp)
   dolt_query "$db" "
+    ${reset_snapshot_sql}
     CALL DOLT_RESET('--soft', '$flatten_base');
     CALL DOLT_COMMIT('-Am', '$compact_flatten_message');
   " >"$reset_out_tmp" 2>"$reset_err_tmp" || reset_rc=$?
+  reset_snapshot=$(parse_reset_snapshot "$reset_out_tmp")
   # The flatten's own commit, from DOLT_COMMIT's result row: the 32-char
   # base32 cell under its "hash" header (DOLT_RESET prints a "status" table
   # first). A later HASHOF('HEAD') probe cannot give it
@@ -3495,6 +3593,31 @@ flatten_database() {
       rm -f "$preflight_tmp"
       return 0
     fi
+    # Writer between preflight and the reset. Every category above compares
+    # the flatten commit with the preflight snapshot; this one compares it
+    # with the working set the flatten itself committed, read in the same
+    # invocation just before DOLT_RESET. Equal for every verified table means
+    # the flatten preserved exactly what it was given, so whatever drifted
+    # against preflight was written in between. Needs the flatten's own
+    # commit (pinned reads); a table-list change or a probe failure still
+    # quarantines.
+    reset_snapshot_check="not run"
+    if [ "${verify_counts_saw_table_list_change:-0}" != "1" ] && \
+       [ "${verify_counts_saw_probe_failure:-0}" != "1" ]; then
+      if flatten_matches_reset_snapshot "$db" "$flatten_commit" "$preflight_tmp" "$reset_snapshot"; then
+        printf 'compact: db=%s flatten commit %s matches the working set read at its reset for every verified table; drift against preflight in [%s] was written between preflight and the reset, not by the flatten; deferring, will retry next run\n' \
+          "$db" "$flatten_head" "${flatten_reset_drift_tables# }" >&2
+        if ! defer_writer_race_after_flatten "$db" "$flatten_head" \
+          "$remote" "$expected_remote_head" "$expected_remote_head_verified" \
+          "${compacted_from_head:-}" "$local_branch" "$remote_branch"; then
+          rm -f "$preflight_tmp"
+          return 1
+        fi
+        rm -f "$preflight_tmp"
+        return 0
+      fi
+      reset_snapshot_check="$flatten_reset_check_result"
+    fi
     if [ "$writer_race_detected" = "1" ] && \
        { [ "${verify_counts_saw_gain_hash_drift:-0}" = "1" ] || \
          [ "${verify_counts_saw_row_decrease:-0}" = "1" ] || \
@@ -3506,7 +3629,8 @@ flatten_database() {
       "$db" "$integrity_guidance" >&2
     write_quarantine_marker "$db" "$integrity_reason" \
       "integrity_table_drift=${verify_counts_drift_details#;}" \
-      "integrity_failure_guidance=$integrity_guidance" || {
+      "integrity_failure_guidance=$integrity_guidance" \
+      "reset_snapshot_check=$reset_snapshot_check" || {
       preserve_head_after_integrity_failure "$db" "$flatten_head" || true
       rm -f "$preflight_tmp"
       return 1
