@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -41,6 +42,44 @@ var compactDeferPathMessages = map[string]string{
 	"final_fence":             "writer race detected during flatten verification (snapshot_HEAD=",
 }
 
+// compactDecisionKeys is every field a decision record must carry.
+var compactDecisionKeys = []string{"ts", "db", "kind", "path", "outcome", "preflight_head",
+	"pre_reset_head_sampled", "flatten_head", "flatten_commit_parsed", "committed_root_check", "drift_tables"}
+
+func readCompactDecisionLines(t *testing.T, cityPath string) []string {
+	t.Helper()
+	data, err := os.ReadFile(compactDecisionLedgerPath(cityPath))
+	if err != nil {
+		t.Fatalf("read decision ledger: %v", err)
+	}
+	return strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+}
+
+// assertCompactDecisionKeys fails unless every ledger line is a JSON object
+// carrying every decision field.
+func assertCompactDecisionKeys(t *testing.T, cityPath string) {
+	t.Helper()
+	for _, line := range readCompactDecisionLines(t, cityPath) {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Fatalf("decision ledger line is not JSON: %v\n%s", err, line)
+		}
+		for _, k := range compactDecisionKeys {
+			if _, ok := m[k]; !ok {
+				t.Fatalf("decision record lacks %q:\n%s", k, line)
+			}
+		}
+	}
+}
+
+// compactDecisionEvents is every decision event the run emitted.
+func compactDecisionEvents(t *testing.T, fixture compactScriptFixture) []string {
+	t.Helper()
+	gcLog := readCompactGCLog(t, fixture)
+	return append(compactGCLogLinesWithPrefix(gcLog, "gc event emit dolt.compact.defer "),
+		compactGCLogLinesWithPrefix(gcLog, "gc event emit dolt.compact.restore ")...)
+}
+
 func compactDecisionLedgerPath(cityPath string) string {
 	return filepath.Join(cityPath, ".gc", "runtime", "packs", "dolt", "compact-decisions.jsonl")
 }
@@ -71,7 +110,7 @@ func readCompactDecisionRecords(t *testing.T, cityPath string) []compactDecision
 // kind defer, a known path whose own log line the run printed, the pending-GC
 // marker reported written, the sampled pre-reset head labelled as sampled,
 // and a matching dolt.compact.defer event.
-func assertCompactDeferRecord(t *testing.T, fixture compactScriptFixture, out string) {
+func assertCompactDeferRecord(t *testing.T, fixture compactScriptFixture, out, wantPath string) {
 	t.Helper()
 	records := readCompactDecisionRecords(t, fixture.cityPath)
 	if len(records) != 1 {
@@ -81,6 +120,9 @@ func assertCompactDeferRecord(t *testing.T, fixture compactScriptFixture, out st
 	if r.Kind != "defer" || r.DB != "beads" || r.Outcome != "deferred" {
 		t.Fatalf("defer record kind/db/outcome = %q/%q/%q, want defer/beads/deferred", r.Kind, r.DB, r.Outcome)
 	}
+	if r.Path != wantPath {
+		t.Fatalf("defer record path = %q, want %q (the branch this fixture drives):\n%s", r.Path, wantPath, out)
+	}
 	msg, known := compactDeferPathMessages[r.Path]
 	if !known {
 		t.Fatalf("defer record path %q is not a known defer path", r.Path)
@@ -88,13 +130,20 @@ func assertCompactDeferRecord(t *testing.T, fixture compactScriptFixture, out st
 	if !strings.Contains(out, msg) {
 		t.Fatalf("defer record path %q, but the run did not print that path's line %q:\n%s", r.Path, msg, out)
 	}
-	if r.PreflightHead == "" || r.FlattenHead == "" || r.FlattenCommitParsed == nil || r.TS == "" {
-		t.Fatalf("defer record missing preflight_head, flatten_head, flatten_commit_parsed or ts: %+v", r)
+	assertCompactDecisionKeys(t, fixture.cityPath)
+	if r.PreflightHead != "headcommit" {
+		t.Fatalf("defer record preflight_head = %q, want the fixture's preflight head \"headcommit\"", r.PreflightHead)
 	}
-	gcLog := readCompactGCLog(t, fixture)
-	events := compactGCLogLinesWithPrefix(gcLog, "gc event emit dolt.compact.defer --actor controller --message db=beads kind=defer path="+r.Path+" outcome=deferred")
+	if r.FlattenHead == "" || r.FlattenHead == "unknown" || r.PreResetHeadSampled == "" || r.CommittedRootCheck == "" {
+		t.Fatalf("defer record lacks a flatten head, a sampled pre-reset head or a committed-root result: %+v", r)
+	}
+	events := compactDecisionEvents(t, fixture)
 	if len(events) != 1 {
-		t.Fatalf("want one dolt.compact.defer event for path %s, got %d:\n%s", r.Path, len(events), gcLog)
+		t.Fatalf("a defer should emit exactly one decision event, got %d: %q", len(events), events)
+	}
+	wantEvent := "gc event emit dolt.compact.defer --actor controller --message db=beads kind=defer path=" + wantPath + " outcome=deferred preflight_head=headcommit "
+	if !strings.HasPrefix(events[0], wantEvent) || !strings.Contains(events[0], " flatten_commit_parsed=") || !strings.Contains(events[0], " drift_tables=[") {
+		t.Fatalf("defer event does not carry the record's evidence:\n got %s\nwant prefix %s", events[0], wantEvent)
 	}
 }
 
@@ -111,9 +160,14 @@ func assertCompactRestoreRecord(t *testing.T, fixture compactScriptFixture, want
 	if r.CommittedRootCheck != "not run" {
 		t.Fatalf("a restore runs before any proof; committed_root_check = %q, want \"not run\"", r.CommittedRootCheck)
 	}
-	gcLog := readCompactGCLog(t, fixture)
-	if events := compactGCLogLinesWithPrefix(gcLog, "gc event emit dolt.compact.restore --actor controller --message db=beads kind=restore path=flatten_failure outcome="+wantOutcome); len(events) != 1 {
-		t.Fatalf("want one dolt.compact.restore event with outcome %s, got %d:\n%s", wantOutcome, len(events), gcLog)
+	assertCompactDecisionKeys(t, fixture.cityPath)
+	if r.PreflightHead != "headcommit" || r.DriftTables != "" {
+		t.Fatalf("restore record preflight_head/drift_tables = %q/%q, want \"headcommit\"/\"\"", r.PreflightHead, r.DriftTables)
+	}
+	events := compactDecisionEvents(t, fixture)
+	want := "gc event emit dolt.compact.restore --actor controller --message db=beads kind=restore path=flatten_failure outcome=" + wantOutcome + " preflight_head=headcommit "
+	if len(events) != 1 || !strings.HasPrefix(events[0], want) {
+		t.Fatalf("want exactly one decision event, a restore with outcome %s; got %q", wantOutcome, events)
 	}
 }
 
@@ -146,7 +200,49 @@ func TestCompactScriptDeferStandsWhenDecisionRecordCannotBeWritten(t *testing.T)
 	}
 	out, err := fixture.run(t, "writer_race_during_verify", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
 	assertCompactWriterRaceDeferredDecisionOnly(t, fixture, out, err, "deferring, will retry next run")
-	if !strings.Contains(out, "decision record not written") {
+	if !strings.Contains(out, "decision record not written") || !strings.Contains(out, "is not a regular file") {
 		t.Fatalf("a failed ledger write should say so on stderr:\n%s", out)
 	}
+}
+
+// A flatten call that fails before its reset leaves HEAD where it was: the
+// restore has nothing to move, and records that.
+func TestCompactScriptRecordsAlreadyAtHeadRestore(t *testing.T) {
+	fixture := newCompactScriptFixture(t)
+	out, err := fixture.run(t, "flatten_failure", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	if err == nil {
+		t.Fatalf("compact succeeded despite a failed flatten:\n%s", out)
+	}
+	assertCompactRestoreRecord(t, fixture, "already-at-head")
+}
+
+// The ledger keeps its newest compact_decisions_max (2000) lines: a full
+// ledger drops its oldest line for each new record, and stays whole JSON
+// lines.
+func TestCompactScriptDecisionLedgerIsCapped(t *testing.T) {
+	fixture := newCompactScriptFixture(t)
+	ledger := compactDecisionLedgerPath(fixture.cityPath)
+	if err := os.MkdirAll(filepath.Dir(ledger), 0o755); err != nil {
+		t.Fatalf("mkdir ledger dir: %v", err)
+	}
+	var seed strings.Builder
+	for i := 0; i < 2000; i++ {
+		seed.WriteString(`{"ts":"seed","db":"beads","kind":"defer","path":"seed","outcome":"seed-` + strconv.Itoa(i) + `","preflight_head":"x","pre_reset_head_sampled":"x","flatten_head":"x","flatten_commit_parsed":false,"committed_root_check":"x","drift_tables":""}` + "\n")
+	}
+	if err := os.WriteFile(ledger, []byte(seed.String()), 0o644); err != nil {
+		t.Fatalf("seed ledger: %v", err)
+	}
+	out, err := fixture.run(t, "writer_race_during_verify", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	assertCompactWriterRaceDeferredDecisionOnly(t, fixture, out, err, "deferring, will retry next run")
+	lines := readCompactDecisionLines(t, fixture.cityPath)
+	if len(lines) != 2000 {
+		t.Fatalf("a full ledger should stay at 2000 lines, got %d", len(lines))
+	}
+	if !strings.Contains(lines[0], `"outcome":"seed-1"`) {
+		t.Fatalf("the oldest line should be dropped first; line 1 = %s", lines[0])
+	}
+	if !strings.Contains(lines[1999], `"kind":"defer"`) || strings.Contains(lines[1999], `"seed`) {
+		t.Fatalf("the newest line should be this run's record; got %s", lines[1999])
+	}
+	assertCompactDecisionKeys(t, fixture.cityPath)
 }

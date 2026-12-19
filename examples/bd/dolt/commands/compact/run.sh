@@ -1269,6 +1269,7 @@ verify_counts() {
   verify_counts_saw_gain=0
   verify_counts_saw_gain_hash_drift=0
   verify_counts_gain_drift_tables=""
+  verify_counts_decrease_tables=""
   verify_counts_saw_row_decrease=0
   verify_counts_saw_decrease_hash_drift=0
   verify_counts_saw_same_count_hash_drift=0
@@ -1336,6 +1337,7 @@ verify_counts() {
           "$db" "$t" "$expected" "$actual" >&2
         verify_counts_drift_details="${verify_counts_drift_details};table=$t,before_rows=$expected,after_rows=$actual,before_hash=$expected_hash,after_hash=$actual_hash,category=row_count_decrease"
         verify_counts_saw_row_decrease=1
+        verify_counts_decrease_tables="$verify_counts_decrease_tables $t"
         table_had_row_decrease=1
         if [ "$fail" -ne 1 ]; then
           fail=1
@@ -1921,46 +1923,124 @@ json_text() {
 
 # record_compact_decision DB KIND PATH OUTCOME — one durable record of a
 # compactor decision (ga-xluyfg.1): a dolt.compact.<KIND> event and one JSON
-# line in compact_decisions_file. KIND is defer (a writer-race defer; PATH
-# names the branch that decided) or restore (after a failed flatten). It
-# reads the flatten state the caller left: the preflight head ($head), the
-# pre-reset head, which is a SAMPLE taken before the flatten call and is
-# labelled so, the flatten head and whether DOLT_COMMIT's hash was parsed,
-# the committed-root check and the drifted tables. Ids and table names only,
-# never row data. The record is evidence, not a gate: a failure to write it
-# never changes the decision or the exit code, and says so on stderr.
+# line in compact_decisions_file, both carrying the same fields. KIND is defer
+# (a writer-race defer; PATH names the branch that decided) or restore (after
+# a failed flatten). It reads the flatten state the caller left: the preflight
+# head ($head), the pre-reset head, which is a SAMPLE taken before the
+# flatten call and is labelled so, the flatten head and whether DOLT_COMMIT's
+# hash was parsed, the committed-root check, and the tables the checks named
+# (row-count gain, same-count drift, row-count decrease, and the committed-root
+# proof's proven, first-committed and dropped-ignored lists). A field the
+# script could not produce is "unknown". Ids and table names only, never row
+# data.
+#
+# The record is evidence, not a gate: nothing here may end the run or change
+# a decision or the exit code. The ledger is rewritten whole (its last
+# compact_decisions_max - 1 lines plus the new one, into a temp file in the
+# same directory, then mv) under a mkdir lock on the ledger path, inside a
+# subshell, so a signal or a full disk costs only this record and never leaves
+# a partial line. Every failure is one stderr warning.
 record_compact_decision() {
   _rd_db="$1"
   _rd_kind="$2"
   _rd_path="$3"
   _rd_outcome="$4"
   _rd_root_check="${db_root_drift_result:-not run}"
-  # A restore runs before any proof; a value left here belongs to an
-  # earlier database in this run.
-  if [ "$_rd_kind" = "restore" ]; then _rd_root_check="not run"; fi
-  _rd_parsed=false
-  if [ -n "${flatten_commit:-}" ]; then _rd_parsed=true; fi
-  _rd_tables=$(printf '%s %s' "${verify_counts_gain_drift_tables:-}" "${verify_counts_same_count_drift_tables:-}" | tr -s ' ' | sed -e 's/^ //' -e 's/ $//')
-  _rd_line=$(printf '{"ts":"%s","db":"%s","kind":"%s","path":"%s","outcome":"%s","preflight_head":"%s","pre_reset_head_sampled":"%s","flatten_head":"%s","flatten_commit_parsed":%s,"committed_root_check":"%s","drift_tables":"%s"}' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(json_text "$_rd_db")" "$_rd_kind" "$(json_text "$_rd_path")" "$(json_text "$_rd_outcome")" \
-    "$(json_text "${head:-}")" "$(json_text "${head_before_reset:-}")" "$(json_text "${flatten_head:-}")" "$_rd_parsed" \
-    "$(json_text "$_rd_root_check")" "$(json_text "$_rd_tables")")
-  gc event emit "dolt.compact.$_rd_kind" --actor controller \
-    --message "db=$_rd_db kind=$_rd_kind path=$_rd_path outcome=$_rd_outcome" >/dev/null 2>&1 || \
-    printf 'compact: db=%s WARN: dolt.compact.%s event not emitted\n' "$_rd_db" "$_rd_kind" >&2
-  if ! { mkdir -p "$PACK_STATE_DIR" && printf '%s\n' "$_rd_line" >> "$compact_decisions_file"; } 2>/dev/null; then
-    printf 'compact: db=%s WARN: decision record not written to %s (kind=%s path=%s outcome=%s); the decision stands\n' \
-      "$_rd_db" "$compact_decisions_file" "$_rd_kind" "$_rd_path" "$_rd_outcome" >&2
-    return 0
+  if [ "$_rd_kind" = "restore" ]; then
+    # A restore runs before any proof.
+    _rd_root_check="not run"
+    _rd_tables=""
+  else
+    _rd_tables=$(printf '%s\n' ${verify_counts_gain_drift_tables:-} ${verify_counts_same_count_drift_tables:-} \
+      ${verify_counts_decrease_tables:-} ${db_root_drift_proven_tables:-} ${db_root_drift_first_committed_tables:-} \
+      ${db_root_drift_dropped_ignored_tables:-} 2>/dev/null | sort -u 2>/dev/null | tr '\n' ' ' 2>/dev/null) || _rd_tables="unknown"
+    _rd_tables=$(printf '%s' "$_rd_tables" | sed -e 's/^ *//' -e 's/ *$//') || _rd_tables="unknown"
   fi
-  _rd_count=$(wc -l < "$compact_decisions_file" 2>/dev/null | tr -d ' ') || _rd_count=0
-  if [ "${_rd_count:-0}" -gt "$compact_decisions_max" ] 2>/dev/null; then
-    _rd_tmp=$(mktemp "$PACK_STATE_DIR/compact-decisions.XXXXXX" 2>/dev/null) || return 0
-    if tail -n "$compact_decisions_max" "$compact_decisions_file" > "$_rd_tmp" 2>/dev/null; then
-      mv -f "$_rd_tmp" "$compact_decisions_file" 2>/dev/null || rm -f "$_rd_tmp"
-    else
-      rm -f "$_rd_tmp"
+  _rd_parsed=false
+  if [ -n "${flatten_commit:-}" ]; then
+    _rd_parsed=true
+  fi
+  _rd_ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || _rd_ts=""
+  [ -n "$_rd_ts" ] || _rd_ts="unknown"
+  _rd_preflight="${head:-}"
+  [ -n "$_rd_preflight" ] || _rd_preflight="unknown"
+  _rd_prereset="${head_before_reset:-}"
+  [ -n "$_rd_prereset" ] || _rd_prereset="unknown"
+  _rd_fhead="${flatten_head:-}"
+  [ -n "$_rd_fhead" ] || _rd_fhead="unknown"
+
+  gc event emit "dolt.compact.$_rd_kind" --actor controller \
+    --message "db=$_rd_db kind=$_rd_kind path=$_rd_path outcome=$_rd_outcome preflight_head=$_rd_preflight pre_reset_head_sampled=$_rd_prereset flatten_head=$_rd_fhead flatten_commit_parsed=$_rd_parsed committed_root_check=[$_rd_root_check] drift_tables=[$_rd_tables] ts=$_rd_ts" \
+    >/dev/null 2>&1 || \
+    printf 'compact: db=%s WARN: dolt.compact.%s event not emitted (path=%s outcome=%s)\n' "$_rd_db" "$_rd_kind" "$_rd_path" "$_rd_outcome" >&2
+
+  _rd_line=$(printf '{"ts":"%s","db":"%s","kind":"%s","path":"%s","outcome":"%s","preflight_head":"%s","pre_reset_head_sampled":"%s","flatten_head":"%s","flatten_commit_parsed":%s,"committed_root_check":"%s","drift_tables":"%s"}' \
+    "$_rd_ts" "$(json_text "$_rd_db")" "$_rd_kind" "$(json_text "$_rd_path")" "$(json_text "$_rd_outcome")" \
+    "$(json_text "$_rd_preflight")" "$(json_text "$_rd_prereset")" "$(json_text "$_rd_fhead")" "$_rd_parsed" \
+    "$(json_text "$_rd_root_check")" "$(json_text "$_rd_tables")" 2>/dev/null) || _rd_line=""
+  case "$_rd_line" in
+    '{"ts":'*'"}') ;;
+    *)
+      printf 'compact: db=%s WARN: decision record not written (could not format it; kind=%s path=%s outcome=%s); the decision stands\n' \
+        "$_rd_db" "$_rd_kind" "$_rd_path" "$_rd_outcome" >&2
+      return 0
+      ;;
+  esac
+
+  _rd_rc=0
+  (
+    set +e
+    _rd_lock="$compact_decisions_file.lock"
+    mkdir -p "$PACK_STATE_DIR" || exit 3
+    if [ -e "$compact_decisions_file" ] && [ ! -f "$compact_decisions_file" ]; then
+      exit 4
     fi
+    _rd_tries=0
+    _rd_broke=0
+    until mkdir "$_rd_lock" 2>/dev/null; do
+      _rd_tries=$((_rd_tries + 1))
+      if [ "$_rd_tries" -ge 10 ]; then
+        # A lock left by a run that died: older than 10 minutes is stale. Break
+        # it once.
+        if [ "$_rd_broke" -eq 0 ] && [ -n "$(find "$_rd_lock" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then
+          rmdir "$_rd_lock" 2>/dev/null
+          _rd_broke=1
+          _rd_tries=0
+          continue
+        fi
+        exit 5
+      fi
+      sleep 1
+    done
+    trap 'rmdir "$_rd_lock" 2>/dev/null' EXIT
+    _rd_tmp=$(mktemp "$compact_decisions_file.XXXXXX") || exit 6
+    if ! {
+      if [ -f "$compact_decisions_file" ]; then
+        tail -n "$((compact_decisions_max - 1))" "$compact_decisions_file" || exit 7
+      fi
+      printf '%s\n' "$_rd_line"
+    } > "$_rd_tmp"; then
+      rm -f "$_rd_tmp"
+      exit 7
+    fi
+    if ! mv -f "$_rd_tmp" "$compact_decisions_file"; then
+      rm -f "$_rd_tmp"
+      exit 8
+    fi
+    exit 0
+  ) 2>/dev/null || _rd_rc=$?
+  if [ "$_rd_rc" -ne 0 ]; then
+    case "$_rd_rc" in
+      3) _rd_why="cannot create $PACK_STATE_DIR" ;;
+      4) _rd_why="$compact_decisions_file is not a regular file" ;;
+      5) _rd_why="its lock is held" ;;
+      6) _rd_why="cannot create a temp file" ;;
+      7) _rd_why="cannot write the temp file" ;;
+      8) _rd_why="cannot replace the ledger" ;;
+      *) _rd_why="the writer ended with status $_rd_rc" ;;
+    esac
+    printf 'compact: db=%s WARN: decision record not written to %s (%s; kind=%s path=%s outcome=%s); the decision stands\n' \
+      "$_rd_db" "$compact_decisions_file" "$_rd_why" "$_rd_kind" "$_rd_path" "$_rd_outcome" >&2
   fi
   return 0
 }
@@ -3059,6 +3139,7 @@ flatten_database() {
   verify_counts_saw_gain=0
   verify_counts_saw_gain_hash_drift=0
   verify_counts_gain_drift_tables=""
+  verify_counts_decrease_tables=""
   verify_counts_saw_row_decrease=0
   verify_counts_saw_decrease_hash_drift=0
   verify_counts_saw_same_count_hash_drift=0
@@ -3078,6 +3159,11 @@ flatten_database() {
   writer_race_detected=0
   preflight_excluded_tables=""
   defer_path=""
+  # The committed-root proof sets these per call; clear them so a database
+  # it never ran on does not record an earlier one's tables.
+  db_root_drift_proven_tables=""
+  db_root_drift_first_committed_tables=""
+  db_root_drift_dropped_ignored_tables=""
 
   if [ -n "$only_dbs" ]; then
     case ",$only_dbs," in
