@@ -1459,8 +1459,8 @@ parse_reset_snapshot() {
 # flatten_matches_reset_snapshot DB FLATTEN_COMMIT PREFLIGHT SNAPSHOT —
 # succeed only when the flatten commit holds, for every table in PREFLIGHT,
 # exactly the value hash SNAPSHOT recorded for it in the working set just
-# before DOLT_RESET. That proves the flatten committed what it was given, so
-# drift against the older pre-flight snapshot was written in between. Fails
+# before DOLT_RESET: the flatten commit equals the working set at that read.
+# It says nothing about a write made after the read (see the call site). Fails
 # closed: no flatten commit (reads would be live, not pinned), a snapshot
 # that does not name every pre-flight table exactly once, an empty or failed
 # hash probe, or any table whose flatten hash differs. Sets
@@ -1540,7 +1540,7 @@ diff_stat_preserved_tables() {
     rm -f "$stat_tmp"
     return 1
   fi
-  drift_tables=$(awk 'NR>=4 && /^\|/ {gsub(/^\| | \|$/, ""); gsub(/ /, ""); if ($0 != "") print}' "$stat_tmp")
+  drift_tables=$(awk 'NR>=4 && /^\|/ {gsub(/^\| | \|$/, ""); sub(/^ +/, ""); sub(/ +$/, ""); gsub(/ /, "?"); if ($0 != "") print}' "$stat_tmp")
   rm -f "$stat_tmp"
   [ -n "$drift_tables" ] || return 1
   for stat_t in $drift_tables; do
@@ -1629,7 +1629,7 @@ db_root_drift_within_verified_tables() {
     return 1
   fi
   rm -f "$stat_err_tmp"
-  drift_tables=$(awk 'NR>=4 && /^\|/ {gsub(/^\| | \|$/, ""); gsub(/ /, ""); if ($0 != "") print}' "$stat_tmp")
+  drift_tables=$(awk 'NR>=4 && /^\|/ {gsub(/^\| | \|$/, ""); sub(/^ +/, ""); sub(/ +$/, ""); gsub(/ /, "?"); if ($0 != "") print}' "$stat_tmp")
   rm -f "$stat_tmp"
   if [ -z "$drift_tables" ]; then
     printf 'compact: db=%s committed-root drift probe returned empty DOLT_DIFF_STAT(%s..%s) — quarantine\n' \
@@ -1646,7 +1646,9 @@ db_root_drift_within_verified_tables() {
       drift_unproven_tables="$drift_unproven_tables $drift_t (invalid name)"
       continue
     fi
-    if awk -v t="$drift_t" '$1 == t {found=1} END {exit !found}' "$preflight_file"; then
+    # String comparison: awk compares numeric-looking names numerically ("01"
+    # would match a verified "1").
+    if awk -v t="$drift_t" '("x" $1) == ("x" t) {found=1} END {exit !found}' "$preflight_file"; then
       drift_verified_tables="$drift_verified_tables $drift_t"
       continue
     fi
