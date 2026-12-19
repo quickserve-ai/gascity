@@ -288,24 +288,48 @@ func TestCompactScriptRealDoltWriterBeforeResetDoesNotHideALostTable(t *testing.
 	if err != nil {
 		t.Skipf("dolt not found: %v", err)
 	}
-	shimDir := flattenWindowShim(t, realDolt)
-	cityPath, dataDir, port := setupFlattenWindowDB(t, realDolt)
-	doltServerQueryForCompactTest(t, realDolt, port,
-		"CREATE TABLE extra (id int primary key); INSERT INTO extra VALUES (1), (2); CALL DOLT_COMMIT('-Am', 'seed extra');")
-	doltServerQueryForCompactTest(t, realDolt, port, "DROP TABLE extra")
-	out, err := runFlattenWindowCompact(t, realDolt, shimDir, cityPath, dataDir, port,
-		"GC_TEST_BEFORE_FLATTEN_SQL=UPDATE beads SET name = 'written' WHERE id = 2;")
-	assertShimSideSQLRan(t, shimDir, "before.done", out)
-	if err == nil {
-		t.Fatalf("compact succeeded although the flatten commit lost a committed table:\n%s", out)
+	cases := []struct {
+		name, seed, drop, write, lost string
+	}{
+		{
+			name:  "dropped table",
+			seed:  "CREATE TABLE extra (id int primary key); INSERT INTO extra VALUES (1), (2); CALL DOLT_COMMIT('-Am', 'seed extra');",
+			drop:  "DROP TABLE extra",
+			write: "UPDATE beads SET name = 'written' WHERE id = 2;",
+			lost:  "extra",
+		},
+		{
+			// awk compares numeric-looking names numerically: a lost "01" must not pass as the verified "1"
+			// (GPT-6.2 Astra on #401).
+			name:  "dropped table whose name equals a verified one as a number",
+			seed:  "CREATE TABLE `01` (id int primary key); CREATE TABLE `1` (id int primary key, v int); INSERT INTO `01` VALUES (1), (2); INSERT INTO `1` VALUES (1, 1); CALL DOLT_COMMIT('-Am', 'seed 01 and 1');",
+			drop:  "DROP TABLE `01`",
+			write: "UPDATE `1` SET v = 2 WHERE id = 1;",
+			lost:  "01",
+		},
 	}
-	marker := filepath.Join(cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	check := compactMarkerValue(t, marker, "reset_snapshot_check")
-	if !strings.HasPrefix(check, "matched, but the committed root also changed outside the verified tables") || !strings.Contains(check, "extra") {
-		t.Fatalf("reset_snapshot_check = %q, want the committed-root refusal naming extra\n%s", check, out)
-	}
-	if strings.Contains(out, "running DOLT_GC --full") {
-		t.Fatalf("full GC must not run after the flatten lost a table:\n%s", out)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			shimDir := flattenWindowShim(t, realDolt)
+			cityPath, dataDir, port := setupFlattenWindowDB(t, realDolt)
+			doltServerQueryForCompactTest(t, realDolt, port, tc.seed)
+			doltServerQueryForCompactTest(t, realDolt, port, tc.drop)
+			out, err := runFlattenWindowCompact(t, realDolt, shimDir, cityPath, dataDir, port,
+				"GC_TEST_BEFORE_FLATTEN_SQL="+tc.write)
+			assertShimSideSQLRan(t, shimDir, "before.done", out)
+			if err == nil {
+				t.Fatalf("compact succeeded although the flatten commit lost a committed table:\n%s", out)
+			}
+			marker := filepath.Join(cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
+			check := compactMarkerValue(t, marker, "reset_snapshot_check")
+			want := "matched, but the committed root also changed outside the verified tables: [" + tc.lost + " (outside verified set)]"
+			if check != want {
+				t.Fatalf("reset_snapshot_check = %q, want %q\n%s", check, want, out)
+			}
+			if strings.Contains(out, "running DOLT_GC --full") {
+				t.Fatalf("full GC must not run after the flatten lost a table:\n%s", out)
+			}
+		})
 	}
 }
 
