@@ -1391,6 +1391,16 @@ case "$query" in
     fi
     # Writer-race defers require the committed-root proof (ga-1b7c5u): the
     # drift names the verified table, unless a test names its own tables.
+    # Only for a proof between two different commits: a guard that compared
+    # a commit with itself must not get the answer it wants.
+    ds_from=$(printf '%%s' "$query" | sed -n "s/.*DOLT_DIFF_STAT('\([^']*\)', '\([^']*\)').*/\1/p")
+    ds_to=$(printf '%%s' "$query" | sed -n "s/.*DOLT_DIFF_STAT('\([^']*\)', '\([^']*\)').*/\2/p")
+    if [ -n "${GC_FAKE_DOLT_DIFF_STAT_TABLES:-}" ] || [ "$mode" = "writer_race_during_verify" ] || [ "$mode" = "writer_race_db_hash_empty_pre_probe" ] || [ "$mode" = "writer_race_after_postverify_before_db_hash" ] || [ "$mode" = "writer_race_db_hash_during_verify" ] || [ "$mode" = "remote_writer_race_before_flatten" ] || [ "$mode" = "writer_race_before_flatten" ] || [ "$mode" = "writer_race_same_count_hash_drift_only" ] || [ "$mode" = "row_count_decreases_with_writer_race" ] || [ "$mode" = "same_count_hash_drift_with_writer_race" ]; then
+      if [ -z "$ds_from" ] || [ -z "$ds_to" ] || [ "$ds_from" = "$ds_to" ]; then
+        printf 'DOLT_DIFF_STAT must compare two different commits: %%s\n' "$query" >&2
+        exit 65
+      fi
+    fi
     if [ -n "${GC_FAKE_DOLT_DIFF_STAT_TABLES:-}" ]; then
       # Word splitting is the point: one cell per listed table.
       print_cells $GC_FAKE_DOLT_DIFF_STAT_TABLES
@@ -6770,6 +6780,9 @@ func TestCompactScriptWriterRaceDefersRequireCommittedRootProof(t *testing.T) {
 			quarantine := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
 			if _, statErr := os.Stat(quarantine); statErr != nil {
 				t.Fatalf("expected a quarantine marker: %v\n%s", statErr, out)
+			}
+			if got := compactMarkerValue(t, quarantine, "committed_root_check"); !strings.Contains(got, "ghost_table (outside verified set)") {
+				t.Fatalf("the quarantine marker must record the unproven table, got committed_root_check=%q\n%s", got, out)
 			}
 			pendingGC := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-pending-gc", "beads")
 			if _, statErr := os.Stat(pendingGC); !os.IsNotExist(statErr) {
