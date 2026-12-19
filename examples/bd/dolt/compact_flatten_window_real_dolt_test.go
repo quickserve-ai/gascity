@@ -387,8 +387,47 @@ func TestCompactScriptRealDoltAbsorbedInsertDoesNotHideALostTable(t *testing.T) 
 	if check != want {
 		t.Fatalf("reset_snapshot_check = %q, want %q\n%s", check, want, out)
 	}
+	if got := compactMarkerValue(t, marker, "committed_root_check"); got != "unproven: extra (outside verified set)" {
+		t.Fatalf("committed_root_check = %q, want the lost table\n%s", got, out)
+	}
 	if strings.Contains(out, "running DOLT_GC --full") {
 		t.Fatalf("full GC must not run after the flatten lost a table:\n%s", out)
+	}
+}
+
+// An uncommitted DELETE undone before the reset leaves the flatten commit's
+// root equal to the pre-flight head's, so DOLT_DIFF_STAT between them is
+// empty. Preflight read the working set without the row, so verification sees
+// a gain, and the absorbed-writer path admits it. An empty diff with equal
+// committed-root value hashes means nothing committed changed: it must still
+// defer, not quarantine (GPT-6.2 Astra on #402).
+func TestCompactScriptRealDoltRestoredRowWithUnchangedRootStillDefers(t *testing.T) {
+	realDolt, err := exec.LookPath("dolt")
+	if err != nil {
+		t.Skipf("dolt not found: %v", err)
+	}
+	shimDir := flattenWindowShim(t, realDolt)
+	cityPath, dataDir, port := setupFlattenWindowDB(t, realDolt)
+	doltServerQueryForCompactTest(t, realDolt, port, "DELETE FROM beads WHERE id = 3")
+	out, err := runFlattenWindowCompact(t, realDolt, shimDir, cityPath, dataDir, port,
+		"GC_TEST_BEFORE_FLATTEN_SQL=INSERT INTO beads VALUES (3, 'third');")
+	assertShimSideSQLRan(t, shimDir, "before.done", out)
+	marker := filepath.Join(cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
+	if _, statErr := os.Stat(marker); statErr == nil {
+		data, _ := os.ReadFile(marker)
+		t.Fatalf("an unchanged committed root quarantined the database:\nmarker:\n%s\noutput:\n%s", data, out)
+	}
+	if err != nil {
+		t.Fatalf("compact failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "committed root unchanged between") {
+		t.Fatalf("the committed-root proof should pass on equal roots:\n%s", out)
+	}
+	if !strings.Contains(out, "absorbed-writer race), not corruption; deferring") {
+		t.Fatalf("the restored row should defer through the absorbed-writer path:\n%s", out)
+	}
+	if rows := doltServerQueryForCompactTest(t, realDolt, port, "SELECT COUNT(*) FROM beads AS OF 'HEAD'"); len(rows) != 1 || rows[0] != "3" {
+		t.Fatalf("the flatten commit should hold all three rows: got %q\n%s", rows, out)
 	}
 }
 
