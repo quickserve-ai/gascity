@@ -13,57 +13,67 @@ import (
 )
 
 // TestRecoverRunningPendingCreate_BuildFailResidueMatchesStore pins the WI-6 R4
-// residue-coherence contract on the buildPreparedStart-ERROR abort path. When a
-// pending-create recovery rebuilds the prepared start, buildPreparedStart persists a
-// stale-resume started_config_hash clear ("") and THEN aborts (fork + wake_mode=fresh
-// fails loud, Q2). The abort residue recoverRunningPendingCreate returns must fold the
-// store-coherent cleared hash — pre-R4 the raw-bead mirror carried it; post-R4 the
-// threaded post-mutation Info carries it. If the residue instead carried the stale
-// pre-prep "deadbeef", the same-tick config-drift gate would read a non-empty hash and
-// resetConfiguredNamedSessionForConfigDrift would write it back over the store's clear
-// (#127-class drift). This FAILS against pendingCreateResidueFold(info) and PASSES
-// against pendingCreateResidueFold(partialInfo).
+// residue-coherence contract on the buildPreparedStart-ERROR abort path: the residue
+// recoverRunningPendingCreate returns carries the started_config_hash the store holds,
+// so the same-tick config-drift gate never reads a hash the store does not have
+// (#127-class drift). The rebuild aborts here on fork + wake_mode=fresh (Q2), which
+// needs a row with no committed start. It used to be reached from a committed row too,
+// by way of the stale-resume clear; an adopted runtime's row is never cleared
+// (ga-b6v4xy), so the second test below holds that half.
 func TestRecoverRunningPendingCreate_BuildFailResidueMatchesStore(t *testing.T) {
-	testCity := t.TempDir()
-	const parentSID = "brain-xyz"
-	candidate, cfg, store := newForkSessionCandidate(t, forkClaude(), parentSID, "fresh")
-	if candidate.info.StartedConfigHash != "deadbeef" {
-		t.Fatalf("fixture started_config_hash = %q, want deadbeef (the pre-prep value)", candidate.info.StartedConfigHash)
+	candidate, cfg, store := newForkSessionCandidate(t, forkClaude(), "brain-xyz", "fresh")
+	if err := store.SetMetadata(candidate.info.ID, "started_config_hash", ""); err != nil {
+		t.Fatal(err)
 	}
+	candidate.info.StartedConfigHash = ""
+	transcriptReadsAbsent(t)
+	key := candidate.info.SessionKey
 
-	// The session's own keyed transcript is stale (gone), so buildPreparedStart's
-	// pre-flight guard fires clearStaleResumeKeyMetadata (persisting started_config_hash="")
-	// before validateForkLaunch aborts on fork + wake_mode=fresh.
-	prevProbe := staleResumeKeyProbe
-	staleResumeKeyProbe = func(_ []string, _, _, _ string) (present, probeable bool) { return false, true }
-	t.Cleanup(func() { staleResumeKeyProbe = prevProbe })
-
-	ok, residue := recoverRunningPendingCreate(testCity, candidate.info, candidate.tp, cfg, store, nil, clock.Real{}, io.Discard, nil)
+	ok, residue := recoverRunningPendingCreate(t.TempDir(), candidate.info, candidate.tp, cfg, store, nil, clock.Real{}, io.Discard, nil)
 	if ok {
 		t.Fatal("recoverRunningPendingCreate ok=true; want false (buildPreparedStart errors on fork + wake_mode=fresh)")
 	}
-
-	// The store already holds the cleared hash: clearStaleResumeKeyMetadata persisted it
-	// before buildPreparedStart aborted.
 	got, err := store.Get(candidate.info.ID)
 	if err != nil {
 		t.Fatalf("store.Get: %v", err)
 	}
-	if got.Metadata["started_config_hash"] != "" {
-		t.Fatalf("store started_config_hash = %q, want cleared %q", got.Metadata["started_config_hash"], "")
+	if v, present := residue["started_config_hash"]; !present || v != got.Metadata["started_config_hash"] || v != "" {
+		t.Fatalf("residue started_config_hash = %q (present=%v), store %q; want both empty", v, present, got.Metadata["started_config_hash"])
 	}
+	if got.Metadata["session_key"] != key {
+		t.Fatalf("session_key = %q after an aborted recovery, want %q untouched", got.Metadata["session_key"], key)
+	}
+}
 
-	// The abort residue must match the store, not the stale pre-prep hash.
-	if v, present := residue["started_config_hash"]; !present || v != "" {
-		t.Fatalf("residue started_config_hash = %q (present=%v), want %q to match the store the clear persisted", v, present, "")
+// TestRecoverRunningPendingCreate_CommittedForkKeepsItsHashAndKey: a running warm arm
+// whose own transcript the current roots cannot see is adopted as it is. The stale-resume
+// clear would have emptied its hash and key, and then failed the fork check (ga-b6v4xy).
+func TestRecoverRunningPendingCreate_CommittedForkKeepsItsHashAndKey(t *testing.T) {
+	candidate, cfg, store := newForkSessionCandidate(t, forkClaude(), "brain-xyz", "fresh")
+	if candidate.info.StartedConfigHash != "deadbeef" || candidate.info.SessionKey == "" {
+		t.Fatalf("fixture hash %q, key %q; want a committed start with a key", candidate.info.StartedConfigHash, candidate.info.SessionKey)
 	}
+	transcriptReadsAbsent(t)
+	key := candidate.info.SessionKey
 
-	// The reconciler folds the residue onto its infoByID snapshot; the folded twin must
-	// carry StartedConfigHash="" so the same-tick config-drift gate skips (#127).
-	folded := candidate.info.ApplyPatch(residue)
-	if folded.StartedConfigHash != "" {
-		t.Fatalf("folded snapshot StartedConfigHash = %q, want %q (same-tick config-drift gate must skip)", folded.StartedConfigHash, "")
+	if ok, _ := recoverRunningPendingCreate(t.TempDir(), candidate.info, candidate.tp, cfg, store, nil, clock.Real{}, io.Discard, nil); !ok {
+		t.Fatal("recovery did not heal a running warm arm")
 	}
+	got, err := store.Get(candidate.info.ID)
+	if err != nil {
+		t.Fatalf("store.Get: %v", err)
+	}
+	if got.Metadata["session_key"] != key || got.Metadata["started_config_hash"] == "" {
+		t.Fatalf("session_key %q, started_config_hash %q; want %q kept and a committed hash", got.Metadata["session_key"], got.Metadata["started_config_hash"], key)
+	}
+}
+
+// transcriptReadsAbsent makes the stale-resume probe read every keyed transcript as gone.
+func transcriptReadsAbsent(t *testing.T) {
+	t.Helper()
+	prev := staleResumeKeyProbe
+	staleResumeKeyProbe = func(_ []string, _, _, _ string) (present, probeable bool) { return false, true }
+	t.Cleanup(func() { staleResumeKeyProbe = prev })
 }
 
 // forkClaude is a resolved provider with full fork support, mirroring the
