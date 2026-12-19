@@ -278,6 +278,37 @@ func TestCompactScriptRealDoltWriterBeforeResetIsAbsorbedNotQuarantined(t *testi
 	}
 }
 
+// The reset-time match covers only the verified tables. A committed table
+// missing from the working set at preflight (here: dropped, uncommitted) is
+// outside them, and the flatten commit loses it. A writer between preflight
+// and the reset must not turn that into a defer: the committed-root proof
+// still has to pass, so the run quarantines and names the table.
+func TestCompactScriptRealDoltWriterBeforeResetDoesNotHideALostTable(t *testing.T) {
+	realDolt, err := exec.LookPath("dolt")
+	if err != nil {
+		t.Skipf("dolt not found: %v", err)
+	}
+	shimDir := flattenWindowShim(t, realDolt)
+	cityPath, dataDir, port := setupFlattenWindowDB(t, realDolt)
+	doltServerQueryForCompactTest(t, realDolt, port,
+		"CREATE TABLE extra (id int primary key); INSERT INTO extra VALUES (1), (2); CALL DOLT_COMMIT('-Am', 'seed extra');")
+	doltServerQueryForCompactTest(t, realDolt, port, "DROP TABLE extra")
+	out, err := runFlattenWindowCompact(t, realDolt, shimDir, cityPath, dataDir, port,
+		"GC_TEST_BEFORE_FLATTEN_SQL=UPDATE beads SET name = 'written' WHERE id = 2;")
+	assertShimSideSQLRan(t, shimDir, "before.done", out)
+	if err == nil {
+		t.Fatalf("compact succeeded although the flatten commit lost a committed table:\n%s", out)
+	}
+	marker := filepath.Join(cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
+	check := compactMarkerValue(t, marker, "reset_snapshot_check")
+	if !strings.HasPrefix(check, "matched, but the committed root also changed outside the verified tables") || !strings.Contains(check, "extra") {
+		t.Fatalf("reset_snapshot_check = %q, want the committed-root refusal naming extra\n%s", check, out)
+	}
+	if strings.Contains(out, "running DOLT_GC --full") {
+		t.Fatalf("full GC must not run after the flatten lost a table:\n%s", out)
+	}
+}
+
 // Controls: a content change made inside the flatten call, after the
 // reset-time snapshot read and before DOLT_RESET (the stand-in for a flatten
 // that rewrote a row), differs from everything the script read. It must
