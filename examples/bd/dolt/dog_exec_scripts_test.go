@@ -1425,6 +1425,13 @@ case "$query" in
     # The restore after a failed flatten: a soft reset with no commit
     # (the flatten itself soft-resets and then commits).
     if [[ "$query" == *"--soft"* && "$query" != *"DOLT_COMMIT"* ]]; then
+      if [ "$mode" = "commit_failure_after_reset_restore_fails" ]; then
+        printf 'restore reset rejected\n' >&2
+        exit 45
+      fi
+      if [ "$mode" = "commit_failure_after_reset_restore_noop" ]; then
+        exit 0
+      fi
       set_head headcommit
       exit 0
     fi
@@ -1432,7 +1439,7 @@ case "$query" in
       printf 'reset exploded\n' >&2
       exit 44
     fi
-    if [ "$mode" = "commit_failure_after_reset" ]; then
+    if [ "$mode" = "commit_failure_after_reset" ] || [ "$mode" = "commit_failure_after_reset_restore_fails" ] || [ "$mode" = "commit_failure_after_reset_restore_noop" ]; then
       set_head rootcommit
       printf 'commit rejected after reset\n' >&2
       exit 44

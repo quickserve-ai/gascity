@@ -1939,22 +1939,29 @@ json_text() {
 # compact_decisions_max - 1 lines plus the new one, into a temp file in the
 # same directory, then mv) under a mkdir lock on the ledger path, inside a
 # subshell, so a signal or a full disk costs only this record and never leaves
-# a partial line. Every failure is one stderr warning.
+# a partial line. A lock is released only by the writer that took it, never by
+# age: a busy lock skips the ledger line, and the event still carries the
+# record. Every failure is one stderr warning.
 record_compact_decision() {
   _rd_db="$1"
   _rd_kind="$2"
   _rd_path="$3"
   _rd_outcome="$4"
   _rd_root_check="${db_root_drift_result:-not run}"
+  _rd_tables=""
   if [ "$_rd_kind" = "restore" ]; then
     # A restore runs before any proof.
     _rd_root_check="not run"
-    _rd_tables=""
   else
-    _rd_tables=$(printf '%s\n' ${verify_counts_gain_drift_tables:-} ${verify_counts_same_count_drift_tables:-} \
+    _rd_sorted=""
+    if _rd_sorted=$(printf '%s\n' ${verify_counts_gain_drift_tables:-} ${verify_counts_same_count_drift_tables:-} \
       ${verify_counts_decrease_tables:-} ${db_root_drift_proven_tables:-} ${db_root_drift_first_committed_tables:-} \
-      ${db_root_drift_dropped_ignored_tables:-} 2>/dev/null | sort -u 2>/dev/null | tr '\n' ' ' 2>/dev/null) || _rd_tables="unknown"
-    _rd_tables=$(printf '%s' "$_rd_tables" | sed -e 's/^ *//' -e 's/ *$//') || _rd_tables="unknown"
+      ${db_root_drift_dropped_ignored_tables:-} | sort -u 2>/dev/null); then
+      _rd_tables=$(printf '%s' "$_rd_sorted" | tr '\n' ' ' 2>/dev/null) || _rd_tables="unknown"
+      _rd_tables=${_rd_tables% }
+    else
+      _rd_tables="unknown"
+    fi
   fi
   _rd_parsed=false
   if [ -n "${flatten_commit:-}" ]; then
@@ -1969,78 +1976,73 @@ record_compact_decision() {
   _rd_fhead="${flatten_head:-}"
   [ -n "$_rd_fhead" ] || _rd_fhead="unknown"
 
+  # The event goes first and carries every field, so the evidence survives
+  # even when the ledger line cannot be written.
   gc event emit "dolt.compact.$_rd_kind" --actor controller \
     --message "db=$_rd_db kind=$_rd_kind path=$_rd_path outcome=$_rd_outcome preflight_head=$_rd_preflight pre_reset_head_sampled=$_rd_prereset flatten_head=$_rd_fhead flatten_commit_parsed=$_rd_parsed committed_root_check=[$_rd_root_check] drift_tables=[$_rd_tables] ts=$_rd_ts" \
     >/dev/null 2>&1 || \
-    printf 'compact: db=%s WARN: dolt.compact.%s event not emitted (path=%s outcome=%s)\n' "$_rd_db" "$_rd_kind" "$_rd_path" "$_rd_outcome" >&2
+    printf 'compact: db=%s WARN: dolt.compact.%s event not emitted (path=%s outcome=%s)\n' "$_rd_db" "$_rd_kind" "$_rd_path" "$_rd_outcome" >&2 || true
 
-  _rd_line=$(printf '{"ts":"%s","db":"%s","kind":"%s","path":"%s","outcome":"%s","preflight_head":"%s","pre_reset_head_sampled":"%s","flatten_head":"%s","flatten_commit_parsed":%s,"committed_root_check":"%s","drift_tables":"%s"}' \
-    "$_rd_ts" "$(json_text "$_rd_db")" "$_rd_kind" "$(json_text "$_rd_path")" "$(json_text "$_rd_outcome")" \
-    "$(json_text "$_rd_preflight")" "$(json_text "$_rd_prereset")" "$(json_text "$_rd_fhead")" "$_rd_parsed" \
-    "$(json_text "$_rd_root_check")" "$(json_text "$_rd_tables")" 2>/dev/null) || _rd_line=""
-  case "$_rd_line" in
-    '{"ts":'*'"}') ;;
-    *)
-      printf 'compact: db=%s WARN: decision record not written (could not format it; kind=%s path=%s outcome=%s); the decision stands\n' \
-        "$_rd_db" "$_rd_kind" "$_rd_path" "$_rd_outcome" >&2
-      return 0
-      ;;
-  esac
+  # Each value is escaped in its own step, so a failed escape is seen, not
+  # written as an empty field.
+  _rd_fail=""
+  _rd_j_db=$(json_text "$_rd_db") || _rd_fail=1
+  _rd_j_path=$(json_text "$_rd_path") || _rd_fail=1
+  _rd_j_outcome=$(json_text "$_rd_outcome") || _rd_fail=1
+  _rd_j_preflight=$(json_text "$_rd_preflight") || _rd_fail=1
+  _rd_j_prereset=$(json_text "$_rd_prereset") || _rd_fail=1
+  _rd_j_fhead=$(json_text "$_rd_fhead") || _rd_fail=1
+  _rd_j_root=$(json_text "$_rd_root_check") || _rd_fail=1
+  _rd_j_tables=$(json_text "$_rd_tables") || _rd_fail=1
+  if [ -n "$_rd_fail" ] || [ -z "$_rd_j_db" ] || [ -z "$_rd_j_path" ] || [ -z "$_rd_j_outcome" ]; then
+    printf 'compact: db=%s WARN: decision record not written (could not format it; kind=%s path=%s outcome=%s); the decision stands\n' \
+      "$_rd_db" "$_rd_kind" "$_rd_path" "$_rd_outcome" >&2 || true
+    return 0
+  fi
+  _rd_line="{\"ts\":\"$_rd_ts\",\"db\":\"$_rd_j_db\",\"kind\":\"$_rd_kind\",\"path\":\"$_rd_j_path\",\"outcome\":\"$_rd_j_outcome\",\"preflight_head\":\"$_rd_j_preflight\",\"pre_reset_head_sampled\":\"$_rd_j_prereset\",\"flatten_head\":\"$_rd_j_fhead\",\"flatten_commit_parsed\":$_rd_parsed,\"committed_root_check\":\"$_rd_j_root\",\"drift_tables\":\"$_rd_j_tables\"}"
 
   _rd_rc=0
   (
     set +e
     _rd_lock="$compact_decisions_file.lock"
+    _rd_tmp=""
+    _rd_have_lock=0
+    # Installed before the lock is taken: the trap removes the temp file, and
+    # the lock only if this writer took it.
+    trap 'rm -f "$_rd_tmp"; [ "$_rd_have_lock" = 1 ] && rmdir "$_rd_lock"' EXIT
     mkdir -p "$PACK_STATE_DIR" || exit 3
     if [ -e "$compact_decisions_file" ] && [ ! -f "$compact_decisions_file" ]; then
       exit 4
     fi
+    # Never broken by age: a lock is released only by the writer that took it.
     _rd_tries=0
-    _rd_broke=0
     until mkdir "$_rd_lock" 2>/dev/null; do
       _rd_tries=$((_rd_tries + 1))
-      if [ "$_rd_tries" -ge 10 ]; then
-        # A lock left by a run that died: older than 10 minutes is stale. Break
-        # it once.
-        if [ "$_rd_broke" -eq 0 ] && [ -n "$(find "$_rd_lock" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then
-          rmdir "$_rd_lock" 2>/dev/null
-          _rd_broke=1
-          _rd_tries=0
-          continue
-        fi
-        exit 5
-      fi
+      [ "$_rd_tries" -lt 10 ] || exit 5
       sleep 1
     done
-    trap 'rmdir "$_rd_lock" 2>/dev/null' EXIT
+    _rd_have_lock=1
     _rd_tmp=$(mktemp "$compact_decisions_file.XXXXXX") || exit 6
-    if ! {
-      if [ -f "$compact_decisions_file" ]; then
-        tail -n "$((compact_decisions_max - 1))" "$compact_decisions_file" || exit 7
-      fi
-      printf '%s\n' "$_rd_line"
-    } > "$_rd_tmp"; then
-      rm -f "$_rd_tmp"
-      exit 7
+    if [ -f "$compact_decisions_file" ]; then
+      tail -n "$((compact_decisions_max - 1))" "$compact_decisions_file" > "$_rd_tmp" || exit 7
     fi
-    if ! mv -f "$_rd_tmp" "$compact_decisions_file"; then
-      rm -f "$_rd_tmp"
-      exit 8
-    fi
+    printf '%s\n' "$_rd_line" >> "$_rd_tmp" || exit 7
+    mv -f "$_rd_tmp" "$compact_decisions_file" || exit 8
+    _rd_tmp=""
     exit 0
   ) 2>/dev/null || _rd_rc=$?
   if [ "$_rd_rc" -ne 0 ]; then
     case "$_rd_rc" in
       3) _rd_why="cannot create $PACK_STATE_DIR" ;;
       4) _rd_why="$compact_decisions_file is not a regular file" ;;
-      5) _rd_why="its lock is held" ;;
+      5) _rd_why="its lock $compact_decisions_file.lock stayed held for 10s; remove it if no compactor is running" ;;
       6) _rd_why="cannot create a temp file" ;;
       7) _rd_why="cannot write the temp file" ;;
       8) _rd_why="cannot replace the ledger" ;;
       *) _rd_why="the writer ended with status $_rd_rc" ;;
     esac
-    printf 'compact: db=%s WARN: decision record not written to %s (%s; kind=%s path=%s outcome=%s); the decision stands\n' \
-      "$_rd_db" "$compact_decisions_file" "$_rd_why" "$_rd_kind" "$_rd_path" "$_rd_outcome" >&2
+    printf 'compact: db=%s WARN: decision record not written to %s (%s; kind=%s path=%s outcome=%s); the decision stands (the dolt.compact.%s event carries it)\n' \
+      "$_rd_db" "$compact_decisions_file" "$_rd_why" "$_rd_kind" "$_rd_path" "$_rd_outcome" "$_rd_kind" >&2 || true
   fi
   return 0
 }

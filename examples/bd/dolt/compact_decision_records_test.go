@@ -72,6 +72,20 @@ func assertCompactDecisionKeys(t *testing.T, cityPath string) {
 	}
 }
 
+// compactDecisionEventFields is every evidence field a decision event carries
+// after its db, kind, path and outcome.
+var compactDecisionEventFields = []string{" preflight_head=", " pre_reset_head_sampled=", " flatten_head=",
+	" flatten_commit_parsed=", " committed_root_check=[", " drift_tables=[", " ts="}
+
+func assertCompactDecisionEventFields(t *testing.T, event string) {
+	t.Helper()
+	for _, f := range compactDecisionEventFields {
+		if !strings.Contains(event, f) {
+			t.Fatalf("decision event lacks %q:\n%s", strings.TrimSpace(f), event)
+		}
+	}
+}
+
 // compactDecisionEvents is every decision event the run emitted.
 func compactDecisionEvents(t *testing.T, fixture compactScriptFixture) []string {
 	t.Helper()
@@ -142,9 +156,10 @@ func assertCompactDeferRecord(t *testing.T, fixture compactScriptFixture, out, w
 		t.Fatalf("a defer should emit exactly one decision event, got %d: %q", len(events), events)
 	}
 	wantEvent := "gc event emit dolt.compact.defer --actor controller --message db=beads kind=defer path=" + wantPath + " outcome=deferred preflight_head=headcommit "
-	if !strings.HasPrefix(events[0], wantEvent) || !strings.Contains(events[0], " flatten_commit_parsed=") || !strings.Contains(events[0], " drift_tables=[") {
-		t.Fatalf("defer event does not carry the record's evidence:\n got %s\nwant prefix %s", events[0], wantEvent)
+	if !strings.HasPrefix(events[0], wantEvent) {
+		t.Fatalf("defer event does not name the record:\n got %s\nwant prefix %s", events[0], wantEvent)
 	}
+	assertCompactDecisionEventFields(t, events[0])
 }
 
 func assertCompactRestoreRecord(t *testing.T, fixture compactScriptFixture, wantOutcome string) {
@@ -169,6 +184,7 @@ func assertCompactRestoreRecord(t *testing.T, fixture compactScriptFixture, want
 	if len(events) != 1 || !strings.HasPrefix(events[0], want) {
 		t.Fatalf("want exactly one decision event, a restore with outcome %s; got %q", wantOutcome, events)
 	}
+	assertCompactDecisionEventFields(t, events[0])
 }
 
 func TestCompactScriptRecordsFailedFlattenRestore(t *testing.T) {
@@ -245,4 +261,22 @@ func TestCompactScriptDecisionLedgerIsCapped(t *testing.T) {
 		t.Fatalf("the newest line should be this run's record; got %s", lines[1999])
 	}
 	assertCompactDecisionKeys(t, fixture.cityPath)
+}
+
+// The restore's own reset can fail, or report success without moving HEAD;
+// each is recorded as what it is.
+func TestCompactScriptRecordsFailedRestoreOutcomes(t *testing.T) {
+	for mode, want := range map[string]string{
+		"commit_failure_after_reset_restore_fails": "reset-failed",
+		"commit_failure_after_reset_restore_noop":  "verify-failed",
+	} {
+		t.Run(want, func(t *testing.T) {
+			fixture := newCompactScriptFixture(t)
+			out, err := fixture.run(t, mode, "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+			if err == nil {
+				t.Fatalf("compact succeeded despite a failed flatten and a failed restore:\n%s", out)
+			}
+			assertCompactRestoreRecord(t, fixture, want)
+		})
+	}
 }
