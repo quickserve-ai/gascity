@@ -1589,18 +1589,25 @@ diff_stat_preserved_tables() {
 }
 
 # db_root_drift_within_verified_tables — prove a committed-root drift benign.
-# Reached only after per-table verification has PASSED: every verified table's
-# working-set value matches the pre-flight snapshot. The flatten's -Am commits
+# It answers only for the tables OUTSIDE the list it is given; a table on the
+# list is the caller's to vouch for (category 1). The flatten's -Am commits
 # the working set by design, so standing uncommitted changes on a tracked
 # table (e.g. a writer's cursor cell) move the committed root across the
 # flatten with no HEAD movement — indistinguishable from corruption by the
-# aggregate hash alone. DOLT_DIFF_STAT between the pre-flight head and the
-# flatten head names exactly which tables differ; each one must be proven
-# benign in one of two ways:
+# aggregate hash alone. Two probes between <from> and <to> name the tables to
+# account for: DOLT_DIFF_STAT names every table whose rows differ, and
+# DOLT_DIFF_SUMMARY's dropped and renamed rows name every table gone from
+# <to>, which DOLT_DIFF_STAT misses when the table held no rows (fresh Opus
+# on #402). Each named table must be proven benign in one of two ways:
 #
-# 1. Verified: present in the pre-flight file, so its current value is already
-#    proven equal to the pre-flight snapshot and the drift is absorbed
-#    working-set state.
+# 1. Listed: in the file the caller passes. The flatten callers pass the
+#    pre-flight file and vouch for its tables on their own basis: per-table
+#    verification PASSED (value equal to the pre-flight snapshot), an
+#    added-only content diff or the reset-time snapshot match (content
+#    proofs), or, on the HEAD-proven writer-race defers, HEAD movement alone,
+#    which is an inference, not a content proof (inherited; ga-xluyfg). The
+#    quarantine auto-clear passes the tables diff_stat_preserved_tables
+#    proved content-preserved instead.
 # 2. Preflight-excluded (preflight_excluded_tables), which holds both of the
 #    categories preflight_counts drops: a table absent from the committed root
 #    at the pre-flight head, which the -Am first-commits when it is not
@@ -1625,12 +1632,19 @@ diff_stat_preserved_tables() {
 #    What the flatten drops is the table's presence in the committed root --
 #    which is the same thing a flatten does to all history by design.
 #
-# Any other table (system tables such as dolt_schemas), a first-committed
-# table whose diff is not added-only or whose diff probe fails, an empty
-# DOLT_DIFF_STAT, or a DIFF_STAT probe failure fails closed. Exports the full
-# drift-table list in db_root_drift_stat_tables for the quarantine marker,
-# and the tables it could not prove, each with its reason, in
-# db_root_drift_unproven_tables (empty when the probe itself failed).
+# Any other table fails closed: one outside the list (a committed table the
+# flatten lost, or a versioned system table such as dolt_ignore or
+# dolt_schemas that changed), a first-committed table whose diff is not
+# added-only or whose diff probe fails, or an invalid name; so does a
+# DIFF_STAT or DIFF_SUMMARY probe or name-decode failure. An empty DOLT_DIFF_STAT passes only
+# when the committed roots' value hashes at <from> and <to> are read and
+# equal: nothing committed changed, so nothing was lost (an uncommitted
+# delete undone before the reset leaves exactly this; ga-1b7c5u). Otherwise
+# it fails closed. Exports the full drift-table list in
+# db_root_drift_stat_tables for the quarantine marker, the tables it could
+# not prove, each with its reason, in db_root_drift_unproven_tables (empty
+# when the probe itself failed), and one line saying how it ended in
+# db_root_drift_result, which the callers' quarantine markers record.
 db_root_drift_within_verified_tables() {
   db="$1"
   from="$2"
@@ -1641,6 +1655,7 @@ db_root_drift_within_verified_tables() {
   db_root_drift_dropped_ignored_tables=""
   db_root_drift_stat_tables=""
   db_root_drift_unproven_tables=""
+  db_root_drift_result="failed: missing endpoint"
   [ -n "$from" ] && [ -n "$to" ] || return 1
   stat_tmp=$(mktemp)
   stat_err_tmp=$(mktemp)
@@ -1651,15 +1666,57 @@ db_root_drift_within_verified_tables() {
       "$db" "$from" "$to" >&2
     emit_error_file "$db" "$stat_err_tmp"
     rm -f "$stat_tmp" "$stat_err_tmp"
+    db_root_drift_result="failed: DOLT_DIFF_STAT probe failed"
     return 1
   fi
   rm -f "$stat_err_tmp"
-  # Exact names, or "%"-marked invalid ones: see diff_stat_names.
-  drift_tables=$(diff_stat_names "$stat_tmp")
+  # Exact names, or "%"-marked invalid ones: see diff_stat_names. A decode
+  # that fails must not shorten the list a table could be missing from.
+  if ! drift_tables=$(diff_stat_names "$stat_tmp"); then
+    rm -f "$stat_tmp"
+    db_root_drift_result="failed: DOLT_DIFF_STAT names could not be decoded"
+    return 1
+  fi
   rm -f "$stat_tmp"
-  if [ -z "$drift_tables" ]; then
-    printf 'compact: db=%s committed-root drift probe returned empty DOLT_DIFF_STAT(%s..%s) — quarantine\n' \
+  # Tables gone from <to>: DOLT_DIFF_STAT lists no table that held no rows.
+  gone_tmp=$(mktemp)
+  gone_err_tmp=$(mktemp)
+  if ! dolt_query "$db" \
+    "SELECT CONCAT('<', HEX(from_table_name), '>') AS t FROM DOLT_DIFF_SUMMARY('$from', '$to') WHERE diff_type IN ('dropped', 'renamed')" \
+    > "$gone_tmp" 2>"$gone_err_tmp"; then
+    printf 'compact: db=%s committed-root drop probe (DOLT_DIFF_SUMMARY %s..%s) failed\n' \
       "$db" "$from" "$to" >&2
+    emit_error_file "$db" "$gone_err_tmp"
+    rm -f "$gone_tmp" "$gone_err_tmp"
+    db_root_drift_result="failed: DOLT_DIFF_SUMMARY probe failed"
+    return 1
+  fi
+  rm -f "$gone_err_tmp"
+  if ! drift_gone_tables=$(diff_stat_names "$gone_tmp"); then
+    rm -f "$gone_tmp"
+    db_root_drift_result="failed: DOLT_DIFF_SUMMARY names could not be decoded"
+    return 1
+  fi
+  rm -f "$gone_tmp"
+  for drift_g in $drift_gone_tables; do
+    case " $(printf '%s ' $drift_tables)" in
+      *" $drift_g "*) ;;
+      *) drift_tables="$drift_tables
+$drift_g" ;;
+    esac
+  done
+  if [ -z "$drift_tables" ]; then
+    drift_from_hash=$(db_value_hash "$db" "$from" 2>/dev/null) || drift_from_hash=""
+    drift_to_hash=$(db_value_hash "$db" "$to" 2>/dev/null) || drift_to_hash=""
+    if [ -n "$drift_from_hash" ] && [ "$drift_from_hash" = "$drift_to_hash" ]; then
+      printf 'compact: db=%s committed root unchanged between %s and %s (empty DOLT_DIFF_STAT, equal value hashes)\n' \
+        "$db" "$from" "$to" >&2
+      db_root_drift_result="proven: committed root unchanged"
+      return 0
+    fi
+    printf 'compact: db=%s committed-root drift probe returned empty DOLT_DIFF_STAT(%s..%s) and the committed roots do not read equal — quarantine\n' \
+      "$db" "$from" "$to" >&2
+    db_root_drift_result="failed: empty DOLT_DIFF_STAT, committed roots not proven equal"
     return 1
   fi
   drift_verified_tables=""
@@ -1708,11 +1765,13 @@ db_root_drift_within_verified_tables() {
   if [ -n "$drift_unproven_tables" ]; then
     printf 'compact: db=%s committed-root drift includes unproven table(s):%s — quarantine\n' \
       "$db" "$drift_unproven_tables" >&2
+    db_root_drift_result="unproven: $db_root_drift_unproven_tables"
     return 1
   fi
   db_root_drift_proven_tables=${drift_verified_tables# }
   db_root_drift_first_committed_tables=${drift_first_committed_tables# }
   db_root_drift_dropped_ignored_tables=${drift_dropped_ignored_tables# }
+  db_root_drift_result="proven outside the listed tables"
   return 0
 }
 
@@ -3489,6 +3548,10 @@ flatten_database() {
 
   verify_counts_rc=0
   verify_counts "$db" "$preflight_tmp" "$flatten_commit" || verify_counts_rc=$?
+  # Compaction walks every database in one shell process: start each one's
+  # committed-root record afresh, so a quarantine marker never carries the
+  # previous database's result.
+  db_root_drift_result="not run"
 
   # Writer-race gate (local-verify HEAD-stability). A normal MVCC writer (the
   # beads/mail workload) can commit to this db inside the flatten window, which
@@ -3536,13 +3599,25 @@ flatten_database() {
     # additive-only via diff — a concurrent UPDATE). Table-list drift, probe
     # failure, or any case whose specific proof fails still quarantine below
     # unchanged.
+    #
+    # Every one of the four also requires the committed-root proof
+    # (db_root_drift_within_verified_tables, pre-flight head..flatten head) as
+    # its last condition. Each path's own proof speaks only for tables in the
+    # pre-flight file; a committed table missing from the working set at
+    # preflight is outside that file, the flatten commit loses it, and nothing
+    # else on these paths would see it (ga-1b7c5u). A path whose root proof
+    # fails falls through to the reset-time check below, which runs the same
+    # proof and records what it could not prove in the quarantine marker.
+    # (A table created inside the window never reaches these paths: verify's
+    # table-list check reports it and every defer requires that check clean.)
     if [ "$writer_race_detected" = "1" ] && \
        [ "${verify_counts_saw_gain:-0}" = "1" ] && \
        [ "${verify_counts_saw_gain_hash_drift:-0}" = "1" ] && \
        [ "${verify_counts_saw_row_decrease:-0}" != "1" ] && \
        [ "${verify_counts_saw_same_count_hash_drift:-0}" != "1" ] && \
        [ "${verify_counts_saw_table_list_change:-0}" != "1" ] && \
-       [ "${verify_counts_saw_probe_failure:-0}" != "1" ]; then
+       [ "${verify_counts_saw_probe_failure:-0}" != "1" ] && \
+       db_root_drift_within_verified_tables "$db" "$head" "$flatten_head" "$preflight_tmp"; then
       printf 'compact: db=%s writer race detected during flatten (snapshot_HEAD=%s pre_reset_HEAD=%s flatten_HEAD=%s post_verify_HEAD=%s) — table value hash drift with row-count increase is concurrent-writer data, not corruption; deferring, will retry next run\n' \
         "$db" "$head" "${head_before_reset:-<empty>}" "$flatten_head" "${post_verify_head:-<empty>}" >&2
       if ! defer_writer_race_after_flatten "$db" "$flatten_head" \
@@ -3569,7 +3644,8 @@ flatten_database() {
        [ "${verify_counts_saw_same_count_hash_drift:-0}" != "1" ] && \
        [ "${verify_counts_saw_table_list_change:-0}" != "1" ] && \
        [ "${verify_counts_saw_probe_failure:-0}" != "1" ] && \
-       gain_drift_is_additive_only "$db" "$head" "$flatten_head" "$verify_counts_gain_drift_tables"; then
+       gain_drift_is_additive_only "$db" "$head" "$flatten_head" "$verify_counts_gain_drift_tables" && \
+       db_root_drift_within_verified_tables "$db" "$head" "$flatten_head" "$preflight_tmp"; then
       printf 'compact: db=%s gain+drift proven additive-only via DOLT_DIFF(%s..%s) for tables [%s] — pre-flight rows preserved (absorbed-writer race), not corruption; deferring, will retry next run\n' \
         "$db" "$head" "$flatten_head" "${verify_counts_gain_drift_tables# }" >&2
       if ! defer_writer_race_after_flatten "$db" "$flatten_head" \
@@ -3591,7 +3667,8 @@ flatten_database() {
        [ "${verify_counts_saw_same_count_hash_drift:-0}" != "1" ] && \
        [ "${verify_counts_saw_gain_hash_drift:-0}" != "1" ] && \
        [ "${verify_counts_saw_table_list_change:-0}" != "1" ] && \
-       [ "${verify_counts_saw_probe_failure:-0}" != "1" ]; then
+       [ "${verify_counts_saw_probe_failure:-0}" != "1" ] && \
+       db_root_drift_within_verified_tables "$db" "$head" "$flatten_head" "$preflight_tmp"; then
       printf 'compact: db=%s writer race detected during flatten (snapshot_HEAD=%s pre_reset_HEAD=%s flatten_HEAD=%s post_verify_HEAD=%s) — row-count decrease is concurrent-writer DELETE, not corruption; deferring, will retry next run\n' \
         "$db" "$head" "${head_before_reset:-<empty>}" "$flatten_head" "${post_verify_head:-<empty>}" >&2
       if ! defer_writer_race_after_flatten "$db" "$flatten_head" \
@@ -3620,7 +3697,8 @@ flatten_database() {
        [ "${verify_counts_saw_row_decrease:-0}" != "1" ] && \
        [ "${verify_counts_saw_table_list_change:-0}" != "1" ] && \
        [ "${verify_counts_saw_probe_failure:-0}" != "1" ] && \
-       gain_drift_is_additive_only "$db" "$head" "$flatten_head" "$verify_counts_same_count_drift_tables"; then
+       gain_drift_is_additive_only "$db" "$head" "$flatten_head" "$verify_counts_same_count_drift_tables" && \
+       db_root_drift_within_verified_tables "$db" "$head" "$flatten_head" "$preflight_tmp"; then
       printf 'compact: db=%s writer race detected during flatten (snapshot_HEAD=%s pre_reset_HEAD=%s flatten_HEAD=%s post_verify_HEAD=%s) — same-count table value hash drift proven additive-only via DOLT_DIFF(%s..%s) for tables [%s] is concurrent-writer UPDATE, not corruption; deferring, will retry next run\n' \
         "$db" "$head" "${head_before_reset:-<empty>}" "$flatten_head" "${post_verify_head:-<empty>}" "$head" "$flatten_head" "${verify_counts_same_count_drift_tables# }" >&2
       if ! defer_writer_race_after_flatten "$db" "$flatten_head" \
@@ -3680,12 +3758,19 @@ flatten_database() {
       printf 'compact: db=%s writer race detected during flatten (snapshot_HEAD=%s pre_reset_HEAD=%s flatten_HEAD=%s post_verify_HEAD=%s), but additional integrity failure category prevents defer; quarantine unchanged\n' \
         "$db" "$head" "${head_before_reset:-<empty>}" "$flatten_head" "${post_verify_head:-<empty>}" >&2
     fi
+    # The marker must name a table the flatten lost even when no defer path
+    # got far enough to run the committed-root proof: run it once, for the
+    # record only (it cannot change the verdict).
+    if [ "$db_root_drift_result" = "not run" ]; then
+      db_root_drift_within_verified_tables "$db" "$head" "$flatten_head" "$preflight_tmp" || true
+    fi
     printf 'compact: db=%s post-flatten INTEGRITY check failed — escalate (%s)\n' \
       "$db" "$integrity_guidance" >&2
     write_quarantine_marker "$db" "$integrity_reason" \
       "integrity_table_drift=${verify_counts_drift_details#;}" \
       "integrity_failure_guidance=$integrity_guidance" \
-      "reset_snapshot_check=$reset_snapshot_check" || {
+      "reset_snapshot_check=$reset_snapshot_check" \
+      "committed_root_check=$db_root_drift_result" || {
       preserve_head_after_integrity_failure "$db" "$flatten_head" || true
       rm -f "$preflight_tmp"
       return 1
@@ -3738,7 +3823,13 @@ flatten_database() {
     writer_race_detected=1
   fi
   if [ "$postflight_hash" != "$preflight_hash" ]; then
-    if [ "$db_hash_writer_race_detected" = "1" ]; then
+    # Both HEAD-proven defers below also require the committed-root proof, as
+    # the integrity-failure defers above do: a writer explains values in the
+    # verified tables, never a committed table outside them that the flatten
+    # commit lost (ga-1b7c5u). A failed proof falls through to the quarantines
+    # below.
+    if [ "$db_hash_writer_race_detected" = "1" ] && \
+       db_root_drift_within_verified_tables "$db" "$head" "$flatten_head" "$preflight_tmp"; then
       # The DB hash probe runs after table-level verification has already
       # passed. HEAD movement across this probe means an external writer may
       # have changed any value without changing the checked table row counts.
@@ -3762,7 +3853,8 @@ flatten_database() {
       # proven concurrent writer that added rows also shifts the whole-database
       # value hash. Defer instead of quarantining. A stable-HEAD gain+drift here
       # is still a genuine anomaly and quarantines unchanged.
-      if [ "$writer_race_detected" = "1" ]; then
+      if [ "$writer_race_detected" = "1" ] && \
+         db_root_drift_within_verified_tables "$db" "$head" "$flatten_head" "$preflight_tmp"; then
         printf 'compact: db=%s writer race detected during flatten (snapshot_HEAD=%s pre_reset_HEAD=%s flatten_HEAD=%s post_verify_HEAD=%s) — database value hash drift with row-count increase is concurrent-writer data, not corruption; deferring, will retry next run\n' \
           "$db" "$head" "${head_before_reset:-<empty>}" "$flatten_head" "${post_verify_head:-<empty>}" >&2
         if ! defer_writer_race_after_flatten "$db" "$flatten_head" \
@@ -3782,10 +3874,17 @@ flatten_database() {
       # per-table row gain would have tripped the per-table gain+drift signal
       # (proven additive-only and deferred above). Quarantine is the safe
       # default here; revisit only if a real incident shows this path reachable.
+      # The marker must name a table the flatten lost even when no defer path
+      # got far enough to run the committed-root proof: run it once, for the
+      # record only (it cannot change the verdict).
+      if [ "$db_root_drift_result" = "not run" ]; then
+        db_root_drift_within_verified_tables "$db" "$head" "$flatten_head" "$preflight_tmp" || true
+      fi
       printf 'compact: db=%s value hash changed with row-count increase before=%s after=%s — quarantine and investigate before GC\n' \
         "$db" "$preflight_hash" "$postflight_hash" >&2
       write_quarantine_marker "$db" "post-flatten value hash changed with row-count increase" \
-        "database_value_hash_drift=before=$preflight_hash,after=$postflight_hash,category=row_count_gain_db_hash_drift" || {
+        "database_value_hash_drift=before=$preflight_hash,after=$postflight_hash,category=row_count_gain_db_hash_drift" \
+        "committed_root_check=$db_root_drift_result" || {
         preserve_head_after_integrity_failure "$db" "$flatten_head" || true
         rm -f "$preflight_tmp"
         return 1
@@ -3818,7 +3917,8 @@ flatten_database() {
         "$db" "$preflight_hash" "$postflight_hash" >&2
       write_quarantine_marker "$db" "post-flatten value hash changed without row-count increase" \
         "database_value_hash_drift=before=$preflight_hash,after=$postflight_hash,category=same_row_count_db_hash_drift" \
-        "db_root_drift_stat_tables=${db_root_drift_stat_tables:-unavailable}" || {
+        "db_root_drift_stat_tables=${db_root_drift_stat_tables:-unavailable}" \
+        "committed_root_check=$db_root_drift_result" || {
         preserve_head_after_integrity_failure "$db" "$flatten_head" || true
         rm -f "$preflight_tmp"
         return 1
