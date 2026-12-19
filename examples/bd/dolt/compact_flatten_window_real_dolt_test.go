@@ -26,6 +26,10 @@ import (
 //     the reset-time snapshot read and before DOLT_RESET, so the content change
 //     happens inside the flatten, after everything the script read: the stand-in
 //     for a flatten that rewrote a row.
+//   - GC_TEST_FAIL_FLATTEN_COMMIT replaces the flatten's DOLT_COMMIT with a
+//     statement the server rejects, so DOLT_RESET('--soft') has already moved
+//     the branch to the base when the call fails: a commit that fails after
+//     the reset (a timeout, a dropped connection, a server restart).
 //
 // The shim directory also carries a gc stub: a quarantine sends mail, and the
 // real gc on PATH must never be reached from a test.
@@ -55,6 +59,19 @@ case "$*" in
           *"CALL DOLT_RESET('--soft'"*)
             pre=${a%%"CALL DOLT_RESET('--soft'"*}
             a="$pre$GC_TEST_INSIDE_FLATTEN_SQL ${a#"$pre"}"
+            ;;
+        esac
+        set -- "$@" "$a"
+      done
+    fi
+    if [ -n "${GC_TEST_FAIL_FLATTEN_COMMIT:-}" ]; then
+      commit="CALL DOLT_COMMIT('-Am', 'compaction: flatten history');"
+      first=1
+      for a do
+        if [ "$first" = 1 ]; then set --; first=0; fi
+        case "$a" in
+          *"$commit"*)
+            a="${a%%"$commit"*}SELECT gc_test_commit_failure FROM gc_test_no_such_table;${a#*"$commit"}"
             ;;
         esac
         set -- "$@" "$a"
@@ -593,3 +610,42 @@ func TestCompactScriptRealDoltChangeInsideFlattenStillQuarantines(t *testing.T) 
 }
 
 const compactFlattenMessageForTest = "compaction: flatten history"
+
+// A flatten whose DOLT_COMMIT fails after DOLT_RESET('--soft') succeeded
+// leaves the branch at the base with the whole database in the working set.
+// A writer that committed after preflight, and one whose write is still
+// pending, both live only there: the writer's commit is no longer reachable
+// from the branch. Restoring with DOLT_RESET('--hard') to the pre-flatten
+// HEAD discards both, and the next full GC deletes the orphaned commit for
+// good (ga-36j6br). The restore must keep the working set.
+func TestCompactScriptRealDoltFailedFlattenCommitKeepsWriterRows(t *testing.T) {
+	realDolt, err := exec.LookPath("dolt")
+	if err != nil {
+		t.Skipf("dolt not found: %v", err)
+	}
+	shimDir := flattenWindowShim(t, realDolt)
+	cityPath, dataDir, port := setupFlattenWindowDB(t, realDolt)
+	preflightHead := doltServerHeadForCompactTest(t, realDolt, port)
+
+	out, err := runFlattenWindowCompact(t, realDolt, shimDir, cityPath, dataDir, port,
+		"GC_TEST_BEFORE_FLATTEN_SQL=INSERT INTO beads VALUES (200, 'committed'); CALL DOLT_COMMIT('-Am', 'bd: writer after preflight'); INSERT INTO beads VALUES (201, 'pending');",
+		"GC_TEST_FAIL_FLATTEN_COMMIT=1",
+	)
+	assertShimSideSQLRan(t, shimDir, "before.done", out)
+	if err == nil {
+		t.Fatalf("compact succeeded although the flatten commit failed:\n%s", out)
+	}
+	if !strings.Contains(out, "gc_test_no_such_table") {
+		t.Fatalf("the flatten call did not fail at the injected commit; the test exercised nothing:\n%s", out)
+	}
+	if !strings.Contains(out, "restored pre-flatten HEAD="+preflightHead) {
+		t.Fatalf("restore to the pre-flatten HEAD %s not confirmed:\n%s", preflightHead, out)
+	}
+	if head := doltServerHeadForCompactTest(t, realDolt, port); head != preflightHead {
+		t.Fatalf("HEAD = %s after the restore, want the pre-flatten HEAD %s:\n%s", head, preflightHead, out)
+	}
+	rows := doltServerQueryForCompactTest(t, realDolt, port, "SELECT id, name FROM beads WHERE id >= 200 ORDER BY id")
+	if strings.Join(rows, "|") != "200,committed|201,pending" {
+		t.Fatalf("writer rows after the restore = %q, want the committed row 200 and the pending row 201 kept:\n%s", rows, out)
+	}
+}
