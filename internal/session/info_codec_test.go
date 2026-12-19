@@ -139,6 +139,7 @@ func infoFromPersistedBeadFrozen(b beads.Bead) Info {
 		StartedProvisionHash:           b.Metadata["started_provision_hash"],
 		StartedLaunchHash:              b.Metadata["started_launch_hash"],
 		StartedLiveHash:                b.Metadata["started_live_hash"],
+		StartedLoginKey:                b.Metadata["started_login_key"],
 		LiveHash:                       b.Metadata["live_hash"],
 		StartupDialogVerified:          b.Metadata["startup_dialog_verified"],
 		ConfigDriftDeferredAt:          b.Metadata["config_drift_deferred_at"],

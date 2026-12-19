@@ -636,29 +636,38 @@ const firstOrderCycleTimeout = 4 * time.Minute
 const firstOrderCyclePollCheck = 30 * time.Second
 
 // waitForFirstOrderCycle polls, starting polls only within
-// firstOrderCycleTimeout, for one doctor read in which order-firing-current
-// is ok, before doctor-after-start judges
-// the city (ga-riugvm). It observes one healthy read, not a completed dispatch
-// cycle, and it never decides the step: the full doctor run that follows is
-// unchanged and judges the city as it is then. So an order the check reports
-// as stale at that run still fails the step; one the check itself grades ok
-// (never fired, controller up less than 1.5 of its intervals) passes as it
-// always did. When no further poll may start it returns without a verdict. The
-// gc CLI has no whole-command deadline, so a poll can overrun the bound by the
-// CLI's own start-up and exit time, and one that hangs outside its check holds
-// the step, as any gc call in this test would.
+// firstOrderCycleTimeout, for one doctor read in which order-firing-current is
+// ok and lists no never-fired order, before doctor-after-start judges the city
+// (ga-riugvm). The status alone is not enough: a controller up for seconds
+// reads ok because no order has had time to be late, and by the full run a
+// minute later a one-minute order the rotation has not reached is an error. The
+// wait never decides the step: the full doctor run that follows is unchanged
+// and judges the city as it is then. So an order the check reports as stale at
+// that run still fails the step, unless the topology's DoctorGaps excuse the
+// check; one the check itself grades ok (never fired, controller up less than
+// 1.5 of its intervals) passes as it always did. When no further poll may start
+// it returns without a verdict. The gc CLI has no whole-command deadline, so a
+// poll can overrun the bound by the CLI's own start-up and exit time, and one
+// that hangs outside its check holds the step, as any gc call in this test
+// would.
 func waitForFirstOrderCycle(t *testing.T, run *helpers.TopologyRun) {
 	t.Helper()
 	start := time.Now()
 	deadline := start.Add(firstOrderCycleTimeout)
+	last := "no readable answer"
 	for time.Until(deadline) >= firstOrderCyclePollCheck {
 		out, _ := run.City.GC("doctor", "--json", "--check", "order-firing-current", "--check-timeout", firstOrderCyclePollCheck.String())
 		if report, ok := parseDoctorReport(out); ok {
 			for _, r := range report.Results {
-				if r.Name == "order-firing-current" && r.Status == "ok" {
-					t.Logf("order-firing-current read ok after %s", time.Since(start).Round(time.Second))
+				if r.Name != "order-firing-current" {
+					continue
+				}
+				unreached := helpers.NeverFiredOrders(r.Details)
+				if r.Status == "ok" && len(unreached) == 0 {
+					t.Logf("order-firing-current read ok with every order fired after %s", time.Since(start).Round(time.Second))
 					return
 				}
+				last = fmt.Sprintf("status %s, never fired: %s", r.Status, strings.Join(unreached, ", "))
 			}
 		}
 		// The pause aims at the last moment a poll may start; a late wake-up
@@ -672,7 +681,7 @@ func waitForFirstOrderCycle(t *testing.T, run *helpers.TopologyRun) {
 		}
 		time.Sleep(pause)
 	}
-	t.Logf("order-firing-current not ok within %s; judging the city as it stands", firstOrderCycleTimeout)
+	t.Logf("first order cycle not seen complete within %s (last read: %s); judging the city as it stands", firstOrderCycleTimeout, last)
 }
 
 // parseDoctorReport is lastJSONLine without the fatal: a poll that reads a

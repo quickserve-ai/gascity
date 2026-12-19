@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/gastownhall/gascity/internal/api"
@@ -22,7 +23,7 @@ import (
 // default sender is city-qualified — "<local city>/<identity>" (e.g.
 // citadel/mayor) — which is what the far side sees in `gc mail inbox` and
 // what tells its operator to answer with `gc --context <city> mail send …`.
-// --from overrides it verbatim. gc has no cross-city addressing, so a plain
+// --from overrides it, for a session only with its own identity. gc has no cross-city addressing, so a plain
 // `gc mail reply` on the far side lands in THAT city's store, addressed to
 // the qualified sender; `gc --context <peer> mail inbox` (no argument) reads
 // exactly that mailbox back.
@@ -63,6 +64,27 @@ func localCityNameForRemoteMail() string {
 		cfg = nil
 	}
 	return strings.TrimSpace(loadedCityName(cfg, cityPath))
+}
+
+// remoteMailFromAuthorized reports whether this process may put an explicit
+// --from on mail to a remote city (ga-4m19a6). It is the remote arm of the rule
+// mailSenderAuthorizedCached applies to a local send: a session may claim only
+// its own identity, "human" included, and a process with no session identity (an
+// operator's terminal, an exec order) may claim any. The peer cannot check this:
+// its API has no caller identity and accepts "human" and every configured seat.
+//
+// Own means a name in the session's environment, bare or as
+// "<local city>/<name>", compared as text: a remote send must not need the local
+// store. Like the local rule, it stops a mistaken claim and is not
+// authentication, because the caller controls that environment.
+func remoteMailFromAuthorized(from string) bool {
+	own := sessionMailIdentityCandidates()
+	if len(own) == 0 || slices.Contains(own, from) {
+		return true
+	}
+	city := localCityNameForRemoteMail()
+	name, qualified := strings.CutPrefix(from, city+"/")
+	return city != "" && qualified && slices.Contains(own, name)
 }
 
 // remoteMailSender resolves the sender for a remote mail mutation: an explicit
@@ -132,6 +154,9 @@ func cmdMailSendRemote(c *api.Client, target *remoteTarget, args []string, notif
 	derivedSubject := remoteMailSubject(subject, body)
 	if derivedSubject == "" {
 		return fail("invalid_arguments", "gc mail send: usage: gc mail send <to> <body>  OR  gc mail send <to> -s <subject> [-m <body>] (a non-blank subject or body is required)")
+	}
+	if claimed := strings.TrimSpace(from); claimed != "" && !remoteMailFromAuthorized(claimed) {
+		return fail("sender_not_authorized", fmt.Sprintf("gc mail send: --from %q does not match this session's own identity", claimed))
 	}
 	sender := remoteMailSender(from)
 	if !jsonOut {
