@@ -250,7 +250,6 @@ func (f compactScriptFixture) runWithArgs(t *testing.T, mode string, args []stri
 		"GC_DOLT_CONFIG_FILE",
 		"GC_FAKE_DOLT_COMPACT_MODE",
 		"GC_FAKE_DOLT_DIFF_STAT_TABLES",
-		"GC_FAKE_DOLT_SCHEMA_TABLES",
 		"GC_FAKE_DOLT_COUNT_FILE",
 		"GC_FAKE_DOLT_STATE_FILE",
 		"GC_FAKE_DOLT_HASH_STATE_FILE",
@@ -1218,12 +1217,6 @@ case "$query" in
     print_cell beads
     exit 0
     ;;
-  *"DOLT_DIFF("*"'side')"*)
-    # The committed-root proof's added-only read of the table the schema
-    # tests name (ga-1b7c5u): no row removed or modified.
-    print_cell 0
-    exit 0
-    ;;
   *"DOLT_DIFF("*"'wisps')"*)
     # Same ordering requirement as the probe-table arm below: this query's
     # text also matches the generic "SELECT COUNT(*) FROM" arm, so it must be
@@ -1329,17 +1322,8 @@ case "$query" in
     exit 0
     ;;
   *"DOLT_DIFF_SUMMARY"*)
-    # The committed-root proof's drop and schema probes (ga-1b7c5u): no stub
-    # mode drops a committed table, so nothing is gone (the real-Dolt tests
-    # cover drops); a test may name schema-changed tables.
-    case "$query" in
-      *"schema_change"*)
-        if [ -n "${GC_FAKE_DOLT_SCHEMA_TABLES:-}" ]; then
-          # Word splitting is the point: one cell per listed table.
-          print_cells $GC_FAKE_DOLT_SCHEMA_TABLES
-        fi
-        ;;
-    esac
+    # The committed-root proof's drop probe (ga-1b7c5u): no stub mode drops
+    # a committed table, so nothing is gone. The real-Dolt tests cover drops.
     exit 0
     ;;
   *"DOLT_DIFF_STAT"*)
@@ -6819,35 +6803,6 @@ func TestCompactScriptWriterRaceDefersRequireCommittedRootProof(t *testing.T) {
 			}
 		})
 	}
-}
-
-// A table outside the pre-flight file whose content diff is added-only is
-// admitted (it lost nothing), unless its schema changed: a column that held
-// only NULLs drops with no row in DOLT_DIFF (ga-1b7c5u).
-func TestCompactScriptCommittedRootProofAdmitsAddedOnlyButNotSchemaChange(t *testing.T) {
-	t.Run("added-only outside table defers", func(t *testing.T) {
-		fixture := newCompactScriptFixture(t)
-		out, err := fixture.run(t, "writer_race_before_flatten", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500",
-			"GC_FAKE_DOLT_DIFF_STAT_TABLES=beads side")
-		if err != nil {
-			t.Fatalf("an added-only table outside the verified set must not block the defer: %v\n%s", err, out)
-		}
-		if !strings.Contains(out, "deferring, will retry next run") {
-			t.Fatalf("output missing defer confirmation:\n%s", out)
-		}
-	})
-	t.Run("schema change on it quarantines", func(t *testing.T) {
-		fixture := newCompactScriptFixture(t)
-		out, err := fixture.run(t, "writer_race_before_flatten", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500",
-			"GC_FAKE_DOLT_DIFF_STAT_TABLES=beads side", "GC_FAKE_DOLT_SCHEMA_TABLES=side")
-		if err == nil {
-			t.Fatalf("a schema change outside the verified set must not be certified:\n%s", out)
-		}
-		quarantine := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-		if got := compactMarkerValue(t, quarantine, "committed_root_check"); got != "unproven: side (outside verified set)" {
-			t.Fatalf("committed_root_check = %q, want the schema-changed table\n%s", got, out)
-		}
-	})
 }
 
 // A concurrent UPDATE during the flatten window changes a committed table's

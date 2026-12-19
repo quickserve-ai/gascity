@@ -460,40 +460,12 @@ func TestCompactScriptRealDoltAbsorbedInsertDoesNotHideALostEmptyTable(t *testin
 	}
 }
 
-// An added-only write to a versioned system table inside the window (gc's
-// read-only probe registers itself in dolt_ignore) is taken in by the
-// flatten's -Am. The table is outside the pre-flight file, but nothing it held
-// changed, so the absorbed-writer defer must still go ahead.
-func TestCompactScriptRealDoltAbsorbedSystemTableAppendStillDefers(t *testing.T) {
-	realDolt, err := exec.LookPath("dolt")
-	if err != nil {
-		t.Skipf("dolt not found: %v", err)
-	}
-	shimDir := flattenWindowShim(t, realDolt)
-	cityPath, dataDir, port := setupFlattenWindowDB(t, realDolt)
-	out, err := runFlattenWindowCompact(t, realDolt, shimDir, cityPath, dataDir, port,
-		"GC_TEST_BEFORE_FLATTEN_SQL=INSERT INTO dolt_ignore VALUES ('scratch_%', true); INSERT INTO beads VALUES (4, 'fourth');")
-	assertShimSideSQLRan(t, shimDir, "before.done", out)
-	marker := filepath.Join(cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if _, statErr := os.Stat(marker); statErr == nil {
-		data, _ := os.ReadFile(marker)
-		t.Fatalf("an added-only system-table write quarantined the database:\nmarker:\n%s\noutput:\n%s", data, out)
-	}
-	if err != nil {
-		t.Fatalf("compact failed: %v\n%s", err, out)
-	}
-	if !strings.Contains(out, "absorbed-writer race), not corruption; deferring") {
-		t.Fatalf("the window's writes should defer through the absorbed-writer path:\n%s", out)
-	}
-	if rows := doltServerQueryForCompactTest(t, realDolt, port, "SELECT COUNT(*) FROM dolt_ignore AS OF 'HEAD' WHERE pattern = 'scratch_%'"); len(rows) != 1 || rows[0] != "1" {
-		t.Fatalf("the flatten commit should carry the dolt_ignore row: got %q\n%s", rows, out)
-	}
-}
-
 // A lost table must be named in the quarantine marker whichever way the run
-// quarantines, not only when the reset-time snapshot matched: here the write
-// lands inside the flatten call, so that snapshot mismatches (fresh Opus on
-// #402).
+// quarantines, not only when a defer path ran the committed-root proof. Here
+// a same-count UPDATE lands inside the flatten call: no writer is HEAD-proven
+// and nothing is gained, so no defer path reaches the proof, and the
+// reset-time snapshot mismatches. Only the record-only run before the
+// quarantine can name the lost table (fresh Opus and GPT-6.2 Astra on #402).
 func TestCompactScriptRealDoltLostTableIsNamedInMarkerOnSnapshotMismatch(t *testing.T) {
 	realDolt, err := exec.LookPath("dolt")
 	if err != nil {
@@ -505,7 +477,7 @@ func TestCompactScriptRealDoltLostTableIsNamedInMarkerOnSnapshotMismatch(t *test
 		"CREATE TABLE extra (id int primary key); INSERT INTO extra VALUES (1), (2); CALL DOLT_COMMIT('-Am', 'seed extra');")
 	doltServerQueryForCompactTest(t, realDolt, port, "DROP TABLE extra")
 	out, err := runFlattenWindowCompact(t, realDolt, shimDir, cityPath, dataDir, port,
-		"GC_TEST_INSIDE_FLATTEN_SQL=INSERT INTO beads VALUES (4, 'fourth');")
+		"GC_TEST_INSIDE_FLATTEN_SQL=UPDATE beads SET name = 'rewritten' WHERE id = 2;")
 	assertShimSideSQLRan(t, shimDir, "inside.done", out)
 	if err == nil {
 		t.Fatalf("compact succeeded although the flatten commit lost a committed table:\n%s", out)

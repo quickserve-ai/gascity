@@ -1598,7 +1598,7 @@ diff_stat_preserved_tables() {
 # account for: DOLT_DIFF_STAT names every table whose rows differ, and
 # DOLT_DIFF_SUMMARY's dropped and renamed rows name every table gone from
 # <to>, which DOLT_DIFF_STAT misses when the table held no rows (fresh Opus
-# on #402). Each named table must be proven benign in one of these ways:
+# on #402). Each named table must be proven benign in one of two ways:
 #
 # 1. Listed: in the file the caller passes. The flatten callers pass the
 #    pre-flight file and vouch for its tables on their own basis: per-table
@@ -1632,21 +1632,11 @@ diff_stat_preserved_tables() {
 #    What the flatten drops is the table's presence in the committed root --
 #    which is the same thing a flatten does to all history by design.
 #
-# 3. Any other table still present at <to>, with no schema change between
-#    <from> and <to>, whose content diff is added-only: nothing it held at
-#    <from> changed or went, so the flatten lost nothing there. This is the
-#    shape of an added-only write to a versioned system table such as
-#    dolt_ignore (gc's read-only probe registers itself there), which the
-#    flatten's -Am takes in and which used to quarantine a healthy run on the
-#    defers that now require this proof. Two shapes are never admitted here,
-#    because their content diff can be empty: a table gone from <to> (a
-#    dropped table that held no rows), and a schema change (a dropped column
-#    that held only NULLs) -- both named by DOLT_DIFF_SUMMARY.
-#
-# A table gone from <to> that is neither listed nor a category-2 dolt_ignore'd
-# drop, any other table whose diff is not added-only or whose diff probe
-# fails, an invalid name, or a DIFF_STAT or DIFF_SUMMARY probe failure fails
-# closed. An empty DOLT_DIFF_STAT passes only
+# Any other table fails closed: one outside the list (a committed table the
+# flatten lost, or a versioned system table such as dolt_ignore or
+# dolt_schemas that changed), a first-committed table whose diff is not
+# added-only or whose diff probe fails, or an invalid name; so does a
+# DIFF_STAT or DIFF_SUMMARY probe or name-decode failure. An empty DOLT_DIFF_STAT passes only
 # when the committed roots' value hashes at <from> and <to> are read and
 # equal: nothing committed changed, so nothing was lost (an uncommitted
 # delete undone before the reset leaves exactly this; ga-1b7c5u). Otherwise
@@ -1663,7 +1653,6 @@ db_root_drift_within_verified_tables() {
   db_root_drift_proven_tables=""
   db_root_drift_first_committed_tables=""
   db_root_drift_dropped_ignored_tables=""
-  db_root_drift_added_only_tables=""
   db_root_drift_stat_tables=""
   db_root_drift_unproven_tables=""
   db_root_drift_result="failed: missing endpoint"
@@ -1681,8 +1670,13 @@ db_root_drift_within_verified_tables() {
     return 1
   fi
   rm -f "$stat_err_tmp"
-  # Exact names, or "%"-marked invalid ones: see diff_stat_names.
-  drift_tables=$(diff_stat_names "$stat_tmp")
+  # Exact names, or "%"-marked invalid ones: see diff_stat_names. A decode
+  # that fails must not shorten the list a table could be missing from.
+  if ! drift_tables=$(diff_stat_names "$stat_tmp"); then
+    rm -f "$stat_tmp"
+    db_root_drift_result="failed: DOLT_DIFF_STAT names could not be decoded"
+    return 1
+  fi
   rm -f "$stat_tmp"
   # Tables gone from <to>: DOLT_DIFF_STAT lists no table that held no rows.
   gone_tmp=$(mktemp)
@@ -1698,26 +1692,13 @@ db_root_drift_within_verified_tables() {
     return 1
   fi
   rm -f "$gone_err_tmp"
-  drift_gone_tables=$(diff_stat_names "$gone_tmp")
-  rm -f "$gone_tmp"
-  # Tables present at both ends whose schema changed: a column that held only
-  # NULLs drops with no row in DOLT_DIFF, so category 3 must not admit them.
-  schema_tmp=$(mktemp)
-  schema_err_tmp=$(mktemp)
-  if ! dolt_query "$db" \
-    "SELECT CONCAT('<', HEX(to_table_name), '>') AS t FROM DOLT_DIFF_SUMMARY('$from', '$to') WHERE diff_type = 'modified' AND schema_change" \
-    > "$schema_tmp" 2>"$schema_err_tmp"; then
-    printf 'compact: db=%s committed-root schema probe (DOLT_DIFF_SUMMARY %s..%s) failed\n' \
-      "$db" "$from" "$to" >&2
-    emit_error_file "$db" "$schema_err_tmp"
-    rm -f "$schema_tmp" "$schema_err_tmp"
-    db_root_drift_result="failed: DOLT_DIFF_SUMMARY schema probe failed"
+  if ! drift_gone_tables=$(diff_stat_names "$gone_tmp"); then
+    rm -f "$gone_tmp"
+    db_root_drift_result="failed: DOLT_DIFF_SUMMARY names could not be decoded"
     return 1
   fi
-  rm -f "$schema_err_tmp"
-  drift_schema_tables=$(diff_stat_names "$schema_tmp")
-  rm -f "$schema_tmp"
-  for drift_g in $drift_gone_tables $drift_schema_tables; do
+  rm -f "$gone_tmp"
+  for drift_g in $drift_gone_tables; do
     case " $(printf '%s ' $drift_tables)" in
       *" $drift_g "*) ;;
       *) drift_tables="$drift_tables
@@ -1742,7 +1723,6 @@ $drift_g" ;;
   drift_verified_tables=""
   drift_first_committed_tables=""
   drift_dropped_ignored_tables=""
-  drift_added_only_tables=""
   drift_unproven_tables=""
   for drift_t in $drift_tables; do
     db_root_drift_stat_tables="$db_root_drift_stat_tables $drift_t"
@@ -1777,22 +1757,7 @@ $drift_g" ;;
         esac
         ;;
       *)
-        case " $(printf '%s ' $drift_gone_tables $drift_schema_tables)" in
-          *" $drift_t "*)
-            # Gone from <to>, or its schema changed: never admitted on a
-            # content diff, which can be empty for both.
-            drift_unproven_tables="$drift_unproven_tables $drift_t (outside verified set)"
-            ;;
-          *)
-            # Category 3: present at <to>, and every row it held at <from>
-            # is still there unchanged.
-            if diff_is_additive_only "$db" "$from" "$to" "$drift_t"; then
-              drift_added_only_tables="$drift_added_only_tables $drift_t"
-            else
-              drift_unproven_tables="$drift_unproven_tables $drift_t (outside verified set)"
-            fi
-            ;;
-        esac
+        drift_unproven_tables="$drift_unproven_tables $drift_t (outside verified set)"
         ;;
     esac
   done
@@ -1807,8 +1772,7 @@ $drift_g" ;;
   db_root_drift_proven_tables=${drift_verified_tables# }
   db_root_drift_first_committed_tables=${drift_first_committed_tables# }
   db_root_drift_dropped_ignored_tables=${drift_dropped_ignored_tables# }
-  db_root_drift_added_only_tables=${drift_added_only_tables# }
-  db_root_drift_result="proven"
+  db_root_drift_result="proven outside the listed tables"
   return 0
 }
 
