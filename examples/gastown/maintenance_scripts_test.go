@@ -8142,6 +8142,84 @@ func TestJsonlExportCountsRecordsViaJq(t *testing.T) {
 	}
 }
 
+// The flat <db>.jsonl is a second name for <db>/issues.jsonl. It is written
+// as a clone where cp can clone (ga-i82ub2: a plain copy held 0.49 GiB of a
+// laptop's disk) and as a plain copy where it cannot. Either way it must hold
+// the same bytes and stay a separate file, never a hard link.
+func TestJsonlExportFlatCopyMatchesSnapshotWithAndWithoutClone(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		refuseClone bool
+	}{
+		{name: "native cp", refuseClone: false},
+		{name: "cp refuses -c", refuseClone: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cityDir := t.TempDir()
+			binDir := t.TempDir()
+			stateDir := t.TempDir()
+			gcLog := filepath.Join(t.TempDir(), "gc.log")
+			mailLog := filepath.Join(t.TempDir(), "gc-mail.log")
+			cpLog := filepath.Join(t.TempDir(), "cp.log")
+			archiveRepo := filepath.Join(cityDir, "archive")
+
+			writeMultiRecordDoltStub(t, binDir, 3)
+			writeJsonlExportGCStub(t, binDir)
+			if tc.refuseClone {
+				stub := "#!/bin/sh\nif [ \"$1\" = \"-c\" ]; then echo \"$*\" >> \"$CP_LOG\"; exit 1; fi\nexec /bin/cp \"$@\"\n"
+				if err := os.WriteFile(filepath.Join(binDir, "cp"), []byte(stub), 0o755); err != nil {
+					t.Fatalf("WriteFile(cp stub): %v", err)
+				}
+			}
+
+			env := jsonlExportEnv(t, cityDir, binDir, stateDir, archiveRepo, gcLog, mailLog)
+			env["CP_LOG"] = cpLog
+
+			// Two runs: the second writes over an existing flat file, the
+			// hourly case.
+			runScript(t, coreScriptPath("jsonl-export.sh"), env)
+			runScript(t, coreScriptPath("jsonl-export.sh"), env)
+
+			flats, err := filepath.Glob(filepath.Join(archiveRepo, "*.jsonl"))
+			if err != nil || len(flats) != 1 {
+				t.Fatalf("expected exactly one flat <db>.jsonl in the archive, got %v (err %v)", flats, err)
+			}
+			flat := flats[0]
+			snapshot := filepath.Join(strings.TrimSuffix(flat, ".jsonl"), "issues.jsonl")
+
+			flatData, err := os.ReadFile(flat)
+			if err != nil {
+				t.Fatalf("ReadFile(%s): %v", flat, err)
+			}
+			snapData, err := os.ReadFile(snapshot)
+			if err != nil {
+				t.Fatalf("ReadFile(%s): %v", snapshot, err)
+			}
+			if len(snapData) == 0 || string(flatData) != string(snapData) {
+				t.Fatalf("flat copy differs from the snapshot:\nflat=%q\nsnapshot=%q", flatData, snapData)
+			}
+			flatInfo, err := os.Stat(flat)
+			if err != nil {
+				t.Fatalf("Stat(%s): %v", flat, err)
+			}
+			snapInfo, err := os.Stat(snapshot)
+			if err != nil {
+				t.Fatalf("Stat(%s): %v", snapshot, err)
+			}
+			if os.SameFile(flatInfo, snapInfo) {
+				t.Fatalf("flat copy %s is a hard link to %s; it must be a separate file", flat, snapshot)
+			}
+
+			if tc.refuseClone {
+				cpData, err := os.ReadFile(cpLog)
+				if err != nil || !strings.Contains(string(cpData), "issues.jsonl") {
+					t.Fatalf("expected the export to try cp -c on the snapshot before falling back; cp log: %q (err %v)", cpData, err)
+				}
+			}
+		})
+	}
+}
+
 // A failing archive repack must never fail the export (the snapshot is
 // already committed) but must never be silent either: the streak is counted
 // in state, escalated once at GC_JSONL_MAX_REPACK_FAILURES, and cleared by the

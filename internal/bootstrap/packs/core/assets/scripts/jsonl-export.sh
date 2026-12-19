@@ -1738,8 +1738,14 @@ export_scope() {
     mv -f "$filtered_tmp" "$db_dir/issues.jsonl"
 
     # The flat <db>.jsonl mirrors the per-db snapshot for readers of the
-    # older flat layout.
-    if ! cp -f "$db_dir/issues.jsonl" "$ARCHIVE_REPO/$DB.jsonl" 2>/dev/null; then
+    # older flat layout. Clone it first (cp -c: clonefile on APFS, so the
+    # two names share disk blocks; measured ~16 KB instead of 409 MiB for a
+    # 409 MiB store), and fall back to a plain copy where cloning is
+    # refused or cp has no -c. Either way the bytes are identical and the
+    # two names stay separate files. Never a hard link: the next run's
+    # rewrite of one name must not rewrite the other.
+    if ! cp -c -f "$db_dir/issues.jsonl" "$ARCHIVE_REPO/$DB.jsonl" 2>/dev/null \
+        && ! cp -f "$db_dir/issues.jsonl" "$ARCHIVE_REPO/$DB.jsonl" 2>/dev/null; then
         discard_failed_db_outputs "$DB"
         return 1
     fi
