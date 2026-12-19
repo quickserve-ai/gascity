@@ -1520,12 +1520,12 @@ flatten_matches_reset_snapshot() {
 # exact bytes in [0-9A-F] only. Each byte that is not a valid table-name
 # character (A-Za-z0-9_-) decodes to "%": the callers' unquoted loops then
 # neither split nor expand it, and valid_table_name refuses it, so the table
-# counts as unproven. A row without a well-formed hex cell prints "%".
+# counts as unproven. A row whose whole cell is not <hex> prints "%".
 diff_stat_names() {
   awk 'BEGIN { h = "0123456789ABCDEF" }
   NR>=4 && /^\|/ {
-    if (!match($0, /<[0-9A-F]*>/)) { print "%"; next }
-    x = substr($0, RSTART + 1, RLENGTH - 2)
+    if ($0 !~ /^\| *<[0-9A-F]*> *\|$/) { print "%"; next }  # the whole cell, or nothing
+    x = $0; sub(/^\| *</, "", x); sub(/> *\|$/, "", x)
     if (x == "" || length(x) % 2) { print "%"; next }
     n = ""
     for (i = 1; i <= length(x); i += 2) {
