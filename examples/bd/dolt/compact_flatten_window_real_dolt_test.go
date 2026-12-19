@@ -19,8 +19,13 @@ import (
 //     write hit on a production hq (two "bd: update" commits 1-2s after the
 //     flatten, 2026-09-27).
 //   - GC_TEST_BEFORE_FLATTEN_SQL runs once, right before the flatten call, as
-//     an uncommitted working-set write, so the flatten's -Am folds a content
-//     change into the flatten commit itself.
+//     an uncommitted working-set write from another session: a writer between
+//     preflight and the reset, whose write the flatten's -Am folds into the
+//     flatten commit (hq 2026-12-09, ga-hxnjc4).
+//   - GC_TEST_INSIDE_FLATTEN_SQL is spliced into the flatten call itself, after
+//     the reset-time snapshot read and before DOLT_RESET, so the content change
+//     happens inside the flatten, after everything the script read: the stand-in
+//     for a flatten that rewrote a row.
 //
 // The shim directory also carries a gc stub: a quarantine sends mail, and the
 // real gc on PATH must never be reached from a test.
@@ -40,8 +45,26 @@ run_side_sql() {
 case "$*" in
   *"DOLT_RESET('--soft'"*"DOLT_COMMIT('-Am', 'compaction: flatten history')"*)
     run_side_sql "${GC_TEST_BEFORE_FLATTEN_SQL:-}" "$GC_TEST_SHIM_DIR/before.done"
+    inside=""
+    if [ -n "${GC_TEST_INSIDE_FLATTEN_SQL:-}" ] && [ ! -f "$GC_TEST_SHIM_DIR/inside.done" ]; then
+      inside=1
+      first=1
+      for a do
+        if [ "$first" = 1 ]; then set --; first=0; fi
+        case "$a" in
+          *"CALL DOLT_RESET('--soft'"*)
+            pre=${a%%"CALL DOLT_RESET('--soft'"*}
+            a="$pre$GC_TEST_INSIDE_FLATTEN_SQL ${a#"$pre"}"
+            ;;
+        esac
+        set -- "$@" "$a"
+      done
+    fi
     rc=0
     "$real" "$@" || rc=$?
+    if [ -n "$inside" ]; then
+      printf '%s\n' "$rc" > "$GC_TEST_SHIM_DIR/inside.done"
+    fi
     if [ "$rc" -eq 0 ]; then
       run_side_sql "${GC_TEST_AFTER_FLATTEN_SQL:-}" "$GC_TEST_SHIM_DIR/after.done"
     fi
@@ -188,10 +211,77 @@ func TestCompactScriptRealDoltStandingDirtyCellIsAbsorbedNotQuarantined(t *testi
 	}
 }
 
-// Controls: a content change folded into the flatten commit itself (an
-// uncommitted working-set write, after preflight, that the flatten's -Am
-// commits) is real drift between the preflight snapshot and the flatten. It
-// must quarantine and must not run full GC, alone or with a routine writer
+// A writer between preflight and the flatten's reset (hq 2026-12-09: one bd
+// metadata update, uncommitted, folded into the flatten by its -Am; ga-hxnjc4)
+// changes nothing the flatten did. The flatten commit equals the working set
+// read at its reset, so the run defers instead of quarantining, the written
+// value is in the flatten commit, and full GC waits for the next run.
+func TestCompactScriptRealDoltWriterBeforeResetIsAbsorbedNotQuarantined(t *testing.T) {
+	realDolt, err := exec.LookPath("dolt")
+	if err != nil {
+		t.Skipf("dolt not found: %v", err)
+	}
+	cases := []struct {
+		name  string
+		write string
+		check string
+		want  string
+	}{
+		{
+			name:  "same-count update",
+			write: "UPDATE beads SET name = 'written' WHERE id = 2;",
+			check: "SELECT name FROM beads AS OF 'HEAD' WHERE id = 2",
+			want:  "written",
+		},
+		{
+			name:  "delete",
+			write: "DELETE FROM beads WHERE id = 3;",
+			check: "SELECT COUNT(*) FROM beads AS OF 'HEAD'",
+			want:  "2",
+		},
+		{
+			name:  "insert and update",
+			write: "INSERT INTO beads VALUES (4, 'fourth'); UPDATE beads SET name = 'written' WHERE id = 2;",
+			check: "SELECT COUNT(*) FROM beads AS OF 'HEAD' WHERE name IN ('written', 'fourth')",
+			want:  "2",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			shimDir := flattenWindowShim(t, realDolt)
+			cityPath, dataDir, port := setupFlattenWindowDB(t, realDolt)
+			out, err := runFlattenWindowCompact(t, realDolt, shimDir, cityPath, dataDir, port,
+				"GC_TEST_BEFORE_FLATTEN_SQL="+tc.write)
+			assertShimSideSQLRan(t, shimDir, "before.done", out)
+			marker := filepath.Join(cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
+			if _, statErr := os.Stat(marker); statErr == nil {
+				data, _ := os.ReadFile(marker)
+				t.Fatalf("a write between preflight and the reset quarantined the database:\nmarker:\n%s\noutput:\n%s", data, out)
+			}
+			if err != nil {
+				t.Fatalf("compact failed: %v\n%s", err, out)
+			}
+			if !strings.Contains(out, "matches the working set read at its reset for every verified table") {
+				t.Fatalf("the write should be admitted by the reset-time snapshot:\n%s", out)
+			}
+			if strings.Contains(out, "running DOLT_GC --full") {
+				t.Fatalf("full GC must wait for the next run after drift against preflight:\n%s", out)
+			}
+			if rows := doltServerQueryForCompactTest(t, realDolt, port, tc.check); len(rows) != 1 || rows[0] != tc.want {
+				t.Fatalf("the flatten commit should carry the write: %s = %q, want %q\n%s", tc.check, rows, tc.want, out)
+			}
+			log := doltServerQueryForCompactTest(t, realDolt, port, "SELECT message FROM dolt_log ORDER BY commit_order DESC LIMIT 1")
+			if len(log) != 1 || log[0] != compactFlattenMessageForTest {
+				t.Fatalf("HEAD should be the flatten commit, got %q\n%s", log, out)
+			}
+		})
+	}
+}
+
+// Controls: a content change made inside the flatten call, after the
+// reset-time snapshot read and before DOLT_RESET (the stand-in for a flatten
+// that rewrote a row), differs from everything the script read. It must
+// quarantine and must not run full GC, alone or with a routine writer
 // committing right after the flatten: a commit after the flatten cannot
 // explain what is inside it, so it must not be read as writer-race evidence.
 func TestCompactScriptRealDoltChangeInsideFlattenStillQuarantines(t *testing.T) {
@@ -234,12 +324,12 @@ func TestCompactScriptRealDoltChangeInsideFlattenStillQuarantines(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			shimDir := flattenWindowShim(t, realDolt)
 			cityPath, dataDir, port := setupFlattenWindowDB(t, realDolt)
-			env := []string{"GC_TEST_BEFORE_FLATTEN_SQL=" + tc.inFlatten}
+			env := []string{"GC_TEST_INSIDE_FLATTEN_SQL=" + tc.inFlatten}
 			if tc.laterWrite {
 				env = append(env, laterWriter)
 			}
 			out, err := runFlattenWindowCompact(t, realDolt, shimDir, cityPath, dataDir, port, env...)
-			assertShimSideSQLRan(t, shimDir, "before.done", out)
+			assertShimSideSQLRan(t, shimDir, "inside.done", out)
 			if tc.laterWrite {
 				assertShimSideSQLRan(t, shimDir, "after.done", out)
 			}
@@ -249,6 +339,9 @@ func TestCompactScriptRealDoltChangeInsideFlattenStillQuarantines(t *testing.T) 
 			marker := filepath.Join(cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
 			if reason := compactMarkerValue(t, marker, "reason"); reason != tc.wantReason {
 				t.Fatalf("quarantine reason = %q, want %q\n%s", reason, tc.wantReason, out)
+			}
+			if check := compactMarkerValue(t, marker, "reset_snapshot_check"); !strings.HasPrefix(check, "mismatch: ") || !strings.Contains(check, "beads") {
+				t.Fatalf("reset_snapshot_check = %q, want a mismatch naming beads\n%s", check, out)
 			}
 			if strings.Contains(out, "running DOLT_GC --full") {
 				t.Fatalf("full GC must not run after an in-flatten change:\n%s", out)
