@@ -483,8 +483,8 @@ func TestCompactScriptRealDoltLostTableIsNamedInMarkerOnSnapshotMismatch(t *test
 		t.Fatalf("compact succeeded although the flatten commit lost a committed table:\n%s", out)
 	}
 	marker := filepath.Join(cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if check := compactMarkerValue(t, marker, "reset_snapshot_check"); strings.HasPrefix(check, "matched") {
-		t.Fatalf("this case needs the reset-time snapshot NOT to match, got %q\n%s", check, out)
+	if check := compactMarkerValue(t, marker, "reset_snapshot_check"); !strings.HasPrefix(check, "mismatch:") || !strings.Contains(check, "beads") {
+		t.Fatalf("this case needs the reset-time snapshot read and mismatched on beads, got %q\n%s", check, out)
 	}
 	if got := compactMarkerValue(t, marker, "committed_root_check"); got != "unproven: extra (outside verified set)" {
 		t.Fatalf("committed_root_check = %q, want the lost table\n%s", got, out)

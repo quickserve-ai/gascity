@@ -250,6 +250,7 @@ func (f compactScriptFixture) runWithArgs(t *testing.T, mode string, args []stri
 		"GC_DOLT_CONFIG_FILE",
 		"GC_FAKE_DOLT_COMPACT_MODE",
 		"GC_FAKE_DOLT_DIFF_STAT_TABLES",
+		"GC_FAKE_DOLT_DIFF_STAT_PRE_RESET_TABLES",
 		"GC_FAKE_DOLT_COUNT_FILE",
 		"GC_FAKE_DOLT_STATE_FILE",
 		"GC_FAKE_DOLT_HASH_STATE_FILE",
@@ -1406,6 +1407,13 @@ case "$query" in
         printf 'DOLT_DIFF_STAT must compare two different commits: %%s\n' "$query" >&2
         exit 65
       fi
+    fi
+    # A test may give the drift seen from the writer's pre-reset commit its
+    # own answer (writer_race_before_flatten reports writercommit there).
+    if [ "$ds_from" = "writercommit" ] && [ -n "${GC_FAKE_DOLT_DIFF_STAT_PRE_RESET_TABLES:-}" ]; then
+      # Word splitting is the point: one cell per listed table.
+      print_cells $GC_FAKE_DOLT_DIFF_STAT_PRE_RESET_TABLES
+      exit 0
     fi
     if [ -n "${GC_FAKE_DOLT_DIFF_STAT_TABLES:-}" ]; then
       # Word splitting is the point: one cell per listed table.
@@ -6802,6 +6810,33 @@ func TestCompactScriptWriterRaceDefersRequireCommittedRootProof(t *testing.T) {
 				t.Fatalf("GC must not run after a lost table:\n%s", string(data))
 			}
 		})
+	}
+}
+
+// A writer that commits a table between preflight and the reset and then
+// drops it uncommitted leaves it at neither the pre-flight head nor the
+// flatten commit: only the proof run from the writer's pre-reset commit can
+// see it go, so the HEAD-proven defer must refuse (GPT-6.2 Astra on #402).
+func TestCompactScriptWriterRaceDeferChecksRootFromPreResetCommit(t *testing.T) {
+	fixture := newCompactScriptFixture(t)
+	out, err := fixture.run(t, "writer_race_before_flatten", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500",
+		"GC_FAKE_DOLT_DIFF_STAT_PRE_RESET_TABLES=beads extra")
+	if err == nil {
+		t.Fatalf("a table committed after preflight and lost by the flatten must not be certified:\n%s", out)
+	}
+	quarantine := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
+	if got := compactMarkerValue(t, quarantine, "committed_root_check"); got != "unproven: extra (outside verified set)" {
+		t.Fatalf("committed_root_check = %q, want the table lost since the pre-reset commit\n%s", got, out)
+	}
+	data, readErr := os.ReadFile(fixture.doltLog)
+	if readErr != nil {
+		t.Fatalf("read dolt log: %v", readErr)
+	}
+	if !strings.Contains(string(data), "DOLT_DIFF_STAT('writercommit'") {
+		t.Fatalf("the proof never ran from the pre-reset commit:\n%s", string(data))
+	}
+	if strings.Contains(string(data), "DOLT_GC") {
+		t.Fatalf("GC must not run after a lost table:\n%s", string(data))
 	}
 }
 
