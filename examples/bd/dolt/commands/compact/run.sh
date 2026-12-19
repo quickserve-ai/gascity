@@ -1490,7 +1490,9 @@ flatten_matches_reset_snapshot() {
   fm_mismatch=""
   while IFS=" " read -r fm_t _fm_cnt fm_pre_hash; do
     [ -n "$fm_t" ] || continue
-    fm_reset_hash=$(printf '%s\n' "$fm_snapshot" | awk -v t="$fm_t" '$1 == t {print $2; exit}')
+    # String comparison: awk compares numeric-looking names numerically, so
+    # tables "01" and "1" would otherwise match each other.
+    fm_reset_hash=$(printf '%s\n' "$fm_snapshot" | awk -v t="$fm_t" '("x" $1) == ("x" t) {print $2; exit}')
     if ! fm_flat_hash=$(table_value_hash "$db" "$fm_t" "$fm_commit") || [ -z "$fm_flat_hash" ]; then
       flatten_reset_check_result="unavailable: flatten-commit hash probe failed for table=$fm_t"
       return 1
@@ -3414,7 +3416,10 @@ flatten_database() {
   # (hq 2026-09-27, two bd updates 1-2s after the flatten) becomes "the
   # flatten", hides from the writer-race gate, and its UPDATE reads as a
   # same-count hash drift. Empty when the row cannot be parsed.
-  flatten_commit=$(awk -F'|' 'NF >= 3 { v = $2; gsub(/[ \t]/, "", v); if (v == "hash") { inhash = 1; next } if (inhash && length(v) == 32 && v !~ /[^0-9a-v]/) { h = v; n++ } } END { if (n == 1) print h }' "$reset_out_tmp")
+  # Only a one-column result counts (NF == 3 for "| x |"): the reset-time
+  # snapshot above is two columns, and a verified table named "hash" in it
+  # must not open the commit-hash result.
+  flatten_commit=$(awk -F'|' 'NF == 3 { v = $2; gsub(/[ \t]/, "", v); if (v == "hash") { inhash = 1; next } if (inhash && length(v) == 32 && v !~ /[^0-9a-v]/) { h = v; n++ } } END { if (n == 1) print h }' "$reset_out_tmp")
   rm -f "$reset_out_tmp"
 
   if [ "$reset_rc" -ne 0 ]; then
