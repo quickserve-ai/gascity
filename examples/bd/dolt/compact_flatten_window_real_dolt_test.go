@@ -289,7 +289,7 @@ func TestCompactScriptRealDoltWriterBeforeResetDoesNotHideALostTable(t *testing.
 		t.Skipf("dolt not found: %v", err)
 	}
 	cases := []struct {
-		name, seed, drop, write, lost string
+		name, seed, drop, write, lost, why string
 	}{
 		{
 			name:  "dropped table",
@@ -307,6 +307,16 @@ func TestCompactScriptRealDoltWriterBeforeResetDoesNotHideALostTable(t *testing.
 			write: "UPDATE `1` SET v = 2 WHERE id = 1;",
 			lost:  "01",
 		},
+		{
+			// Tabular output pads cells, so a lost " beads" read as the verified "beads" until names were read
+			// between markers (GPT-6.2 Astra on #401).
+			name:  "dropped table whose name differs from a verified one only by a leading space",
+			seed:  "CREATE TABLE ` beads` (id int primary key); INSERT INTO ` beads` VALUES (1), (2); CALL DOLT_COMMIT('-Am', 'seed space');",
+			drop:  "DROP TABLE ` beads`",
+			write: "UPDATE beads SET name = 'written' WHERE id = 2;",
+			lost:  "%beads",
+			why:   "invalid name",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -322,7 +332,11 @@ func TestCompactScriptRealDoltWriterBeforeResetDoesNotHideALostTable(t *testing.
 			}
 			marker := filepath.Join(cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
 			check := compactMarkerValue(t, marker, "reset_snapshot_check")
-			want := "matched, but the committed root also changed outside the verified tables: [" + tc.lost + " (outside verified set)]"
+			why := tc.why
+			if why == "" {
+				why = "outside verified set"
+			}
+			want := "matched, but the committed root also changed outside the verified tables: [" + tc.lost + " (" + why + ")]"
 			if check != want {
 				t.Fatalf("reset_snapshot_check = %q, want %q\n%s", check, want, out)
 			}

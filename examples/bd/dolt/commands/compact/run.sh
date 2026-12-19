@@ -1512,6 +1512,23 @@ flatten_matches_reset_snapshot() {
   return 0
 }
 
+# diff_stat_names OUT — the table names from a DOLT_DIFF_STAT name query that
+# returned CONCAT('<', table_name, '>'), one per line. Tabular output pads
+# cells with spaces, so a name's own leading or trailing space cannot be told
+# from padding; the markers carry the exact name. Any character a valid table
+# name cannot hold (a space, a glob character, a marker) becomes "%": the
+# callers' unquoted loops then neither split nor expand it, and
+# valid_table_name refuses it, so the table counts as unproven. A row without
+# both markers prints "%" for the same reason.
+diff_stat_names() {
+  awk 'NR>=4 && /^\|/ {
+    if (match($0, /<.*>/)) { n = substr($0, RSTART + 1, RLENGTH - 2) } else { n = "%" }
+    gsub(/[^A-Za-z0-9_-]/, "%", n)
+    if (n == "") n = "%"
+    print n
+  }' "$1"
+}
+
 # diff_stat_preserved_tables — emit one table name per line for every table
 # DOLT_DIFF_STAT(<from>, <to>) reports as drifted whose content is PROVEN
 # preserved: rows_deleted=0 AND rows_modified=0 for that table between the
@@ -1535,12 +1552,12 @@ diff_stat_preserved_tables() {
   [ -n "$from" ] && [ -n "$to" ] || return 1
   stat_tmp=$(mktemp)
   if ! dolt_query "$db" \
-    "SELECT table_name FROM DOLT_DIFF_STAT('$from', '$to')" \
+    "SELECT CONCAT('<', table_name, '>') AS t FROM DOLT_DIFF_STAT('$from', '$to')" \
     > "$stat_tmp" 2>/dev/null; then
     rm -f "$stat_tmp"
     return 1
   fi
-  drift_tables=$(awk 'NR>=4 && /^\|/ {gsub(/^\| | \|$/, ""); sub(/^ +/, ""); sub(/ +$/, ""); gsub(/[^A-Za-z0-9_-]/, "%"); if ($0 != "") print}' "$stat_tmp")
+  drift_tables=$(diff_stat_names "$stat_tmp")
   rm -f "$stat_tmp"
   [ -n "$drift_tables" ] || return 1
   for stat_t in $drift_tables; do
@@ -1620,7 +1637,7 @@ db_root_drift_within_verified_tables() {
   stat_tmp=$(mktemp)
   stat_err_tmp=$(mktemp)
   if ! dolt_query "$db" \
-    "SELECT table_name FROM DOLT_DIFF_STAT('$from', '$to')" \
+    "SELECT CONCAT('<', table_name, '>') AS t FROM DOLT_DIFF_STAT('$from', '$to')" \
     > "$stat_tmp" 2>"$stat_err_tmp"; then
     printf 'compact: db=%s committed-root drift probe (DOLT_DIFF_STAT %s..%s) failed\n' \
       "$db" "$from" "$to" >&2
@@ -1629,11 +1646,8 @@ db_root_drift_within_verified_tables() {
     return 1
   fi
   rm -f "$stat_err_tmp"
-  # Only the cell padding is trimmed. Any character a valid table name cannot
-  # hold (a space, a glob character) becomes "%": the unquoted loop below then
-  # neither splits nor expands the name, and valid_table_name refuses it, so
-  # the table counts as unproven.
-  drift_tables=$(awk 'NR>=4 && /^\|/ {gsub(/^\| | \|$/, ""); sub(/^ +/, ""); sub(/ +$/, ""); gsub(/[^A-Za-z0-9_-]/, "%"); if ($0 != "") print}' "$stat_tmp")
+  # Exact names, or "%"-marked invalid ones: see diff_stat_names.
+  drift_tables=$(diff_stat_names "$stat_tmp")
   rm -f "$stat_tmp"
   if [ -z "$drift_tables" ]; then
     printf 'compact: db=%s committed-root drift probe returned empty DOLT_DIFF_STAT(%s..%s) — quarantine\n' \
