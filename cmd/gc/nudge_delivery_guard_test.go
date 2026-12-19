@@ -290,6 +290,65 @@ func TestDeliverSessionNotificationReportsAHeldNudge(t *testing.T) {
 	}
 }
 
+// TestDeliverSessionNotificationReportsAPermissionMenu: a permission menu
+// never reaches the human-prompt guard. The idle wait times out behind it, or
+// the pre-send check refuses; either way the seat is held.
+func TestDeliverSessionNotificationReportsAPermissionMenu(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(*runtime.Fake, string)
+	}{
+		{"idle wait timed out behind it", func(f *runtime.Fake, s string) {
+			f.WaitForIdleErrors[s] = errors.New("timed out waiting for idle")
+			f.PendingInteractions[s] = &runtime.PendingInteraction{RequestID: "r1", Kind: "approval"}
+		}},
+		{"refused just before typing", func(f *runtime.Fake, s string) {
+			f.NudgeErrors = map[string]error{s: fmt.Errorf("nudge: %w", runtime.ErrPendingInteraction)}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, fake, info, target := startLiveMailSeat(t)
+			tc.set(fake, info.SessionName)
+			outcome, err := deliverSessionNotification(target, openNudgeBeadStore(dir).Store, fake, notify.Notification{Kind: notify.KindMailArrival, Sender: "human"})
+			var held *mailNotifyHeldError
+			if outcome != notify.OutcomeQueuedHeld || !errors.As(err, &held) || held.Reason != tmux.NudgeDeferReasonApprovalPrompt {
+				t.Fatalf("outcome, err = %q, %v; want %q for %q", outcome, err, notify.OutcomeQueuedHeld, tmux.NudgeDeferReasonApprovalPrompt)
+			}
+		})
+	}
+}
+
+// TestDeliverSessionNotificationABusySeatIsNotHeld is the control: the idle
+// wait times out with no menu open, so the notice is plainly queued.
+func TestDeliverSessionNotificationABusySeatIsNotHeld(t *testing.T) {
+	dir, fake, info, target := startLiveMailSeat(t)
+	fake.WaitForIdleErrors[info.SessionName] = errors.New("timed out waiting for idle")
+	outcome, err := deliverSessionNotification(target, openNudgeBeadStore(dir).Store, fake, notify.Notification{Kind: notify.KindMailArrival, Sender: "human"})
+	if err != nil || outcome != notify.OutcomeQueuedLocal {
+		t.Fatalf("outcome, err = %q, %v; want %q, nil", outcome, err, notify.OutcomeQueuedLocal)
+	}
+}
+
+// TestReportMailNotifyHeldSaysOnlyWhatWasSeen: a guard that could not read the
+// box does not claim text in it, and a withheld submit admits the typed text.
+func TestReportMailNotifyHeldSaysOnlyWhatWasSeen(t *testing.T) {
+	for _, tc := range []struct {
+		held      mailNotifyHeldError
+		want, not string
+	}{
+		{mailNotifyHeldError{Reason: tmux.NudgeDeferReasonCaptureFailed}, "could not confirm that worker's input box was free (capture_failed)", "unsent text"},
+		{mailNotifyHeldError{Reason: tmux.NudgeDeferReasonComposerNotFound}, "could not confirm", "unsent text"},
+		{mailNotifyHeldError{Reason: tmux.NudgeDeferReasonHumanDraft}, "unsent text or a dialog (human_draft)", "not submitted"},
+		{mailNotifyHeldError{Reason: tmux.NudgeDeferReasonHumanDraft, AfterTyping: true}, "was not submitted", "could not confirm"},
+	} {
+		var stderr bytes.Buffer
+		reportMailNotifyHeld(&stderr, "gc mail send", "worker", &tc.held)
+		if got := stderr.String(); !strings.Contains(got, tc.want) || strings.Contains(got, tc.not) {
+			t.Errorf("%+v: %q, want %q and not %q", tc.held, got, tc.want, tc.not)
+		}
+	}
+}
+
 // TestDeliverSessionNotificationDeliveredIsNotHeld is the control: with no
 // guard refusal the same seat is woken live and nothing reads as held.
 func TestDeliverSessionNotificationDeliveredIsNotHeld(t *testing.T) {
@@ -392,5 +451,26 @@ func TestMailSendAllNotifyHeldTellsTheSender(t *testing.T) {
 	want := "gc mail send: held: worker's input box has unsent text or a dialog (question_dialog); the notice is queued for its next safe boundary, not delivered now\n"
 	if !strings.Contains(stderr.String(), want) || strings.Contains(stderr.String(), "nudge worker failed") {
 		t.Fatalf("stderr = %q, want %q and no failure line", stderr.String(), want)
+	}
+}
+
+// TestMailSendAllJSONNamesTheHeldRecipients: one recipient woken and one held
+// is notified=true, so the held one is named beside it.
+func TestMailSendAllJSONNamesTheHeldRecipients(t *testing.T) {
+	nf := func(to, _ string) error {
+		if to == "held" {
+			return &mailNotifyHeldError{Seat: to, Reason: tmux.NudgeDeferReasonHumanDraft}
+		}
+		return nil
+	}
+	recipients := map[string]bool{"human": true, "held": true, "worker": true}
+	var stdout, stderr bytes.Buffer
+	doMailSendAllJSON(beadmail.New(beads.NewMemStore()), events.Discard, recipients, "human", []string{"all hands"}, nf, true, &stdout, &stderr)
+	var res mailActionResult
+	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
+		t.Fatalf("decoding %q: %v", stdout.String(), err)
+	}
+	if !res.Notified || len(res.HeldRecipients) != 1 || res.HeldRecipients[0] != "held" {
+		t.Fatalf("notified, held_recipients = %v, %v; want true, [held]", res.Notified, res.HeldRecipients)
 	}
 }

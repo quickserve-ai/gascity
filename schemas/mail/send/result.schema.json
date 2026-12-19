@@ -27,7 +27,10 @@
     "messages": { "type": "array", "items": { "$ref": "#/$defs/message" } },
     "count": { "type": "integer", "minimum": 0 },
     "notified": { "type": "boolean" },
-    "notify_op_ids": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+    "notify_op_ids": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "held": { "type": "boolean" },
+    "held_reason": { "type": "string" },
+    "held_recipients": { "type": "array", "items": { "type": "string" } }
   },
   "additionalProperties": true
 }
