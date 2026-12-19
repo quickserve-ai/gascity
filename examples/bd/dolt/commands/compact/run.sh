@@ -3392,8 +3392,10 @@ flatten_database() {
   # the flatten commit and reads against preflight exactly like a row the
   # flatten rewrote. Against the reset-time hashes it does not: the flatten
   # commit must equal what the working set held at the reset
-  # (flatten_matches_reset_snapshot). A write between this read and the
-  # CALLs below still differs and still quarantines.
+  # (flatten_matches_reset_snapshot, used only as the last defer before a
+  # quarantine; see its call site for what it does and does not prove). A
+  # healthy flatten that takes in a write landing between this read and the
+  # CALLs below differs from the read and still quarantines.
   reset_snapshot_sql=$(reset_snapshot_query "$preflight_tmp")
 
   # Soft-reset to the watermark + commit-everything is the flatten
@@ -3598,19 +3600,35 @@ flatten_database() {
       rm -f "$preflight_tmp"
       return 0
     fi
-    # Writer between preflight and the reset. Every category above compares
-    # the flatten commit with the preflight snapshot; this one compares it
-    # with the working set the flatten itself committed, read in the same
-    # invocation just before DOLT_RESET. Equal for every verified table means
-    # the flatten preserved exactly what it was given, so whatever drifted
-    # against preflight was written in between. Needs the flatten's own
-    # commit (pinned reads); a table-list change or a probe failure still
-    # quarantines.
+    # Last chance to defer before the quarantine: a writer between preflight
+    # and the reset (ga-hxnjc4). The categories above compare the flatten
+    # commit with the preflight snapshot; this one compares it with the
+    # working set read in the same invocation just before DOLT_RESET.
+    #
+    # What it proves, and only this: for every verified table the flatten
+    # commit equals the working set at that read, and every other table that
+    # differs between the pre-flight head and the flatten commit is one of
+    # pre-flight's explained exclusions (db_root_drift_within_verified_tables;
+    # without it a committed table missing from the working set would slip
+    # through, since nothing above covers tables outside the pre-flight
+    # file). It does not see a write made after the read: a healthy flatten
+    # takes that write in, differs from the read and quarantines; a flatten
+    # that lost it while landing exactly on the read state would pass. The
+    # preflight comparison has the same blind spot from an earlier point.
+    # Dolt offers no boundary that holds the read and DOLT_COMMIT('-Am') to
+    # one state: a write from another session lands in the commit even inside
+    # an explicit transaction (tested on 2.2.4). Needs the flatten's own
+    # commit (pinned reads); a table-list change or a probe failure skips it.
     reset_snapshot_check="not run"
     if [ "${verify_counts_saw_table_list_change:-0}" != "1" ] && \
        [ "${verify_counts_saw_probe_failure:-0}" != "1" ]; then
       if flatten_matches_reset_snapshot "$db" "$flatten_commit" "$preflight_tmp" "$reset_snapshot"; then
-        printf 'compact: db=%s flatten commit %s matches the working set read at its reset for every verified table; drift against preflight in [%s] was written between preflight and the reset, not by the flatten; deferring, will retry next run\n' \
+        if ! db_root_drift_within_verified_tables "$db" "$head" "$flatten_head" "$preflight_tmp"; then
+          flatten_reset_check_result="matched, but the committed root also changed outside the verified tables: [${db_root_drift_stat_tables# }]"
+        fi
+      fi
+      if [ "$flatten_reset_check_result" = "matched" ]; then
+        printf 'compact: db=%s flatten commit %s matches the working set read at its reset for every verified table, and the committed-root drift is confined to verified or explained tables; drift against preflight in [%s] was written between preflight and the reset, not by the flatten; deferring, will retry next run\n' \
           "$db" "$flatten_head" "${flatten_reset_drift_tables# }" >&2
         if ! defer_writer_race_after_flatten "$db" "$flatten_head" \
           "$remote" "$expected_remote_head" "$expected_remote_head_verified" \
