@@ -31,6 +31,15 @@ import (
 // and restarts only a server that fails every one. A dead server, one whose
 // port is refused or held by another process, or a read-only one is
 // recovered at once, exactly as before.
+//
+// Two bounds keep the grace from running forever (ga-do3sk7.1). Callers
+// spaced more than the episode gap apart start a new episode each time, so
+// the marker also keeps a pid-level start that survives those resets: once it
+// is managedDoltRecoverSlowPIDCap old, the grace ends into the same re-probes.
+// It resets only after managedDoltRecoverSlowPIDGap with no decline, so a
+// slowdown hours after the last one still gets its full grace. And a wall
+// clock that steps back moves the marker's times back by the step, so the
+// time already waited is kept rather than stretched.
 
 const (
 	// managedDoltRecoverSlowGrace is how long recovery keeps declining to
@@ -44,6 +53,14 @@ const (
 	// managedDoltRecoverReprobes is how many more probes a server past its
 	// grace gets before the restart; one success ends the episode instead.
 	managedDoltRecoverReprobes = 2
+	// managedDoltRecoverSlowPIDCap bounds the declines for one pid across
+	// episode resets, so callers spaced past the episode gap cannot keep a
+	// wedged server declined forever.
+	managedDoltRecoverSlowPIDCap = 30 * time.Minute
+	// managedDoltRecoverSlowPIDGap resets the pid-level start: a decline this
+	// long after the previous one begins a new count toward the cap. Callers
+	// spaced further apart than this are the remaining unbounded case.
+	managedDoltRecoverSlowPIDGap = 30 * time.Minute
 )
 
 // managedDoltLiveness is what recovery can tell about the managed server.
@@ -94,6 +111,38 @@ type managedDoltRecoverSlowMarker struct {
 	PID       int   `json:"pid"`
 	FirstUnix int64 `json:"first_unix"`
 	LastUnix  int64 `json:"last_unix"`
+	// PIDFirstUnix is the first decline for PID since the last pid-level
+	// reset; it survives episode resets. Zero in a marker written before
+	// ga-do3sk7.1, which reads it as FirstUnix.
+	PIDFirstUnix int64 `json:"pid_first_unix,omitempty"`
+}
+
+// advanceManagedDoltRecoverSlowMarker applies one decline at now to the
+// marker read from disk and returns the marker to write.
+func advanceManagedDoltRecoverSlowMarker(marker managedDoltRecoverSlowMarker, pid int, now time.Time) managedDoltRecoverSlowMarker {
+	nowUnix := now.Unix()
+	if marker.PID != pid || marker.FirstUnix <= 0 {
+		return managedDoltRecoverSlowMarker{PID: pid, FirstUnix: nowUnix, LastUnix: nowUnix, PIDFirstUnix: nowUnix}
+	}
+	if marker.PIDFirstUnix <= 0 || marker.PIDFirstUnix > marker.FirstUnix {
+		marker.PIDFirstUnix = marker.FirstUnix
+	}
+	if step := marker.LastUnix - nowUnix; step > 0 {
+		// The clock stepped back: move every time back by the step, so the
+		// time already waited is neither lost nor stretched.
+		marker.FirstUnix -= step
+		marker.PIDFirstUnix -= step
+		marker.LastUnix = nowUnix
+	}
+	gap := time.Duration(nowUnix-marker.LastUnix) * time.Second
+	if gap > managedDoltRecoverSlowPIDGap {
+		marker.PIDFirstUnix = nowUnix
+	}
+	if gap > managedDoltRecoverSlowEpisodeGap {
+		marker.FirstUnix = nowUnix
+	}
+	marker.LastUnix = nowUnix
+	return marker
 }
 
 // defaultManagedDoltLiveListener classifies the managed server. Live: the
@@ -166,14 +215,10 @@ func recoverManagedDoltDeclineSlowServer(cityPath, host, port, user string, ops 
 	if path == "" {
 		return false // no marker, no bounded grace: recover as before
 	}
-	marker := readManagedDoltRecoverSlowMarker(path)
-	last := time.Unix(marker.LastUnix, 0)
-	if marker.PID != pid || marker.FirstUnix <= 0 || now.Sub(last) > managedDoltRecoverSlowEpisodeGap {
-		marker = managedDoltRecoverSlowMarker{PID: pid, FirstUnix: now.Unix()}
-	}
-	marker.LastUnix = now.Unix()
+	marker := advanceManagedDoltRecoverSlowMarker(readManagedDoltRecoverSlowMarker(path), pid, now)
 	waited := now.Sub(time.Unix(marker.FirstUnix, 0))
-	if waited >= managedDoltRecoverSlowGrace {
+	pidWaited := now.Sub(time.Unix(marker.PIDFirstUnix, 0))
+	if waited >= managedDoltRecoverSlowGrace || pidWaited >= managedDoltRecoverSlowPIDCap {
 		clearManagedDoltRecoverSlowMarker(cityPath)
 		// The grace counts recovery calls, not continuous failure, so probe
 		// again before treating the server as wedged. One answer ends the

@@ -79,7 +79,8 @@ func TestRecoverManagedDolt_SlowServer(t *testing.T) {
 		reprobes[i] = "query"
 	}
 	pastGrace := &managedDoltRecoverSlowMarker{PID: 111, FirstUnix: now.Add(-11 * time.Minute).Unix(), LastUnix: now.Add(-time.Minute).Unix()}
-	fresh := &managedDoltRecoverSlowMarker{PID: 111, FirstUnix: now.Unix(), LastUnix: now.Unix()}
+	fresh := &managedDoltRecoverSlowMarker{PID: 111, FirstUnix: now.Unix(), LastUnix: now.Unix(), PIDFirstUnix: now.Unix()}
+	at := func(d time.Duration) int64 { return now.Add(d).Unix() }
 
 	tests := []struct {
 		name       string
@@ -131,12 +132,42 @@ func TestRecoverManagedDolt_SlowServer(t *testing.T) {
 			wantDecl: true,
 		},
 		{
-			name:       "inside the grace: still declined, episode start kept",
-			marker:     &managedDoltRecoverSlowMarker{PID: 111, FirstUnix: now.Add(-9 * time.Minute).Unix(), LastUnix: now.Add(-time.Minute).Unix()},
+			name:     "inside the grace: still declined, episode start kept",
+			marker:   &managedDoltRecoverSlowMarker{PID: 111, FirstUnix: now.Add(-9 * time.Minute).Unix(), LastUnix: now.Add(-time.Minute).Unix()},
+			live:     livenessIs(111, managedDoltLive),
+			wantOps:  declined,
+			wantDecl: true,
+			// A marker written before ga-do3sk7.1 has no pid-level start; it
+			// reads as the episode start.
+			wantMarker: &managedDoltRecoverSlowMarker{PID: 111, FirstUnix: at(-9 * time.Minute), LastUnix: now.Unix(), PIDFirstUnix: at(-9 * time.Minute)},
+		},
+		{
+			name:    "sparse callers: an episode reset under the pid cap does not reset the cap, so a wedged server is restarted",
+			marker:  &managedDoltRecoverSlowMarker{PID: 111, FirstUnix: at(-6 * time.Minute), LastUnix: at(-6 * time.Minute), PIDFirstUnix: at(-31 * time.Minute)},
+			live:    livenessIs(111, managedDoltLive),
+			wantOps: append(append(append([]string{}, declined...), reprobes...), restart...),
+		},
+		{
+			name:       "an episode reset under the pid cap still starts a fresh grace",
+			marker:     &managedDoltRecoverSlowMarker{PID: 111, FirstUnix: at(-20 * time.Minute), LastUnix: at(-6 * time.Minute), PIDFirstUnix: at(-20 * time.Minute)},
 			live:       livenessIs(111, managedDoltLive),
 			wantOps:    declined,
 			wantDecl:   true,
-			wantMarker: &managedDoltRecoverSlowMarker{PID: 111, FirstUnix: now.Add(-9 * time.Minute).Unix(), LastUnix: now.Unix()},
+			wantMarker: &managedDoltRecoverSlowMarker{PID: 111, FirstUnix: now.Unix(), LastUnix: now.Unix(), PIDFirstUnix: at(-20 * time.Minute)},
+		},
+		{
+			name:       "a clock stepped back an hour keeps the time already waited (8 of 10 min)",
+			marker:     &managedDoltRecoverSlowMarker{PID: 111, FirstUnix: at(51 * time.Minute), LastUnix: at(59 * time.Minute), PIDFirstUnix: at(51 * time.Minute)},
+			live:       livenessIs(111, managedDoltLive),
+			wantOps:    declined,
+			wantDecl:   true,
+			wantMarker: &managedDoltRecoverSlowMarker{PID: 111, FirstUnix: at(-8 * time.Minute), LastUnix: now.Unix(), PIDFirstUnix: at(-8 * time.Minute)},
+		},
+		{
+			name:    "a clock stepped back does not stretch a grace already spent: re-probed, then restarted",
+			marker:  &managedDoltRecoverSlowMarker{PID: 111, FirstUnix: at(49 * time.Minute), LastUnix: at(59 * time.Minute), PIDFirstUnix: at(49 * time.Minute)},
+			live:    livenessIs(111, managedDoltLive),
+			wantOps: append(append(append([]string{}, declined...), reprobes...), restart...),
 		},
 		{
 			name:       "an old episode does not count toward the grace",
@@ -341,5 +372,37 @@ func TestRecoverManagedDolt_SlowNewServerIsKept(t *testing.T) {
 				t.Errorf("report.Healthy = true for a server that failed its health check")
 			}
 		})
+	}
+}
+
+// A wedged server whose callers come 6 min apart (past the 5 min episode gap)
+// used to be declined forever, because each call started a new grace. The
+// pid-level cap restarts it once 30 min have passed since its first decline
+// (ga-do3sk7.1).
+func TestRecoverManagedDolt_SparseCallersReachThePIDCap(t *testing.T) {
+	start := time.Date(2026, 12, 19, 4, 0, 0, 0, time.UTC)
+	cityPath := setupRecoveryTestCity(t)
+	pinSlowRecovery(t, start)
+	healthy := managedDoltSQLHealthReport{QueryReady: true, ReadOnly: "false"}
+	for i := 0; ; i++ {
+		at := start.Add(time.Duration(i) * 6 * time.Minute)
+		managedDoltRecoverNow = func() time.Time { return at }
+		var gotOps []string
+		report, err := recoverManagedDoltProcessWithOps(cityPath, "127.0.0.1", "3306", "root", "warning", 2*time.Second,
+			slowRecoveryOps(&gotOps, livenessIs(111, managedDoltLive), nil, healthy, nil))
+		if err != nil {
+			t.Fatalf("call at +%s: error = %v", at.Sub(start), err)
+		}
+		elapsed := at.Sub(start)
+		if elapsed < managedDoltRecoverSlowPIDCap {
+			if !report.DeclinedSlow || report.Restarted {
+				t.Fatalf("call at +%s: report = %+v, want declined (inside the pid cap)", elapsed, report)
+			}
+			continue
+		}
+		if report.DeclinedSlow || !report.Restarted {
+			t.Fatalf("call at +%s: report = %+v, want restarted at the pid cap; ops:\n%s", elapsed, report, strings.Join(gotOps, "\n"))
+		}
+		return
 	}
 }
