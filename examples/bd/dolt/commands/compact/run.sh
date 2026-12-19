@@ -1540,7 +1540,7 @@ diff_stat_preserved_tables() {
     rm -f "$stat_tmp"
     return 1
   fi
-  drift_tables=$(awk 'NR>=4 && /^\|/ {gsub(/^\| | \|$/, ""); sub(/^ +/, ""); sub(/ +$/, ""); gsub(/ /, "?"); if ($0 != "") print}' "$stat_tmp")
+  drift_tables=$(awk 'NR>=4 && /^\|/ {gsub(/^\| | \|$/, ""); sub(/^ +/, ""); sub(/ +$/, ""); gsub(/[^A-Za-z0-9_-]/, "%"); if ($0 != "") print}' "$stat_tmp")
   rm -f "$stat_tmp"
   [ -n "$drift_tables" ] || return 1
   for stat_t in $drift_tables; do
@@ -1629,7 +1629,11 @@ db_root_drift_within_verified_tables() {
     return 1
   fi
   rm -f "$stat_err_tmp"
-  drift_tables=$(awk 'NR>=4 && /^\|/ {gsub(/^\| | \|$/, ""); sub(/^ +/, ""); sub(/ +$/, ""); gsub(/ /, "?"); if ($0 != "") print}' "$stat_tmp")
+  # Only the cell padding is trimmed. Any character a valid table name cannot
+  # hold (a space, a glob character) becomes "%": the unquoted loop below then
+  # neither splits nor expands the name, and valid_table_name refuses it, so
+  # the table counts as unproven.
+  drift_tables=$(awk 'NR>=4 && /^\|/ {gsub(/^\| | \|$/, ""); sub(/^ +/, ""); sub(/ +$/, ""); gsub(/[^A-Za-z0-9_-]/, "%"); if ($0 != "") print}' "$stat_tmp")
   rm -f "$stat_tmp"
   if [ -z "$drift_tables" ]; then
     printf 'compact: db=%s committed-root drift probe returned empty DOLT_DIFF_STAT(%s..%s) — quarantine\n' \
