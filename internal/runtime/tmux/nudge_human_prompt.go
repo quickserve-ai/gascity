@@ -326,7 +326,26 @@ func readComposerBox(lines []string, promptPrefix string) (composerBox, bool) {
 	if len(rules) < 2 {
 		return composerBox{}, false
 	}
-	top, bottom := rules[len(rules)-2], rules[len(rules)-1]
+	// The box is the last rule and the nearest rule above it whose next
+	// non-blank line opens the composer. A draft line of 8+ rule characters
+	// reads as a rule too, so up to composerInteriorRules of them may sit
+	// inside the box: step back past each one (#408 review). Stepping back
+	// only finds a box where none was found, so it can add a refusal, never
+	// a nudge typed into a box the nearest pair missed.
+	bottom := rules[len(rules)-1]
+	for k := len(rules) - 2; k >= 0 && k >= len(rules)-2-composerInteriorRules; k-- {
+		if box, ok := readComposerBoxBetween(lines, rules[k], bottom, promptPrefix); ok {
+			return box, true
+		}
+	}
+	return composerBox{}, false
+}
+
+// composerInteriorRules bounds how many rule-looking lines a draft may hold
+// and still be read as one box.
+const composerInteriorRules = 2
+
+func readComposerBoxBetween(lines []string, top, bottom int, promptPrefix string) (composerBox, bool) {
 	prefix := strings.ReplaceAll(promptPrefix, "\u00a0", " ")
 	bare := strings.TrimSpace(prefix)
 	var box composerBox
