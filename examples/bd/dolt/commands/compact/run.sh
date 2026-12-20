@@ -500,6 +500,10 @@ pending_gc_dir="$PACK_STATE_DIR/compact-pending-gc"
 pending_push_dir="$PACK_STATE_DIR/compact-pending-push"
 pending_push_backup_dir="$PACK_STATE_DIR/compact-pending-push-backup"
 quarantine_dir="$PACK_STATE_DIR/compact-quarantine"
+# One JSON line per writer-race defer and per restore after a failed flatten
+# (record_compact_decision); the oldest lines go past compact_decisions_max.
+compact_decisions_file="$PACK_STATE_DIR/compact-decisions.jsonl"
+compact_decisions_max=2000
 notify_state_root="$PACK_STATE_DIR/compact-notify-state"
 
 # DB discovery uses rig metadata.json files first (authoritative), with a
@@ -1265,6 +1269,7 @@ verify_counts() {
   verify_counts_saw_gain=0
   verify_counts_saw_gain_hash_drift=0
   verify_counts_gain_drift_tables=""
+  verify_counts_decrease_tables=""
   verify_counts_saw_row_decrease=0
   verify_counts_saw_decrease_hash_drift=0
   verify_counts_saw_same_count_hash_drift=0
@@ -1332,6 +1337,7 @@ verify_counts() {
           "$db" "$t" "$expected" "$actual" >&2
         verify_counts_drift_details="${verify_counts_drift_details};table=$t,before_rows=$expected,after_rows=$actual,before_hash=$expected_hash,after_hash=$actual_hash,category=row_count_decrease"
         verify_counts_saw_row_decrease=1
+        verify_counts_decrease_tables="$verify_counts_decrease_tables $t"
         table_had_row_decrease=1
         if [ "$fail" -ne 1 ]; then
           fail=1
@@ -1907,6 +1913,185 @@ emit_compact_quarantine_event() {
   _ca_created_at="${5:-<unknown>}"
   _ca_msg="db=$_ca_db type=$_ca_type marker=$_ca_path reason=$_ca_reason created_at=$_ca_created_at recipient=$compact_alert_to"
   gc event emit dolt.compact.quarantine --actor controller --message "$_ca_msg" || true
+}
+
+# json_text VALUE — VALUE as the inside of a JSON string: backslash and
+# double quote escaped, control characters (newlines included) dropped. Two
+# steps, each the last stage of its pipeline, so a failure in either is seen.
+json_text() {
+  _jt_v=$(printf '%s' "$1" | tr -d '\000-\037') || return 1
+  printf '%s' "$_jt_v" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+}
+
+# record_compact_decision DB KIND PATH OUTCOME — one durable record of a
+# compactor decision (ga-xluyfg.1): a dolt.compact.<KIND> event and one JSON
+# line in compact_decisions_file, both carrying the same fields. KIND is defer
+# (a writer-race defer; PATH names the branch that decided) or restore (after
+# a failed flatten). It reads the flatten state the caller left: the preflight
+# head ($head), the pre-reset head, which is a SAMPLE taken before the
+# flatten call and is labelled so, the flatten head and whether DOLT_COMMIT's
+# hash was parsed, the committed-root check, and the tables the checks named
+# (row-count gain, same-count drift, row-count decrease, and the committed-root
+# proof's proven, first-committed and dropped-ignored lists). A field the
+# script could not produce is "unknown". Ids and table names only, never row
+# data.
+#
+# The record is evidence, not a gate: nothing here may end the run or change
+# a decision or the exit code. The ledger is rewritten whole (its last
+# compact_decisions_max - 1 lines plus the new one, into a temp file in the
+# same directory, then mv) under a mkdir lock on the ledger path, inside a
+# subshell, so a signal or a full disk costs only this record and never leaves
+# a partial line. A lock is released only by the writer that took it, never by
+# age: a busy lock skips the ledger line, and the event still carries the
+# record. Every failure is one stderr warning.
+record_compact_decision() {
+  _rd_db="$1"
+  _rd_kind="$2"
+  _rd_path="$3"
+  _rd_outcome="$4"
+  _rd_root_check="${db_root_drift_result:-not run}"
+  _rd_tables=""
+  if [ "$_rd_kind" = "restore" ]; then
+    # A restore runs before any proof.
+    _rd_root_check="not run"
+  else
+    _rd_sorted=""
+    if _rd_sorted=$(printf '%s\n' ${verify_counts_gain_drift_tables:-} ${verify_counts_same_count_drift_tables:-} \
+      ${verify_counts_decrease_tables:-} ${db_root_drift_proven_tables:-} ${db_root_drift_first_committed_tables:-} \
+      ${db_root_drift_dropped_ignored_tables:-} | sort -u 2>/dev/null); then
+      _rd_tables=$(printf '%s' "$_rd_sorted" | tr '\n' ' ' 2>/dev/null) || _rd_tables="unknown"
+      _rd_tables=${_rd_tables% }
+    else
+      _rd_tables="unknown"
+    fi
+  fi
+  _rd_parsed=false
+  if [ -n "${flatten_commit:-}" ]; then
+    _rd_parsed=true
+  fi
+  _rd_ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || _rd_ts=""
+  [ -n "$_rd_ts" ] || _rd_ts="unknown"
+  _rd_preflight="${head:-}"
+  [ -n "$_rd_preflight" ] || _rd_preflight="unknown"
+  _rd_prereset="${head_before_reset:-}"
+  [ -n "$_rd_prereset" ] || _rd_prereset="unknown"
+  _rd_fhead="${flatten_head:-}"
+  [ -n "$_rd_fhead" ] || _rd_fhead="unknown"
+
+  # The event goes first and carries every field, so the evidence survives
+  # even when the ledger line cannot be written.
+  _rd_event="emitted"
+  gc event emit "dolt.compact.$_rd_kind" --actor controller \
+    --message "db=$_rd_db kind=$_rd_kind path=$_rd_path outcome=$_rd_outcome preflight_head=$_rd_preflight pre_reset_head_sampled=$_rd_prereset flatten_head=$_rd_fhead flatten_commit_parsed=$_rd_parsed committed_root_check=[$_rd_root_check] drift_tables=[$_rd_tables] ts=$_rd_ts" \
+    >/dev/null 2>&1 || {
+    _rd_event="not emitted"
+    printf 'compact: db=%s WARN: dolt.compact.%s event not emitted (path=%s outcome=%s)\n' "$_rd_db" "$_rd_kind" "$_rd_path" "$_rd_outcome" >&2 || true
+  }
+
+  # Each value is escaped in its own step, so a failed escape is seen, not
+  # written as an empty field.
+  _rd_fail=""
+  _rd_j_db=$(json_text "$_rd_db") || _rd_fail=1
+  _rd_j_path=$(json_text "$_rd_path") || _rd_fail=1
+  _rd_j_outcome=$(json_text "$_rd_outcome") || _rd_fail=1
+  _rd_j_preflight=$(json_text "$_rd_preflight") || _rd_fail=1
+  _rd_j_prereset=$(json_text "$_rd_prereset") || _rd_fail=1
+  _rd_j_fhead=$(json_text "$_rd_fhead") || _rd_fail=1
+  _rd_j_root=$(json_text "$_rd_root_check") || _rd_fail=1
+  _rd_j_tables=$(json_text "$_rd_tables") || _rd_fail=1
+  if [ -n "$_rd_fail" ] || [ -z "$_rd_j_db" ] || [ -z "$_rd_j_path" ] || [ -z "$_rd_j_outcome" ]; then
+    printf 'compact: db=%s WARN: decision record not written (could not format it; kind=%s path=%s outcome=%s); the decision stands\n' \
+      "$_rd_db" "$_rd_kind" "$_rd_path" "$_rd_outcome" >&2 || true
+    return 0
+  fi
+  _rd_line="{\"ts\":\"$_rd_ts\",\"db\":\"$_rd_j_db\",\"kind\":\"$_rd_kind\",\"path\":\"$_rd_j_path\",\"outcome\":\"$_rd_j_outcome\",\"preflight_head\":\"$_rd_j_preflight\",\"pre_reset_head_sampled\":\"$_rd_j_prereset\",\"flatten_head\":\"$_rd_j_fhead\",\"flatten_commit_parsed\":$_rd_parsed,\"committed_root_check\":\"$_rd_j_root\",\"drift_tables\":\"$_rd_j_tables\"}"
+
+  _rd_rc=0
+  (
+    set +e
+    _rd_lock="$compact_decisions_file.lock"
+    _rd_tmp=""
+    _rd_have_lock=0
+    # Installed before the lock is taken: the trap removes the temp file, and
+    # the lock only if this writer took it. A catchable signal exits through
+    # the same path (an EXIT trap alone does not run when sh dies of a signal).
+    trap 'rm -f "$_rd_tmp"; if [ "$_rd_have_lock" = 1 ]; then rm -f "$_rd_lock/pid"; rmdir "$_rd_lock"; fi' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    mkdir -p "$PACK_STATE_DIR" || exit 3
+    if [ -e "$compact_decisions_file" ] && [ ! -f "$compact_decisions_file" ]; then
+      exit 4
+    fi
+    # Never broken by age. The lock holds its owner's pid (this compactor
+    # run, $$); it is taken over only when that owner is provably not running
+    # (no such process), or is this same run, whose records are written one at
+    # a time, so a lock it holds now was left by an earlier writer that was
+    # killed (SIGKILL, a crash). A lock with no readable pid is never taken.
+    _rd_tries=0
+    until mkdir "$_rd_lock" 2>/dev/null; do
+      _rd_owner=$(cat "$_rd_lock/pid" 2>/dev/null) || _rd_owner=""
+      case "$_rd_owner" in
+        '' | *[!0-9]*) ;;
+        *)
+          if [ "$_rd_owner" = "$$" ] || ! kill -0 "$_rd_owner" 2>/dev/null; then
+            # Move it aside in one step, then re-read the owner: if another
+            # writer replaced the lock between the read and the move, this
+            # moved a live lock, so it goes back untouched.
+            _rd_stale="$_rd_lock.stale.$$"
+            if mv "$_rd_lock" "$_rd_stale" 2>/dev/null; then
+              if [ "$(cat "$_rd_stale/pid" 2>/dev/null)" = "$_rd_owner" ]; then
+                rm -f "$_rd_stale/pid"
+                rmdir "$_rd_stale" 2>/dev/null || true
+                printf 'compact: decision ledger lock %s was left by pid %s, which is not running; taken over\n' \
+                  "$_rd_lock" "$_rd_owner" >&3 || true
+                continue
+              fi
+              mv "$_rd_stale" "$_rd_lock" 2>/dev/null || true
+            fi
+          fi
+          ;;
+      esac
+      _rd_tries=$((_rd_tries + 1))
+      [ "$_rd_tries" -lt 10 ] || exit 5
+      sleep 1
+    done
+    _rd_have_lock=1
+    printf '%s\n' "$$" > "$_rd_lock/pid" 2>/dev/null || true
+    _rd_tmp=$(mktemp "$compact_decisions_file.XXXXXX") || exit 6
+    if [ -f "$compact_decisions_file" ]; then
+      tail -n "$((compact_decisions_max - 1))" "$compact_decisions_file" > "$_rd_tmp" || exit 7
+      # A last line without its newline would glue the new record onto it.
+      if [ -s "$_rd_tmp" ] && [ -n "$(tail -c 1 "$_rd_tmp")" ]; then
+        printf '\n' >> "$_rd_tmp" || exit 7
+      fi
+    fi
+    printf '%s\n' "$_rd_line" >> "$_rd_tmp" || exit 7
+    mv -f "$_rd_tmp" "$compact_decisions_file" || exit 8
+    _rd_tmp=""
+    exit 0
+  ) 3>&2 2>/dev/null || _rd_rc=$?
+  if [ "$_rd_rc" -ne 0 ]; then
+    case "$_rd_rc" in
+      3) _rd_why="cannot create $PACK_STATE_DIR" ;;
+      4) _rd_why="$compact_decisions_file is not a regular file" ;;
+      5) _rd_why="its lock $compact_decisions_file.lock stayed held for 10s by a running owner, or one with no readable pid; remove it if no compactor is running" ;;
+      129 | 130 | 143)
+        if [ -e "$compact_decisions_file.lock" ]; then
+          _rd_why="the writer was stopped by a signal (status $_rd_rc); its lock $compact_decisions_file.lock is still present"
+        else
+          _rd_why="the writer was stopped by a signal (status $_rd_rc); no lock is left"
+        fi
+        ;;
+      6) _rd_why="cannot create a temp file" ;;
+      7) _rd_why="cannot write the temp file" ;;
+      8) _rd_why="cannot replace the ledger" ;;
+      *) _rd_why="the writer ended with status $_rd_rc" ;;
+    esac
+    printf 'compact: db=%s WARN: decision record not written to %s (%s; kind=%s path=%s outcome=%s); the decision stands (its dolt.compact.%s event was %s)\n' \
+      "$_rd_db" "$compact_decisions_file" "$_rd_why" "$_rd_kind" "$_rd_path" "$_rd_outcome" "$_rd_kind" "$_rd_event" >&2 || true
+  fi
+  return 0
 }
 
 # quarantine_notify_error holds why the last alert did not land, for the
@@ -2674,11 +2859,13 @@ restore_head_if_current() {
   if [ "$current_head" = "$head" ]; then
     printf 'compact: db=%s already at pre-flatten HEAD=%s after %s\n' \
       "$db" "$head" "$reason" >&2
+    record_compact_decision "$db" restore flatten_failure already-at-head
     return 0
   fi
   if [ "$current_head" != "$expected_current" ]; then
     printf 'compact: db=%s current HEAD=%s is neither pre-flatten HEAD=%s nor expected recovery HEAD=%s after %s — refusing to move the branch; manual repair required\n' \
       "$db" "${current_head:-<empty>}" "$head" "$expected_current" "$reason" >&2
+    record_compact_decision "$db" restore flatten_failure refused
     return 1
   fi
 
@@ -2690,6 +2877,7 @@ restore_head_if_current() {
       "$db" "$head" "$restore_rc" >&2
     emit_error_file "$db" "$restore_err_tmp"
     rm -f "$restore_err_tmp"
+    record_compact_decision "$db" restore flatten_failure reset-failed
     return 1
   fi
   rm -f "$restore_err_tmp"
@@ -2698,10 +2886,12 @@ restore_head_if_current() {
   if [ "$restored_head" != "$head" ]; then
     printf 'compact: db=%s restore verification failed want_HEAD=%s got_HEAD=%s after %s — manual repair required\n' \
       "$db" "$head" "${restored_head:-<empty>}" "$reason" >&2
+    record_compact_decision "$db" restore flatten_failure verify-failed
     return 1
   fi
   printf 'compact: db=%s restored pre-flatten HEAD=%s after %s (soft reset: working set kept)\n' \
     "$db" "$head" "$reason" >&2
+  record_compact_decision "$db" restore flatten_failure soft-restored
   return 0
 }
 
@@ -2754,9 +2944,11 @@ defer_writer_race_after_flatten() {
     fi
     printf 'compact: db=%s leaving post-flatten HEAD=%s in place after writer race; pending-GC marker write failed, manual repair required before compaction or GC\n' \
       "$db" "${current_head:-<empty>}" >&2
+    record_compact_decision "$db" defer "${defer_path:-unknown}" marker-write-failed
     return 1
   fi
   preserve_head_after_writer_race_defer "$db" "$flatten_head" || true
+  record_compact_decision "$db" defer "${defer_path:-unknown}" deferred
   return 0
 }
 
@@ -2996,6 +3188,7 @@ flatten_database() {
   verify_counts_saw_gain=0
   verify_counts_saw_gain_hash_drift=0
   verify_counts_gain_drift_tables=""
+  verify_counts_decrease_tables=""
   verify_counts_saw_row_decrease=0
   verify_counts_saw_decrease_hash_drift=0
   verify_counts_saw_same_count_hash_drift=0
@@ -3014,6 +3207,12 @@ flatten_database() {
   postflight_hash=""
   writer_race_detected=0
   preflight_excluded_tables=""
+  defer_path=""
+  # The committed-root proof sets these per call; clear them so a database
+  # it never ran on does not record an earlier one's tables.
+  db_root_drift_proven_tables=""
+  db_root_drift_first_committed_tables=""
+  db_root_drift_dropped_ignored_tables=""
 
   if [ -n "$only_dbs" ]; then
     case ",$only_dbs," in
@@ -3632,6 +3831,7 @@ flatten_database() {
        db_root_drift_within_verified_tables "$db" "$head" "$flatten_head" "$preflight_tmp"; then
       printf 'compact: db=%s writer race detected during flatten (snapshot_HEAD=%s pre_reset_HEAD=%s flatten_HEAD=%s post_verify_HEAD=%s) — table value hash drift with row-count increase is concurrent-writer data, not corruption; deferring, will retry next run\n' \
         "$db" "$head" "${head_before_reset:-<empty>}" "$flatten_head" "${post_verify_head:-<empty>}" >&2
+      defer_path=gain_drift_head_proven
       if ! defer_writer_race_after_flatten "$db" "$flatten_head" \
         "$remote" "$expected_remote_head" "$expected_remote_head_verified" \
         "$compacted_from_head" "$local_branch" "$remote_branch"; then
@@ -3660,6 +3860,7 @@ flatten_database() {
        db_root_drift_within_verified_tables "$db" "$head" "$flatten_head" "$preflight_tmp"; then
       printf 'compact: db=%s gain+drift proven additive-only via DOLT_DIFF(%s..%s) for tables [%s] — pre-flight rows preserved (absorbed-writer race), not corruption; deferring, will retry next run\n' \
         "$db" "$head" "$flatten_head" "${verify_counts_gain_drift_tables# }" >&2
+      defer_path=gain_drift_additive
       if ! defer_writer_race_after_flatten "$db" "$flatten_head" \
         "$remote" "$expected_remote_head" "$expected_remote_head_verified" \
         "${compacted_from_head:-}" "$local_branch" "$remote_branch"; then
@@ -3683,6 +3884,7 @@ flatten_database() {
        db_root_drift_within_verified_tables "$db" "$head" "$flatten_head" "$preflight_tmp"; then
       printf 'compact: db=%s writer race detected during flatten (snapshot_HEAD=%s pre_reset_HEAD=%s flatten_HEAD=%s post_verify_HEAD=%s) — row-count decrease is concurrent-writer DELETE, not corruption; deferring, will retry next run\n' \
         "$db" "$head" "${head_before_reset:-<empty>}" "$flatten_head" "${post_verify_head:-<empty>}" >&2
+      defer_path=decrease_head_proven
       if ! defer_writer_race_after_flatten "$db" "$flatten_head" \
         "$remote" "$expected_remote_head" "$expected_remote_head_verified" \
         "$compacted_from_head" "$local_branch" "$remote_branch"; then
@@ -3713,6 +3915,7 @@ flatten_database() {
        db_root_drift_within_verified_tables "$db" "$head" "$flatten_head" "$preflight_tmp"; then
       printf 'compact: db=%s writer race detected during flatten (snapshot_HEAD=%s pre_reset_HEAD=%s flatten_HEAD=%s post_verify_HEAD=%s) — same-count table value hash drift proven additive-only via DOLT_DIFF(%s..%s) for tables [%s] is concurrent-writer UPDATE, not corruption; deferring, will retry next run\n' \
         "$db" "$head" "${head_before_reset:-<empty>}" "$flatten_head" "${post_verify_head:-<empty>}" "$head" "$flatten_head" "${verify_counts_same_count_drift_tables# }" >&2
+      defer_path=same_count_additive
       if ! defer_writer_race_after_flatten "$db" "$flatten_head" \
         "$remote" "$expected_remote_head" "$expected_remote_head_verified" \
         "$compacted_from_head" "$local_branch" "$remote_branch"; then
@@ -3752,6 +3955,7 @@ flatten_database() {
       if [ "$flatten_reset_check_result" = "matched" ]; then
         printf 'compact: db=%s flatten commit %s matches the working set read at its reset for every verified table, and the committed-root drift is confined to verified or explained tables; drift against preflight in [%s] was written between preflight and the reset, not by the flatten; deferring, will retry next run\n' \
           "$db" "$flatten_head" "${flatten_reset_drift_tables# }" >&2
+        defer_path=reset_snapshot_match
         if ! defer_writer_race_after_flatten "$db" "$flatten_head" \
           "$remote" "$expected_remote_head" "$expected_remote_head_verified" \
           "${compacted_from_head:-}" "$local_branch" "$remote_branch"; then
@@ -3851,6 +4055,7 @@ flatten_database() {
       fi
       printf 'compact: db=%s writer race detected during flatten (snapshot_HEAD=%s pre_reset_HEAD=%s flatten_HEAD=%s post_verify_HEAD=%s pre_db_hash_HEAD=%s post_db_hash_HEAD=%s) — %s is concurrent-writer data, not corruption; deferring, will retry next run\n' \
         "$db" "$head" "${head_before_reset:-<empty>}" "$flatten_head" "${post_verify_head:-<empty>}" "${pre_db_hash_head:-<empty>}" "${post_db_hash_head:-<empty>}" "$db_hash_drift_detail" >&2
+      defer_path=db_hash_writer_race
       if ! defer_writer_race_after_flatten "$db" "$flatten_head" \
         "$remote" "$expected_remote_head" "$expected_remote_head_verified" \
         "$compacted_from_head" "$local_branch" "$remote_branch"; then
@@ -3869,6 +4074,7 @@ flatten_database() {
          db_root_drift_within_verified_tables "$db" "$head" "$flatten_head" "$preflight_tmp"; then
         printf 'compact: db=%s writer race detected during flatten (snapshot_HEAD=%s pre_reset_HEAD=%s flatten_HEAD=%s post_verify_HEAD=%s) — database value hash drift with row-count increase is concurrent-writer data, not corruption; deferring, will retry next run\n' \
           "$db" "$head" "${head_before_reset:-<empty>}" "$flatten_head" "${post_verify_head:-<empty>}" >&2
+        defer_path=db_hash_gain_drift
         if ! defer_writer_race_after_flatten "$db" "$flatten_head" \
           "$remote" "$expected_remote_head" "$expected_remote_head_verified" \
           "$compacted_from_head" "$local_branch" "$remote_branch"; then
@@ -3916,6 +4122,7 @@ flatten_database() {
       if db_root_drift_within_verified_tables "$db" "$head" "$flatten_head" "$preflight_tmp"; then
         printf 'compact: db=%s committed-root drift confined to verified table(s) [%s], first-committed unversioned table(s) [%s] and dropped dolt_ignore'"'"'d table(s) [%s] via DOLT_DIFF_STAT(%s..%s) with per-table verification passed — absorbed working-set state committed by the flatten, not corruption; deferring, will retry next run\n' \
           "$db" "${db_root_drift_proven_tables:-}" "${db_root_drift_first_committed_tables:-}" "${db_root_drift_dropped_ignored_tables:-}" "$head" "$flatten_head" >&2
+        defer_path=committed_root_confined
         if ! defer_writer_race_after_flatten "$db" "$flatten_head" \
           "$remote" "$expected_remote_head" "$expected_remote_head_verified" \
           "$compacted_from_head" "$local_branch" "$remote_branch"; then
@@ -3959,6 +4166,7 @@ flatten_database() {
   if [ -n "$flatten_head" ] && [ -n "$final_verify_head" ] && [ "$final_verify_head" != "$flatten_head" ]; then
     printf 'compact: db=%s writer race detected during flatten verification (snapshot_HEAD=%s flatten_HEAD=%s final_verify_HEAD=%s) — deferring full GC until the next quiet run\n' \
       "$db" "$head" "$flatten_head" "$final_verify_head" >&2
+    defer_path=final_fence
     if ! defer_writer_race_after_flatten "$db" "$flatten_head" \
       "$remote" "$expected_remote_head" "$expected_remote_head_verified" \
       "$compacted_from_head" "$local_branch" "$remote_branch"; then
