@@ -3009,6 +3009,8 @@ func reportMailNotifyHeld(stderr io.Writer, cmdName, to string, held *mailNotify
 	case "", tmux.NudgeDeferReasonComposerNotFound, tmux.NudgeDeferReasonCaptureFailed:
 		// The guard refused because it could not tell, not because it saw one.
 		saw = "could not confirm that " + to + "'s input box was free"
+	case tmux.NudgeDeferReasonShellMode:
+		saw = to + "'s input box is in shell mode"
 	}
 	reason := held.Reason
 	if reason == "" {

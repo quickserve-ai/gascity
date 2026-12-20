@@ -2550,6 +2550,8 @@ func startupDeferralWarning(err error) string {
 		return "not delivered: the pane could not be read, so a prompt for a person could not be ruled out (nothing was typed)"
 	case reason == NudgeDeferReasonComposerNotFound:
 		return "not delivered: no input box was found in the pane, so whose text it shows is unknown (nothing was typed)"
+	case reason == NudgeDeferReasonShellMode:
+		return "not delivered: the input box is in shell mode, where the text would run as a command (nothing was typed)"
 	default:
 		return "not delivered: the pane holds a prompt for a person (nothing was typed)"
 	}

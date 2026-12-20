@@ -1381,11 +1381,11 @@ func deliverSessionNudgeWithWorker(target nudgeTarget, store beads.Store, sp run
 		err = nil
 	}
 	if reason, deferred := tmux.NudgeDeferredReason(err); deferred {
-		// The pane holds a prompt meant for a human (ga-ubfc7j) and nothing
-		// was typed. Failing would lose the message; typing would answer the
-		// prompt. Queue it: the dispatcher delivers once the prompt is gone,
-		// and a human's next submit drains it through the hook path.
-		fmt.Fprintf(stderr, "gc session nudge: %s is showing a prompt meant for a human (%s); nothing was typed, queuing instead\n", target.agentKey(), reason) //nolint:errcheck
+		// The pane holds a prompt meant for a human (ga-ubfc7j). Failing
+		// would lose the message; submitting would answer the prompt. Queue
+		// it: the dispatcher delivers once the prompt is gone, and a human's
+		// next submit drains it through the hook path.
+		fmt.Fprintln(stderr, nudgeDeferralNotice(target.agentKey(), reason, err)) //nolint:errcheck
 		return queueSessionNudgeWithWorker(target, store, sp, message, mode, jsonOutput, worker.NudgeUndeliveredNoIdleBoundary, stdout, stderr)
 	}
 	if err != nil {
@@ -4507,4 +4507,21 @@ func withNudgePollerPIDLock(pidPath string, fn func() error) error {
 	}
 	defer syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN) //nolint:errcheck
 	return fn()
+}
+
+// nudgeDeferralNotice is the stderr line for a nudge held back by a prompt meant
+// for a human. A deferral that came after text reached the pane (a later key
+// was withheld, or a paste was cut off) says only what gc saw: text was sent,
+// and further input was withheld. It does not say the text was never
+// submitted, which gc cannot know there (ga-o96ljt, #408 review).
+func nudgeDeferralNotice(agent, reason string, err error) string {
+	typed := "nothing was typed"
+	if tmux.NudgeDeferredAfterTyping(err) {
+		typed = "text was sent to the input box and further input was withheld"
+	}
+	what := "is showing a prompt meant for a human"
+	if reason == tmux.NudgeDeferReasonShellMode {
+		what = "has its input box in shell mode, where a nudge would run as a command"
+	}
+	return fmt.Sprintf("gc session nudge: %s %s (%s); %s, queuing instead", agent, what, reason, typed)
 }

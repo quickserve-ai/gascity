@@ -420,6 +420,7 @@ func TestSnapshotIdleHumanPrompts(t *testing.T) {
 		{name: "detached question", screen: questionDialogFixture},
 		{name: "detached approval", screen: approvalPromptFixture, wantApproval: true},
 		{name: "human draft", screen: humanDraftFixture, attached: true},
+		{name: "shell-mode draft below an echoed prompt", screen: "❯ an old prompt\n" + composerFixture(shellModeLine+"ls -la"), attached: true},
 		// Unsent text on a DETACHED pane is not a human's draft to the
 		// lifecycle paths: on such a pane it is far more often gc's own
 		// (a dropped-Enter nudge, a cut paste), nothing could clear it, and
@@ -669,6 +670,8 @@ func TestClassifyHumanPrompt(t *testing.T) {
 		{name: "idle composer, attached", screen: idleComposerFixture, attached: true, want: ""},
 		{name: "busy pane", screen: busyFixture, want: ""},
 		{name: "dialog quoted in scrollback above the live composer", screen: quotedDialogAboveComposerFixture, attached: true, want: ""},
+		{name: "dialog quoted above a shell-mode box", screen: strings.Replace(quotedDialogAboveComposerFixture, "\n❯", "\n"+shellModeLine, 1), attached: true, want: NudgeDeferReasonShellMode},
+		{name: "the same, drafts not judged", screen: strings.Replace(quotedDialogAboveComposerFixture, "\n❯", "\n"+shellModeLine, 1), want: NudgeDeferReasonQuestionDialog},
 		{name: "feedback survey (its own dismissal handles it)", screen: feedbackSurveySessionFixture, want: ""},
 		{name: "attached gc draft left by a lost submit", screen: composerFixture("❯ <system-reminder> earlier nudge </system-reminder>"), attached: true, want: ""},
 		{name: "attached unclosed reminder: not only gc's (ga-da5vmz)", screen: composerFixture("❯ <system-reminder> earlier nudge"), attached: true, want: NudgeDeferReasonHumanDraft},
@@ -908,6 +911,175 @@ func composerFixture(body string) string {
 		"  cherub@mac /repo (main)\n  -- INSERT -- ⏵⏵ bypass permissions on (shift+tab to cycle)"
 }
 
+// shellModeLine opens Claude's composer in shell mode: "!" and a no-break
+// space (pane bytes 21 c2 a0, captured from a scratch v2.1.353 on 2026-12-19).
+const shellModeLine = "!\u00a0"
+
+// TestNudgeSessionNeverTypesIntoShellMode (ga-o96ljt): text typed into an
+// empty shell-mode composer would be submitted as a command, so the nudge
+// types nothing. It is named shell_mode: nobody has written a draft.
+func TestNudgeSessionNeverTypesIntoShellMode(t *testing.T) {
+	for name, screen := range map[string]string{
+		"no earlier prompt on screen": composerFixture(shellModeLine),
+		"an earlier prompt above it":  "❯ an old prompt\n" + composerFixture(shellModeLine),
+		"an indented marker":          composerFixture(" " + shellModeLine),
+	} {
+		t.Run(name, func(t *testing.T) {
+			fe := &panePromptExecutor{screen: screen, attached: true}
+			tm, session := newGuardTestTmux(fe)
+			err := tm.NudgeSession(session, guardTestNudge)
+			if keys := fe.keyCalls(); len(keys) != 0 {
+				t.Fatalf("NudgeSession typed into shell mode: %q", keys)
+			}
+			assertDeferred(t, err, NudgeDeferReasonShellMode)
+		})
+	}
+}
+
+// TestReadComposerBoxScrollbackIsNotTheLiveInput: the box is the last two
+// rules. An older box or shell line in scrollback, joined to the output under
+// it, must never read as the live input: that would hold a seat deaf on a
+// false human_draft (ga-bz7eo5; #408 review rounds 2-4).
+func TestReadComposerBoxScrollbackIsNotTheLiveInput(t *testing.T) {
+	ruleLine := strings.Repeat("─", 12)
+	for name, lines := range map[string][]string{
+		"an older prompt box above later output":  {ruleLine, "❯ old draft", ruleLine, "ordinary output", ruleLine, "❯ "},
+		"an older shell line above a live prompt": {ruleLine, shellModeLine + "pwd", ruleLine, "first output", ruleLine, "second output", ruleLine, "third output", ruleLine, "❯ "},
+		"an older shell line under a newer box":   {ruleLine, shellModeLine + "pwd", ruleLine, "output", ruleLine, "❯ ", ruleLine, "more output", ruleLine, "  status line"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if box, ok := readComposerBox(lines, "❯ "); ok {
+				t.Fatalf("readComposerBox = %+v, want no box", box)
+			}
+			if reason := classifyHumanPrompt(lines, "❯ ", true); reason == NudgeDeferReasonHumanDraft || reason == NudgeDeferReasonShellMode {
+				t.Fatalf("classified as %s; scrollback is not the live input", reason)
+			}
+		})
+	}
+}
+
+// TestNudgeSessionWithholdsEnterInShellMode: a person opens shell mode after
+// the guard's read, so the nudge lands in that box. Enter would run it.
+func TestNudgeSessionWithholdsEnterInShellMode(t *testing.T) {
+	for name, after := range map[string]string{
+		"the nudge is in the box": composerFixture(shellModeLine + guardTestNudge),
+		"the box reads empty":     composerFixture(shellModeLine),
+	} {
+		t.Run(name, func(t *testing.T) {
+			fe := &panePromptExecutor{screen: idleComposerFixture, attached: true}
+			fe.onType = func(string) string { return after }
+			tm, session := newGuardTestTmux(fe)
+			err := tm.NudgeSession(session, guardTestNudge)
+			if n := fe.enterCount(); n != 0 {
+				t.Fatalf("sent %d Enter(s) into shell mode", n)
+			}
+			assertDeferred(t, err, NudgeDeferReasonShellMode)
+			if !NudgeDeferredAfterTyping(err) {
+				t.Fatalf("NudgeDeferredAfterTyping(%v) = false, want true", err)
+			}
+		})
+	}
+}
+
+// TestFaintTextReReadNeverClearsIntoShellMode: the plain capture shows a
+// placeholder, the newer styled one an empty shell-mode box.
+func TestFaintTextReReadNeverClearsIntoShellMode(t *testing.T) {
+	fe := &panePromptExecutor{
+		screen:   strings.Replace(idleComposerFixture, "❯\n", "❯ Try a question\n", 1),
+		styled:   composerFixture(shellModeLine),
+		attached: true,
+	}
+	tm, session := newGuardTestTmux(fe)
+	err := tm.NudgeSession(session, guardTestNudge)
+	if keys := fe.keyCalls(); len(keys) != 0 {
+		t.Fatalf("NudgeSession typed into shell mode: %q", keys)
+	}
+	assertDeferred(t, err, NudgeDeferReasonHumanDraft)
+}
+
+// TestShellModeReviewRound5 pins the #408 round-5 fixes: a faint "!" marker
+// is still shell mode, and a prompt below a shell box makes the box
+// scrollback. (A chooser in scrollback over a live shell draft still clears
+// the lifecycle hold, as on the base: an accepted residual, ga-2yhwic.)
+func TestShellModeReviewRound5(t *testing.T) {
+	t.Run("a faint marker over an older empty prompt is not typed into", func(t *testing.T) {
+		fe := &panePromptExecutor{
+			screen:   "❯\n" + composerFixture(shellModeLine+"pwd"),
+			styled:   "❯\n" + composerFixture("\x1b[2m"+shellModeLine+"\x1b[0mpwd"),
+			attached: true,
+		}
+		tm, session := newGuardTestTmux(fe)
+		err := tm.NudgeSession(session, guardTestNudge)
+		if keys := fe.keyCalls(); len(keys) != 0 {
+			t.Fatalf("NudgeSession typed into a faint-marked shell draft: %q", keys)
+		}
+		if _, deferred := NudgeDeferredReason(err); !deferred {
+			t.Fatalf("NudgeSession = %v, want a deferral", err)
+		}
+	})
+	t.Run("a prompt below a shell box makes it scrollback", func(t *testing.T) {
+		for name, body := range map[string]string{"with text": shellModeLine + "pwd", "empty": shellModeLine} {
+			lines := []string{rule, body, rule, "ordinary output", "❯"}
+			if box, ok := readComposerBox(lines, "❯ "); ok {
+				t.Errorf("%s: readComposerBox = %+v, want no box", name, box)
+			}
+			if reason := classifyHumanPrompt(lines, "❯ ", true); reason != "" {
+				t.Errorf("%s: classified as %q, want no veto", name, reason)
+			}
+		}
+	})
+	t.Run("lifecycle: an empty shell box on the re-read clears the hold, as on the base", func(t *testing.T) {
+		// #408 review, round 7: the plain capture holds a placeholder, the newer
+		// styled one an empty shell box. The base found the older empty prompt
+		// and cleared; an empty shell box holds nothing on this path.
+		screen := rule + "\n❯ Try a question\n" + rule
+		fe := &panePromptExecutor{screen: screen, styled: "❯\n" + rule + "\n" + shellModeLine + "\n" + rule, attached: true}
+		tm, session := newGuardTestTmux(fe)
+		if got := tm.classifyLifecycleHumanPrompt(session, session, strings.Split(screen, "\n"), "❯ "); got != "" {
+			t.Fatalf("classifyLifecycleHumanPrompt = %q, want no hold", got)
+		}
+	})
+	t.Run("lifecycle: an empty shell box with a faint marker clears too", func(t *testing.T) {
+		screen := rule + "\n❯ Try a question\n" + rule
+		fe := &panePromptExecutor{screen: screen, styled: "❯\n" + rule + "\n\x1b[2m" + shellModeLine + "\x1b[0m\n" + rule, attached: true}
+		tm, session := newGuardTestTmux(fe)
+		if got := tm.classifyLifecycleHumanPrompt(session, session, strings.Split(screen, "\n"), "❯ "); got != "" {
+			t.Fatalf("classifyLifecycleHumanPrompt = %q, want no hold", got)
+		}
+	})
+	t.Run("lifecycle: a faint bottom rule still ends the empty shell box", func(t *testing.T) {
+		screen := rule + "\n❯ Try a question\n" + rule
+		fe := &panePromptExecutor{screen: screen, styled: "❯\n" + rule + "\n" + shellModeLine + "\n\x1b[2m" + rule + "\x1b[0m\n  cherub@mac /repo (main)", attached: true}
+		tm, session := newGuardTestTmux(fe)
+		if got := tm.classifyLifecycleHumanPrompt(session, session, strings.Split(screen, "\n"), "❯ "); got != "" {
+			t.Fatalf("classifyLifecycleHumanPrompt = %q, want no hold", got)
+		}
+	})
+	t.Run("lifecycle: a shell box with faint marker and real text still holds", func(t *testing.T) {
+		screen := rule + "\n❯ Try a question\n" + rule
+		fe := &panePromptExecutor{screen: screen, styled: "❯\n" + rule + "\n\x1b[2m" + shellModeLine + "\x1b[0mpwd\n" + rule, attached: true}
+		tm, session := newGuardTestTmux(fe)
+		if got := tm.classifyLifecycleHumanPrompt(session, session, strings.Split(screen, "\n"), "❯ "); got == "" {
+			t.Fatalf("classifyLifecycleHumanPrompt cleared a shell draft holding text")
+		}
+	})
+	t.Run("nudge: the same re-read still vetoes", func(t *testing.T) {
+		screen := rule + "\n❯ Try a question\n" + rule
+		fe := &panePromptExecutor{screen: screen, styled: "❯\n" + rule + "\n" + shellModeLine + "\n" + rule, attached: true}
+		tm, session := newGuardTestTmux(fe)
+		_ = tm.NudgeSession(session, guardTestNudge)
+		if keys := fe.keyCalls(); len(keys) != 0 {
+			t.Fatalf("NudgeSession typed into an empty shell box: %q", keys)
+		}
+	})
+	t.Run("a status row like a prompt glyph does not hide a live shell box", func(t *testing.T) {
+		lines := strings.Split(rule+"\n"+shellModeLine+"ls\n"+rule+"\n  ❯main", "\n")
+		if box, ok := readComposerBox(lines, "❯ "); !ok || !box.shell {
+			t.Fatalf("readComposerBox = %+v, %v; want the live shell box", box, ok)
+		}
+	})
+}
+
 // TestNudgeSessionDefersOnEveryShapeOfHumanDraft: the draft is the whole
 // composer box, not its first line. A draft whose prompt line is empty and
 // whose text is on the next line, and a draft that begins "1." (which the
@@ -917,6 +1089,10 @@ func TestNudgeSessionDefersOnEveryShapeOfHumanDraft(t *testing.T) {
 		"text on a continuation line": composerFixture("❯ \n  and then I thought"),
 		"wrapped over two lines":      composerFixture("❯ first half of a long\n  second half"),
 		"starts like a list item":     composerFixture("❯ 1. rename the column"),
+		"shell mode":                  composerFixture(shellModeLine + "ls -la"),
+		"shell mode, wrapped":         composerFixture(shellModeLine + "echo first half\n  second half"),
+		"shell mode, a gc reminder":   composerFixture(shellModeLine + "<system-reminder> earlier nudge </system-reminder>"),
+		"a # note":                    composerFixture("❯\u00a0# remember this"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			fe := &panePromptExecutor{screen: screen, attached: true}
@@ -954,6 +1130,9 @@ func TestComposerHoldsHumanDraftOnlyInsideTheBox(t *testing.T) {
 		{name: "boxed empty", screen: idleComposerFixture},
 		{name: "no box, echoed prompt", screen: noBoxScrollbackFixture, notFoundText: true},
 		{name: "no box, nothing prompt-like", screen: "⏺ Done."},
+		{name: "boxed shell mode with text", screen: composerFixture(shellModeLine + "ls"), draft: true},
+		{name: "boxed shell mode, empty", screen: "❯ an old prompt\n" + composerFixture(shellModeLine)},
+		{name: "printed line between two rules", screen: "❯ an old prompt\n" + composerFixture("! not a composer"), notFoundText: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			lines := strings.Split(tt.screen, "\n")
