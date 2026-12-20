@@ -621,8 +621,9 @@ type statusRead struct {
 // statusReadTimedOut reports whether gc status exited non-zero only because its
 // own 3-second session read ran out (statusSessionSnapshotTimeout in
 // cmd/gc/cmd_citystatus.go), which a loaded CI runner can cause. Any other
-// "gc status: " line may name another failure, so it makes the answer false;
-// "observing" lines are advisories that never change the exit code.
+// mention of "gc status: ", the message of a --json error included, may name
+// another failure, so it makes the answer false. The advisories below never
+// change the exit code.
 func statusReadTimedOut(out string, err error) bool {
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
@@ -633,8 +634,10 @@ func statusReadTimedOut(out string, err error) bool {
 		switch {
 		case strings.HasPrefix(line, "gc status: loading session snapshot timed out after "):
 			timedOut = true
-		case strings.HasPrefix(line, "gc status: observing "):
-		case strings.HasPrefix(line, "gc status: "):
+		case strings.HasPrefix(line, "gc status: observing "),
+			strings.HasPrefix(line, "gc status: warning: "),
+			line == "gc status: runtime status probe timed out; using partial status":
+		case strings.Contains(line, "gc status: "):
 			return false
 		}
 	}
@@ -642,13 +645,14 @@ func statusReadTimedOut(out string, err error) bool {
 }
 
 // readStatus calls run until a read does not time out, at most statusReadLimit
-// times, and returns every read. The last one is the read to judge: a partial
-// status is never a pass, because a last read that timed out still carries its
-// error. run must reset any fork recorder itself, so that the recorder's
-// count belongs to the last read alone.
-func readStatus(run func() (string, error), pause time.Duration) []statusRead {
+// times, and returns every read. The last one is the read to judge, and one
+// that timed out still carries its error. reset runs before every read,
+// outside its wall time, so a fork recorder's count belongs to the last read
+// alone.
+func readStatus(reset func(), run func() (string, error), pause time.Duration) []statusRead {
 	var reads []statusRead
 	for {
+		reset()
 		start := time.Now()
 		out, err := run()
 		reads = append(reads, statusRead{out, err, time.Since(start)})
@@ -660,9 +664,9 @@ func readStatus(run func() (string, error), pause time.Duration) []statusRead {
 }
 
 // mustReadStatus is readStatus with the last read required to succeed.
-func mustReadStatus(t *testing.T, label string, run func() (string, error)) []statusRead {
+func mustReadStatus(t *testing.T, label string, reset func(), run func() (string, error)) []statusRead {
 	t.Helper()
-	reads := readStatus(run, statusReadPause)
+	reads := readStatus(reset, run, statusReadPause)
 	for i, read := range reads[:len(reads)-1] {
 		t.Logf("%s: read %d timed out after %s, read again", label, i+1, read.wall.Round(time.Millisecond))
 	}
@@ -690,6 +694,9 @@ func testReadStatus(t *testing.T) {
 	}{
 		{"the session read timed out", timedOut + payload, exit(1), true},
 		{"with an observation advisory", "gc status: observing \"a\" timed out after 1s\n" + timedOut + payload, exit(1), true},
+		{"with a supervisor mismatch warning", "gc status: warning: the running gc supervisor does not match this gc binary\n  supervisor: gc 1\n" + timedOut + payload, exit(1), true},
+		{"with a partial runtime probe", timedOut + "gc status: runtime status probe timed out; using partial status\n" + payload, exit(1), true},
+		{"a JSON error beside the timeout", timedOut + `{"schema_version":"1","level":"error","code":"session_provider_failed","message":"gc status: boom","exit_code":1}` + "\n", exit(1), false},
 		{"success", payload, nil, false},
 		{"another exit code", timedOut + payload, exit(2), false},
 		{"gc did not run", timedOut, errors.New("gc not found in PATH"), false},
@@ -717,12 +724,15 @@ func testReadStatus(t *testing.T) {
 		{"another failure after a timeout stops too", []statusRead{slow, bad, good}, 2, true},
 		{"a status that never completes fails at the bound", []statusRead{slow, slow, slow, slow, good}, statusReadLimit, true},
 	} {
-		next := 0
-		reads := readStatus(func() (string, error) {
+		next, resets := 0, 0
+		reads := readStatus(func() { resets++ }, func() (string, error) {
 			read := tc.script[next]
 			next++
 			return read.out, read.err
 		}, 0)
+		if resets != len(reads) {
+			t.Errorf("%s: %d reset(s) for %d read(s), want one before each", tc.name, resets, len(reads))
+		}
 		if len(reads) != tc.reads || (reads[len(reads)-1].err != nil) != tc.lastErr {
 			t.Errorf("%s: %d read(s), last error %v; want %d read(s), last error %v",
 				tc.name, len(reads), reads[len(reads)-1].err, tc.reads, tc.lastErr)
@@ -1765,7 +1775,7 @@ func TestBeadsProxiedDefaultStart(t *testing.T) {
 	t.Run("start-default-pack", func(t *testing.T) {
 		p.city.StartWithSupervisor()
 
-		mustReadStatus(t, "gc status", func() (string, error) { return p.city.GC("status") })
+		mustReadStatus(t, "gc status", func() {}, func() (string, error) { return p.city.GC("status") })
 
 		// The bd pack imports the dolt pack, whose orders fire on every city.
 		// mol-dog-stale-db's front door is `gc dolt-cleanup --json --probe`;
@@ -2193,8 +2203,7 @@ func runProxiedNativeLaneGates(t *testing.T, bdPath, doltPath string) {
 	// what makes the zero mean "the flag removed these forks".
 	var flagOffForks int
 	t.Run("status-flag-off-still-forks", func(t *testing.T) {
-		reads := mustReadStatus(t, "gc status --json (flag off)", func() (string, error) {
-			bdCalls.Reset()
+		reads := mustReadStatus(t, "gc status --json (flag off)", bdCalls.Reset, func() (string, error) {
 			return helpers.RunGC(env, cityRoot, "status", "--json")
 		})
 		wall := reads[len(reads)-1].wall
@@ -2208,8 +2217,7 @@ func runProxiedNativeLaneGates(t *testing.T, bdPath, doltPath string) {
 	})
 
 	t.Run("status-zero-forks", func(t *testing.T) {
-		reads := mustReadStatus(t, "gc status --json (flag on)", func() (string, error) {
-			bdCalls.Reset()
+		reads := mustReadStatus(t, "gc status --json (flag on)", bdCalls.Reset, func() (string, error) {
 			return helpers.RunGC(lane, cityRoot, "status", "--json")
 		})
 		// The first read's wall time: the perf lane judges the command as it
