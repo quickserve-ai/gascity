@@ -410,8 +410,22 @@ func TestSeamBackedPeekReadsADeadPane(t *testing.T) {
 	if err := p.tm.SetRemainOnExit(paneTarget("rl"), true); err != nil {
 		t.Fatalf("remain-on-exit: %v", err)
 	}
-	if _, err := p.tm.run("respawn-pane", "-k", "-t", paneTarget("rl"), "sh -c 'echo You have hit your limit; echo /rate-limit-options; exit 1'"); err != nil {
+	// The process lives until the test has seen its output: one that exits at
+	// once can die before tmux draws it, and that corpse says nothing about
+	// the seam (ga-kh4brq.9).
+	release := filepath.Join(t.TempDir(), "release")
+	// The path is an argument ($1), never part of the quoted script: a TMPDIR
+	// with a quote in it would break the quoting.
+	script := "sh -c 'echo You have hit your limit; echo /rate-limit-options; while [ ! -e \"$1\" ]; do sleep 0.05; done; exit 1' sh " + shellQuote(release)
+	if _, err := p.tm.run("respawn-pane", "-k", "-t", paneTarget("rl"), script); err != nil {
 		t.Fatalf("respawn-pane: %v", err)
+	}
+	waitObjectCondition(t, "rl to show its output", func() bool {
+		raw, err := p.Peek("rl", 40)
+		return err == nil && strings.Contains(raw, "/rate-limit-options")
+	})
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatalf("release: %v", err)
 	}
 	waitObjectCondition(t, "rl to become a corpse", func() bool { return objectFormat(t, p, "rl", "#{pane_dead}") == "1" })
 	rt, tp := p.Seams()
