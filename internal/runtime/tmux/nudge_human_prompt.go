@@ -255,7 +255,7 @@ func classifyHumanPrompt(lines []string, promptPrefix string, checkDraft bool) s
 	// reread (classifyPaneLines) cannot clear, and a stale empty prompt
 	// higher up must not let a nudge type into a person's command.
 	if checkDraft && !boxed {
-		if _, ok := labeledShellBox(lines, promptPrefix); ok {
+		if labeledShellBox(lines, promptPrefix) {
 			return NudgeDeferReasonShellMode
 		}
 	}
@@ -401,9 +401,8 @@ func readComposerBoxBetween(lines []string, top, bottom int, promptPrefix string
 // shell command. It is read by structure only: the last rule is the bottom;
 // the nearest rule above it, with no plain rule between, is labeled; the
 // first non-blank row under that label opens with the shell-mode marker; no
-// prompt line sits below the bottom, and only a status block does. It returns the box's text without the
-// marker.
-func labeledShellBox(lines []string, promptPrefix string) (string, bool) {
+// prompt line sits below the bottom, and only a status block does.
+func labeledShellBox(lines []string, promptPrefix string) bool {
 	bottom := -1
 	for i := len(lines) - 1; i >= 0; i-- {
 		if isHorizontalRule(lines[i]) {
@@ -412,7 +411,7 @@ func labeledShellBox(lines []string, promptPrefix string) (string, bool) {
 		}
 	}
 	if bottom < 0 {
-		return "", false
+		return false
 	}
 	// Claude draws only its status block under the live box: a few rows,
 	// each blank or indented (3 to 6 on 17 live panes, 2026-12-20). A row at
@@ -425,13 +424,13 @@ func labeledShellBox(lines []string, promptPrefix string) (string, bool) {
 		}
 		below++
 		if r, _ := utf8.DecodeRuneInString(line); below > labeledBoxMaxRowsBelow || !unicode.IsSpace(r) {
-			return "", false
+			return false
 		}
 	}
 	top := -1
 	for i := bottom - 1; i >= 0; i-- {
 		if isHorizontalRule(lines[i]) {
-			return "", false
+			return false
 		}
 		if isLabeledRule(lines[i]) {
 			top = i
@@ -439,16 +438,13 @@ func labeledShellBox(lines []string, promptPrefix string) (string, bool) {
 		}
 	}
 	if top < 0 {
-		return "", false
+		return false
 	}
 	if idx, _ := lastComposerLine(lines, promptPrefix); idx > bottom {
-		return "", false
+		return false
 	}
 	box, ok := readComposerBoxBetween(lines, top, bottom, promptPrefix)
-	if !ok || !box.shell {
-		return "", false
-	}
-	return box.text, true
+	return ok && box.shell
 }
 
 // labeledBoxMaxRowsBelow bounds the non-blank rows a labeled box may have
@@ -970,7 +966,7 @@ func (t *Tmux) humanPromptGuardOwning(session, target, stage string, checkDraft 
 		box, ok := readComposerBox(lines, prefix)
 		shell := ok && box.shell
 		if !ok {
-			_, shell = labeledShellBox(lines, prefix)
+			shell = labeledShellBox(lines, prefix)
 		}
 		if shell && t.paneIsClaudeFamily(target) {
 			reason = NudgeDeferReasonShellMode

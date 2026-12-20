@@ -2252,10 +2252,14 @@ func TestComposerBoxLabeledTopRule(t *testing.T) {
 		{"a labeled-looking row inside a plain-framed shell draft", []string{rule, shellModeLine + "echo", labeled, rule}, false, NudgeDeferReasonHumanDraft, NudgeDeferReasonHumanDraft},
 		{"labeled box above a newer draft", []string{labeled, "❯\u00a0", rule, "❯\u00a0my draft"}, false, NudgeDeferReasonComposerNotFound, NudgeDeferReasonComposerNotFound},
 		{"labeled box with old text above an empty prompt", []string{labeled, "❯\u00a0old draft", rule, "❯\u00a0"}, false, "", ""},
-		{"a labeled box pasted into a labeled draft", withStatus(labeled, "❯\u00a0my unfinished draft", labeled, "❯\u00a0<system-reminder>", "example", "</system-reminder>", rule),
-			false, NudgeDeferReasonComposerNotFound, NudgeDeferReasonComposerNotFound},
-		{"a live draft closing a reminder quoted above it", withStatus(labeled, "❯\u00a0<system-reminder>", labeled, "❯\u00a0my draft ends with </system-reminder>", rule),
-			false, NudgeDeferReasonComposerNotFound, NudgeDeferReasonComposerNotFound},
+		{
+			"a labeled box pasted into a labeled draft", withStatus(labeled, "❯\u00a0my unfinished draft", labeled, "❯\u00a0<system-reminder>", "example", "</system-reminder>", rule),
+			false, NudgeDeferReasonComposerNotFound, NudgeDeferReasonComposerNotFound,
+		},
+		{
+			"a live draft closing a reminder quoted above it", withStatus(labeled, "❯\u00a0<system-reminder>", labeled, "❯\u00a0my draft ends with </system-reminder>", rule),
+			false, NudgeDeferReasonComposerNotFound, NudgeDeferReasonComposerNotFound,
+		},
 		{"a labeled shell box quoted in output with a reply under it", []string{"⏺ The captured pane was:", labeled, shellModeLine, rule, "⏺ Done."}, false, "", ""},
 		{"more than eight rows under the bottom rule", []string{labeled, shellModeLine, rule, "  1", "  2", "  3", "  4", "  5", "  6", "  7", "  8", "  9"}, false, "", ""},
 		{"a plain rule between the label and the bottom", []string{"⏺ quoted:", labeled, shellModeLine, rule, "text", rule}, false, "", ""},
@@ -2265,7 +2269,7 @@ func TestComposerBoxLabeledTopRule(t *testing.T) {
 			if _, boxed := readComposerBox(tc.lines, DefaultReadyPromptPrefix); boxed && tc.wantShell {
 				t.Fatalf("readComposerBox read a box; the labeled check would not run")
 			}
-			if _, shell := labeledShellBox(tc.lines, DefaultReadyPromptPrefix); shell != tc.wantShell {
+			if shell := labeledShellBox(tc.lines, DefaultReadyPromptPrefix); shell != tc.wantShell {
 				t.Fatalf("labeledShellBox = %v, want %v", shell, tc.wantShell)
 			}
 			got := classifyHumanPrompt(tc.lines, DefaultReadyPromptPrefix, true)
