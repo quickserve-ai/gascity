@@ -344,8 +344,9 @@ var (
 	// its first dispatch is running as doctor reads.
 	schedulerInFlightLine = regexp.MustCompile(`^(\S+): never fired since controller start (\S+) ago, gated on open work \S+ \((\S+) old, unassigned; order-tracking bead: a dispatch is in flight\)$`)
 	// schedulerRepeatInFlightLine is the same race on an order that has fired
-	// before: a late line, then the young tracking bead of the run now going.
-	schedulerRepeatInFlightLine = regexp.MustCompile(`^(\S+: last fired .+\)), gated on open work \S+ \((\S+) old, unassigned; order-tracking bead: a dispatch is in flight\)$`)
+	// before: an overdue line, then the young tracking bead of the run now
+	// going. A stale one is not covered: no run has shown it.
+	schedulerRepeatInFlightLine = regexp.MustCompile(`^(\S+: last fired \S+ ago, expected every \S+ \(overdue\)), gated on open work \S+ \((\S+) old, unassigned; order-tracking bead: a dispatch is in flight\)$`)
 )
 
 // schedulerLagOnly reports whether the run's ONLY blocking failure is the test
@@ -367,7 +368,7 @@ var (
 // start 2m ago, gated on open work ae-wisp-b6m (0s old, unassigned;
 // order-tracking bead: a dispatch is in flight)", runs 38762309551 and
 // 38771902221). A repeat dispatch can be caught the same way (run
-// 50551462371); its line is judged as if the dispatch had not started.
+// 50551462371): its overdue line counts for what it does without the gate.
 // A lookup timeout, a never-fired order on an older controller or with no
 // order shown firing, an unreadable history, or any other failing check is
 // NOT lag and stays fatal: those are the defects this assertion has caught
@@ -569,9 +570,10 @@ func TestSchedulerLagOnly(t *testing.T) {
 		{"overdue order's tracking bead with a holder", report(1, false, stale,
 			"gate-sweep: last fired 1m ago, expected every 1m (overdue), gated on open work af-wisp-hf7 (0s old, gc-1; order-tracking bead: a dispatch is in flight)"), false},
 		{"stale repeat dispatch in flight", report(1, false,
-			"gate-sweep: last fired 3m ago, expected every 1m (CRITICAL: stale), gated on open work af-wisp-hf7 (0s old, unassigned; order-tracking bead: a dispatch is in flight)"), true},
-		{"stale repeat dispatch in flight past the lag bound", report(1, false,
-			"gate-sweep: last fired 45m ago, expected every 1m (CRITICAL: stale), gated on open work af-wisp-hf7 (0s old, unassigned; order-tracking bead: a dispatch is in flight)"), false},
+			"gate-sweep: last fired 3m ago, expected every 1m (CRITICAL: stale), gated on open work af-wisp-hf7 (0s old, unassigned; order-tracking bead: a dispatch is in flight)"), false},
+		{"overdue repeat dispatch alone does not excuse the failure", report(1, false,
+			"gate-sweep: last fired 1m ago, expected every 1m (overdue), gated on open work af-wisp-hf7 (0s old, unassigned; order-tracking bead: a dispatch is in flight)",
+			"13 other scheduled order(s) current"), false},
 		{"never fired with nothing shown firing", report(1, false,
 			"gate-sweep: never fired since controller start 1m ago"), false},
 		{"never fired with zero orders current", report(1, false,
