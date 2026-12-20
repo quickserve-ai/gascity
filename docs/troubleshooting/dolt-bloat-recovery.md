@@ -440,10 +440,10 @@ flatten commit)` must show no change (certified, full GC) or rows added only
 | `post-flatten sequence unproven` | The reflog does not prove the sequence: the commit hashes could not be read from the flatten call, the pre-flight head has left Dolt's in-memory reflog ring (the newest 5,000 root updates; a server restart empties it), the branch came back to the pre-flight head after preflight read it, or an entry is not a direct child of the one before. `flatten_sequence_check` says which. |
 | `post-flatten content differs from the pre-reset head` | The flatten commit deleted or modified rows of the pre-reset head, or a table committed at the pre-flight head is gone. `flatten_content_check` names the tables. |
 | `post-flatten content proof failed` | A diff or hash probe of the content proof failed. |
-| `branch left the flatten commit before full GC` | After a certified flatten the branch moved to something that is not a descendant of the flatten commit. |
+| `post-flatten final fence unproven` | Before full GC (or a deferral of it), a fresh reflog read did not prove the branch still on the flatten commit: it moved to something that is not a descendant (even if it came back), or the read failed. `flatten_fence_check` says which. |
 
 The markers carry `flatten_checkpoint`, `flatten_pre_reset_head_proven`,
-`flatten_sequence_check` and `flatten_content_check`. None of these four
+`flatten_sequence_check`, `flatten_content_check` and `flatten_fence_check`. None of these four
 reasons auto-clears. Markers written before ga-xluyfg.2 can carry the reasons
 below, which current runs no longer write:
 

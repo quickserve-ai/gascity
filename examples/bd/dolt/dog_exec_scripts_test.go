@@ -609,6 +609,7 @@ print_result() {
     printf '| %s |\n' "$value"
   done
   printf '+------+\n'
+  printf '\n'
 }
 print_remote_rows() {
   printf '+------+-----+\n'
@@ -797,7 +798,8 @@ case "$query" in
     ;;
   *"CALL DOLT_COMMIT('-A', '--allow-empty', '-m', 'compaction: checkpoint "*"DOLT_RESET('--soft', '"*)
     # The flatten call: checkpoint K, soft reset to the base, flatten F, each
-    # printing its result as real Dolt does.
+    # printing its result as real Dolt does, K and F each followed by its
+    # gc_compact_step marker result.
     base="${query#*DOLT_RESET(\'--soft\', \'}"
     base="${base%%\'*}"
     if [ "$mode" = "flatten_failure" ]; then
@@ -813,6 +815,7 @@ case "$query" in
     commit_head "$k"
     if [ "$mode" != "flatten_hashes_unparseable" ]; then
       print_result hash "$k"
+      print_result gc_compact_step checkpoint
     fi
     if [ "$mode" = "reset_failure_after_checkpoint" ]; then
       printf 'reset exploded after checkpoint\n' >&2
@@ -853,6 +856,7 @@ case "$query" in
     commit_head "$f"
     if [ "$mode" != "flatten_hashes_unparseable" ]; then
       print_result hash "$f"
+      print_result gc_compact_step flatten
     fi
     exit 0
     ;;
@@ -1609,7 +1613,7 @@ func TestCompactScriptFlattensAndVerifies(t *testing.T) {
 	// A certified flatten leaves one certify record before full GC.
 	records := readCompactDecisionRecords(t, fixture.cityPath)
 	if len(records) != 1 || records[0].Kind != "certify" || records[0].Path != "flatten_proof" ||
-		records[0].Outcome != "certified" || records[0].SequenceCheck != "proven" || records[0].ContentCheck != "certified" ||
+		records[0].Outcome != "certified" || records[0].SequenceCheck != "proven" || records[0].ContentCheck != "certified" || records[0].FenceCheck != "proven" ||
 		records[0].FlattenHead != compactFakeFlattenCommit(1) || records[0].Checkpoint != compactFakeCheckpointCommit(1) {
 		t.Fatalf("want exactly one certify record carrying the proof, got %+v", records)
 	}
@@ -2689,7 +2693,7 @@ func assertCompactDeferredDecisionOnly(t *testing.T, fixture compactScriptFixtur
 // compactAddedOnlyDeferMessage is the line the content_added_only defer
 // prints: the flatten commit holds every row of the pre-reset head and only
 // adds rows.
-const compactAddedOnlyDeferMessage = "only adds rows to [beads] (rows written between that head and the reset); deferring full GC, will retry next run"
+const compactAddedOnlyDeferMessage = "adds rows the pre-reset head did not hold to [beads]; deferring full GC, will retry next run"
 
 // A writer commits on top of the checkpoint and writes more rows to the
 // working set before the reset (ga-xluyfg.2). The reflog proves the writer's
@@ -2749,13 +2753,14 @@ func TestCompactScriptFinalFenceQuarantinesWhenItsReflogReadFails(t *testing.T) 
 	if err == nil {
 		t.Fatalf("a final fence that cannot read the reflog must not succeed:\n%s", out)
 	}
-	if !strings.Contains(out, "decision=certified") || !strings.Contains(out, "the branch did not stay on the flatten commit") {
+	if !strings.Contains(out, "decision=certified") || !strings.Contains(out, "the final reflog proof does not show the branch still on the flatten commit") {
 		t.Fatalf("output missing the final-fence quarantine:\n%s", out)
 	}
 	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
 	assertCompactMarkerHasEvidence(t, marker,
-		"reason=branch left the flatten commit before full GC",
-		"flatten_sequence_check=unproven: dolt_reflog read failed",
+		"reason=post-flatten final fence unproven",
+		"flatten_sequence_check=proven",
+		"flatten_fence_check=unproven: dolt_reflog read failed",
 	)
 	assertCompactNoGCNoPendingGC(t, fixture)
 	assertCompactQuarantineRecord(t, fixture, "final_fence")
@@ -2768,8 +2773,9 @@ func TestCompactScriptDefersWhenFlattenCommitLandsOnAWriterAfterTheReset(t *test
 	fixture := newCompactScriptFixture(t)
 	out, err := fixture.run(t, "writer_commit_after_reset", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
 	if !strings.Contains(out, "flatten="+compactFakeFlattenCommit(1)) ||
-		!strings.Contains(out, "sequence=[proven] content=[added_only: beads] decision=added_only") {
-		t.Fatalf("output missing the flatten on top of the writer's commit:\n%s", out)
+		!strings.Contains(out, "sequence=[proven] content=[added_only: beads] decision=added_only") ||
+		!strings.Contains(out, "the commit that took the reset working set ("+compactFakeWriterCommit+")") {
+		t.Fatalf("output missing the flatten on top of the writer's commit, content proven on the writer's:\n%s", out)
 	}
 	assertCompactDeferred(t, fixture, out, err, compactAddedOnlyDeferMessage, "content_added_only")
 }
@@ -2800,17 +2806,18 @@ func TestCompactScriptFinalFenceQuarantinesWhenBranchLeavesTheFlatten(t *testing
 		t.Fatalf("a branch that left the flatten commit must not succeed:\n%s", out)
 	}
 	if !strings.Contains(out, "decision=certified") ||
-		!strings.Contains(out, "the branch did not stay on the flatten commit") ||
+		!strings.Contains(out, "the final reflog proof does not show the branch still on the flatten commit") ||
 		!strings.Contains(out, "after the reset is not a descendant of the commit before it") {
 		t.Fatalf("output missing the final-fence quarantine:\n%s", out)
 	}
 	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if reason := compactMarkerValue(t, marker, "reason"); reason != "branch left the flatten commit before full GC" {
+	if reason := compactMarkerValue(t, marker, "reason"); reason != "post-flatten final fence unproven" {
 		t.Fatalf("quarantine reason should name the branch leaving the flatten, got %q", reason)
 	}
 	assertCompactMarkerHasEvidence(t, marker,
 		"flatten_checkpoint="+compactFakeCheckpointCommit(1),
-		"flatten_sequence_check=unproven: reflog entry "+compactFakeStrandCommit+" after the reset is not a descendant of the commit before it",
+		"flatten_sequence_check=proven",
+		"flatten_fence_check=unproven: reflog entry "+compactFakeStrandCommit+" after the reset is not a descendant of the commit before it",
 	)
 	assertCompactNoGCNoPendingGC(t, fixture)
 }
@@ -2848,7 +2855,7 @@ func TestCompactScriptFlattenProofQuarantines(t *testing.T) {
 			name:     "hashes_unparseable",
 			mode:     "flatten_hashes_unparseable",
 			reason:   "post-flatten sequence unproven",
-			sequence: "flatten_sequence_check=unproven: the checkpoint or flatten commit hash could not be parsed from the flatten invocation (hashes read: 0)",
+			sequence: "flatten_sequence_check=unproven: the checkpoint or flatten commit hash could not be parsed from the flatten invocation (steps read: 0)",
 		},
 		{
 			name:     "reflog_without_preflight_head",

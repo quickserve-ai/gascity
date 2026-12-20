@@ -32,6 +32,7 @@ type compactDecisionRecord struct {
 	PreResetHeadProven string `json:"pre_reset_head_proven"`
 	SequenceCheck      string `json:"sequence_check"`
 	ContentCheck       string `json:"content_check"`
+	FenceCheck         string `json:"fence_check"`
 }
 
 // compactDeferPathMessages maps each defer path id to the log line only that
@@ -48,7 +49,7 @@ var compactDeferPathMessages = map[string]string{
 var compactDecisionKeys = []string{
 	"ts", "db", "kind", "path", "outcome", "preflight_head",
 	"pre_reset_head_sampled", "flatten_head", "flatten_commit_parsed", "committed_root_check", "drift_tables",
-	"checkpoint", "pre_reset_head_proven", "sequence_check", "content_check",
+	"checkpoint", "pre_reset_head_proven", "sequence_check", "content_check", "fence_check",
 }
 
 func readCompactDecisionLines(t *testing.T, cityPath string) []string {
@@ -82,7 +83,7 @@ func assertCompactDecisionKeys(t *testing.T, cityPath string) {
 var compactDecisionEventFields = []string{
 	" preflight_head=", " pre_reset_head_sampled=", " flatten_head=",
 	" flatten_commit_parsed=", " committed_root_check=[", " drift_tables=[",
-	" checkpoint=", " pre_reset_head_proven=", " sequence_check=[", " content_check=[", " ts=",
+	" checkpoint=", " pre_reset_head_proven=", " sequence_check=[", " content_check=[", " fence_check=[", " ts=",
 }
 
 func assertCompactDecisionEventFields(t *testing.T, event string) {
@@ -102,9 +103,9 @@ func assertCompactEventMatchesRecord(t *testing.T, event string, r compactDecisi
 	if r.FlattenCommitParsed != nil {
 		parsed = *r.FlattenCommitParsed
 	}
-	want := fmt.Sprintf("gc event emit dolt.compact.%s --actor controller --message db=%s kind=%s path=%s outcome=%s preflight_head=%s pre_reset_head_sampled=%s flatten_head=%s flatten_commit_parsed=%t committed_root_check=[%s] drift_tables=[%s] checkpoint=%s pre_reset_head_proven=%s sequence_check=[%s] content_check=[%s] ts=%s",
+	want := fmt.Sprintf("gc event emit dolt.compact.%s --actor controller --message db=%s kind=%s path=%s outcome=%s preflight_head=%s pre_reset_head_sampled=%s flatten_head=%s flatten_commit_parsed=%t committed_root_check=[%s] drift_tables=[%s] checkpoint=%s pre_reset_head_proven=%s sequence_check=[%s] content_check=[%s] fence_check=[%s] ts=%s",
 		r.Kind, r.DB, r.Kind, r.Path, r.Outcome, r.PreflightHead, r.PreResetHeadSampled, r.FlattenHead, parsed, r.CommittedRootCheck, r.DriftTables,
-		r.Checkpoint, r.PreResetHeadProven, r.SequenceCheck, r.ContentCheck, r.TS)
+		r.Checkpoint, r.PreResetHeadProven, r.SequenceCheck, r.ContentCheck, r.FenceCheck, r.TS)
 	if event != want {
 		t.Fatalf("decision event does not carry the record's values:\n got %s\nwant %s", event, want)
 	}
@@ -298,7 +299,7 @@ func TestCompactScriptDecisionLedgerIsCapped(t *testing.T) {
 	}
 	var seed strings.Builder
 	for i := 0; i < 2000; i++ {
-		seed.WriteString(`{"ts":"seed","db":"beads","kind":"defer","path":"seed","outcome":"seed-` + strconv.Itoa(i) + `","preflight_head":"x","pre_reset_head_sampled":"x","flatten_head":"x","flatten_commit_parsed":false,"committed_root_check":"x","drift_tables":"","checkpoint":"x","pre_reset_head_proven":"x","sequence_check":"x","content_check":"x"}` + "\n")
+		seed.WriteString(`{"ts":"seed","db":"beads","kind":"defer","path":"seed","outcome":"seed-` + strconv.Itoa(i) + `","preflight_head":"x","pre_reset_head_sampled":"x","flatten_head":"x","flatten_commit_parsed":false,"committed_root_check":"x","drift_tables":"","checkpoint":"x","pre_reset_head_proven":"x","sequence_check":"x","content_check":"x","fence_check":"x"}` + "\n")
 	}
 	if err := os.WriteFile(ledger, []byte(seed.String()), 0o644); err != nil {
 		t.Fatalf("seed ledger: %v", err)
@@ -344,7 +345,7 @@ func TestCompactScriptDecisionLedgerKeepsLineBoundary(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(ledger), 0o755); err != nil {
 		t.Fatalf("mkdir ledger dir: %v", err)
 	}
-	seed := `{"ts":"seed","db":"beads","kind":"defer","path":"seed","outcome":"seed","preflight_head":"x","pre_reset_head_sampled":"x","flatten_head":"x","flatten_commit_parsed":false,"committed_root_check":"x","drift_tables":"","checkpoint":"x","pre_reset_head_proven":"x","sequence_check":"x","content_check":"x"}`
+	seed := `{"ts":"seed","db":"beads","kind":"defer","path":"seed","outcome":"seed","preflight_head":"x","pre_reset_head_sampled":"x","flatten_head":"x","flatten_commit_parsed":false,"committed_root_check":"x","drift_tables":"","checkpoint":"x","pre_reset_head_proven":"x","sequence_check":"x","content_check":"x","fence_check":"x"}`
 	if err := os.WriteFile(ledger, []byte(seed), 0o644); err != nil { // no trailing newline
 		t.Fatalf("seed ledger: %v", err)
 	}
@@ -396,7 +397,7 @@ exec tail "$@"
 	if err := os.MkdirAll(filepath.Dir(ledger), 0o755); err != nil {
 		t.Fatalf("mkdir ledger dir: %v", err)
 	}
-	seed := `{"ts":"seed","db":"beads","kind":"defer","path":"seed","outcome":"seed","preflight_head":"x","pre_reset_head_sampled":"x","flatten_head":"x","flatten_commit_parsed":false,"committed_root_check":"x","drift_tables":"","checkpoint":"x","pre_reset_head_proven":"x","sequence_check":"x","content_check":"x"}`
+	seed := `{"ts":"seed","db":"beads","kind":"defer","path":"seed","outcome":"seed","preflight_head":"x","pre_reset_head_sampled":"x","flatten_head":"x","flatten_commit_parsed":false,"committed_root_check":"x","drift_tables":"","checkpoint":"x","pre_reset_head_proven":"x","sequence_check":"x","content_check":"x","fence_check":"x"}`
 	if err := os.WriteFile(ledger, []byte(seed+"\n"), 0o644); err != nil {
 		t.Fatalf("seed ledger: %v", err)
 	}
