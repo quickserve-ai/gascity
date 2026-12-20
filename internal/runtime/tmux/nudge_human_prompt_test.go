@@ -997,6 +997,52 @@ func TestFaintTextReReadNeverClearsIntoShellMode(t *testing.T) {
 	assertDeferred(t, err, NudgeDeferReasonHumanDraft)
 }
 
+// TestShellModeReviewRound5 pins the #408 round-5 fixes: a faint "!" marker
+// is still shell mode, a prompt below a shell box makes the box scrollback,
+// and a chooser in scrollback does not clear a live shell draft's hold.
+func TestShellModeReviewRound5(t *testing.T) {
+	t.Run("a faint marker over an older empty prompt is not typed into", func(t *testing.T) {
+		fe := &panePromptExecutor{
+			screen:   "❯\n" + composerFixture(shellModeLine+"pwd"),
+			styled:   "❯\n" + composerFixture("\x1b[2m"+shellModeLine+"\x1b[0mpwd"),
+			attached: true,
+		}
+		tm, session := newGuardTestTmux(fe)
+		err := tm.NudgeSession(session, guardTestNudge)
+		if keys := fe.keyCalls(); len(keys) != 0 {
+			t.Fatalf("NudgeSession typed into a faint-marked shell draft: %q", keys)
+		}
+		if _, deferred := NudgeDeferredReason(err); !deferred {
+			t.Fatalf("NudgeSession = %v, want a deferral", err)
+		}
+	})
+	t.Run("a prompt below a shell box makes it scrollback", func(t *testing.T) {
+		for name, body := range map[string]string{"with text": shellModeLine + "pwd", "empty": shellModeLine} {
+			lines := []string{rule, body, rule, "ordinary output", "❯"}
+			if box, ok := readComposerBox(lines, "❯ "); ok {
+				t.Errorf("%s: readComposerBox = %+v, want no box", name, box)
+			}
+			if reason := classifyHumanPrompt(lines, "❯ ", true); reason != "" {
+				t.Errorf("%s: classified as %q, want no veto", name, reason)
+			}
+		}
+	})
+	t.Run("a chooser in scrollback does not clear a live shell draft's hold", func(t *testing.T) {
+		screen := "❯ 1. Alpha\n  2. Beta\n" + composerFixture(shellModeLine+"pwd")
+		fe := &panePromptExecutor{screen: screen, attached: true}
+		tm, session := newGuardTestTmux(fe)
+		if got := tm.classifyLifecycleHumanPrompt(session, session, strings.Split(screen, "\n"), "❯ "); got != NudgeDeferReasonHumanDraft {
+			t.Fatalf("classifyLifecycleHumanPrompt = %q, want %q", got, NudgeDeferReasonHumanDraft)
+		}
+	})
+	t.Run("a status row like a prompt glyph does not hide a live shell box", func(t *testing.T) {
+		lines := strings.Split(rule+"\n"+shellModeLine+"ls\n"+rule+"\n  ❯main", "\n")
+		if box, ok := readComposerBox(lines, "❯ "); !ok || !box.shell {
+			t.Fatalf("readComposerBox = %+v, %v; want the live shell box", box, ok)
+		}
+	})
+}
+
 // TestNudgeSessionDefersOnEveryShapeOfHumanDraft: the draft is the whole
 // composer box, not its first line. A draft whose prompt line is empty and
 // whose text is on the next line, and a draft that begins "1." (which the

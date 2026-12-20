@@ -7535,6 +7535,9 @@ func TestNudgeDeferralNoticeSaysWhetherTextWasTyped(t *testing.T) {
 		{"wrapped, after typing", fmt.Errorf("nudge: %w", after), "text was sent to the input box", "not submitted"},
 	} {
 		got := nudgeDeferralNotice("a", tmux.NudgeDeferReasonShellMode, tc.err)
+		if !strings.Contains(got, "shell mode") || strings.Contains(got, "prompt meant for a human") {
+			t.Errorf("%s: %q, want shell mode named, not a prompt meant for a human", tc.name, got)
+		}
 		if !strings.Contains(got, tc.want) || strings.Contains(got, tc.not) {
 			t.Errorf("%s: %q, want it to contain %q and not %q", tc.name, got, tc.want, tc.not)
 		}

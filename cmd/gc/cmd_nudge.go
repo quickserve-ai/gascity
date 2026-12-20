@@ -4519,5 +4519,9 @@ func nudgeDeferralNotice(agent, reason string, err error) string {
 	if tmux.NudgeDeferredAfterTyping(err) {
 		typed = "text was sent to the input box and further input was withheld"
 	}
-	return fmt.Sprintf("gc session nudge: %s is showing a prompt meant for a human (%s); %s, queuing instead", agent, reason, typed)
+	what := "is showing a prompt meant for a human"
+	if reason == tmux.NudgeDeferReasonShellMode {
+		what = "has its input box in shell mode, where a nudge would run as a command"
+	}
+	return fmt.Sprintf("gc session nudge: %s %s (%s); %s, queuing instead", agent, what, reason, typed)
 }
