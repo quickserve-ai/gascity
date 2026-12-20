@@ -2013,20 +2013,51 @@ record_compact_decision() {
     _rd_tmp=""
     _rd_have_lock=0
     # Installed before the lock is taken: the trap removes the temp file, and
-    # the lock only if this writer took it.
-    trap 'rm -f "$_rd_tmp"; [ "$_rd_have_lock" = 1 ] && rmdir "$_rd_lock"' EXIT
+    # the lock only if this writer took it. A catchable signal exits through
+    # the same path (an EXIT trap alone does not run when sh dies of a signal).
+    trap 'rm -f "$_rd_tmp"; if [ "$_rd_have_lock" = 1 ]; then rm -f "$_rd_lock/pid"; rmdir "$_rd_lock"; fi' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     mkdir -p "$PACK_STATE_DIR" || exit 3
     if [ -e "$compact_decisions_file" ] && [ ! -f "$compact_decisions_file" ]; then
       exit 4
     fi
-    # Never broken by age: a lock is released only by the writer that took it.
+    # Never broken by age. The lock holds its owner's pid (this compactor
+    # run, $$); it is taken over only when that owner is provably not running
+    # (no such process), or is this same run, whose records are written one at
+    # a time, so a lock it holds now was left by an earlier writer that was
+    # killed (SIGKILL, a crash). A lock with no readable pid is never taken.
     _rd_tries=0
     until mkdir "$_rd_lock" 2>/dev/null; do
+      _rd_owner=$(cat "$_rd_lock/pid" 2>/dev/null) || _rd_owner=""
+      case "$_rd_owner" in
+        '' | *[!0-9]*) ;;
+        *)
+          if [ "$_rd_owner" = "$$" ] || ! kill -0 "$_rd_owner" 2>/dev/null; then
+            # Move it aside in one step, then re-read the owner: if another
+            # writer replaced the lock between the read and the move, this
+            # moved a live lock, so it goes back untouched.
+            _rd_stale="$_rd_lock.stale.$$"
+            if mv "$_rd_lock" "$_rd_stale" 2>/dev/null; then
+              if [ "$(cat "$_rd_stale/pid" 2>/dev/null)" = "$_rd_owner" ]; then
+                rm -f "$_rd_stale/pid"
+                rmdir "$_rd_stale" 2>/dev/null || true
+                printf 'compact: decision ledger lock %s was left by pid %s, which is not running; taken over\n' \
+                  "$_rd_lock" "$_rd_owner" >&3 || true
+                continue
+              fi
+              mv "$_rd_stale" "$_rd_lock" 2>/dev/null || true
+            fi
+          fi
+          ;;
+      esac
       _rd_tries=$((_rd_tries + 1))
       [ "$_rd_tries" -lt 10 ] || exit 5
       sleep 1
     done
     _rd_have_lock=1
+    printf '%s\n' "$$" > "$_rd_lock/pid" 2>/dev/null || true
     _rd_tmp=$(mktemp "$compact_decisions_file.XXXXXX") || exit 6
     if [ -f "$compact_decisions_file" ]; then
       tail -n "$((compact_decisions_max - 1))" "$compact_decisions_file" > "$_rd_tmp" || exit 7
@@ -2039,12 +2070,19 @@ record_compact_decision() {
     mv -f "$_rd_tmp" "$compact_decisions_file" || exit 8
     _rd_tmp=""
     exit 0
-  ) 2>/dev/null || _rd_rc=$?
+  ) 3>&2 2>/dev/null || _rd_rc=$?
   if [ "$_rd_rc" -ne 0 ]; then
     case "$_rd_rc" in
       3) _rd_why="cannot create $PACK_STATE_DIR" ;;
       4) _rd_why="$compact_decisions_file is not a regular file" ;;
-      5) _rd_why="its lock $compact_decisions_file.lock stayed held for 10s; remove it if no compactor is running" ;;
+      5) _rd_why="its lock $compact_decisions_file.lock stayed held for 10s by a running owner, or one with no readable pid; remove it if no compactor is running" ;;
+      129 | 130 | 143)
+        if [ -e "$compact_decisions_file.lock" ]; then
+          _rd_why="the writer was stopped by a signal (status $_rd_rc); its lock $compact_decisions_file.lock is still present"
+        else
+          _rd_why="the writer was stopped by a signal (status $_rd_rc); no lock is left"
+        fi
+        ;;
       6) _rd_why="cannot create a temp file" ;;
       7) _rd_why="cannot write the temp file" ;;
       8) _rd_why="cannot replace the ledger" ;;

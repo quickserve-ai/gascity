@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -318,4 +319,118 @@ func TestCompactScriptDecisionLedgerKeepsLineBoundary(t *testing.T) {
 		t.Fatalf("want the seed line intact and the new record on its own line, got %d lines:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
 	assertCompactDecisionKeys(t, fixture.cityPath)
+}
+
+// seedCompactDecisionLock creates the ledger's lock directory as a writer that
+// is still holding it, or was killed while holding it, would leave it. pid ""
+// leaves no pid file.
+func seedCompactDecisionLock(t *testing.T, cityPath, pid string) string {
+	t.Helper()
+	lock := compactDecisionLedgerPath(cityPath) + ".lock"
+	if err := os.MkdirAll(lock, 0o755); err != nil {
+		t.Fatalf("seed ledger lock: %v", err)
+	}
+	if pid != "" {
+		if err := os.WriteFile(filepath.Join(lock, "pid"), []byte(pid+"\n"), 0o644); err != nil {
+			t.Fatalf("seed ledger lock pid: %v", err)
+		}
+	}
+	return lock
+}
+
+// A writer stopped by a catchable signal while it holds the ledger lock
+// releases it on the way out, so later records are not blocked. The fake tail
+// sends TERM to the writer that called it while the writer holds the lock.
+func TestCompactScriptDecisionLedgerLockReleasedOnTerm(t *testing.T) {
+	fixture := newCompactScriptFixture(t)
+	realTail, err := exec.LookPath("tail")
+	if err != nil {
+		t.Fatalf("find tail: %v", err)
+	}
+	writeExecutable(t, filepath.Join(fixture.binDir, "tail"), fmt.Sprintf(`#!/bin/sh
+case "$*" in
+  *compact-decisions.jsonl*) [ "$1" = "-n" ] && kill -TERM "$PPID" ;;
+esac
+exec %q "$@"
+`, realTail))
+	ledger := compactDecisionLedgerPath(fixture.cityPath)
+	if err := os.MkdirAll(filepath.Dir(ledger), 0o755); err != nil {
+		t.Fatalf("mkdir ledger dir: %v", err)
+	}
+	seed := `{"ts":"seed","db":"beads","kind":"defer","path":"seed","outcome":"seed","preflight_head":"x","pre_reset_head_sampled":"x","flatten_head":"x","flatten_commit_parsed":false,"committed_root_check":"x","drift_tables":""}`
+	if err := os.WriteFile(ledger, []byte(seed+"\n"), 0o644); err != nil {
+		t.Fatalf("seed ledger: %v", err)
+	}
+	out, err := fixture.run(t, "writer_race_during_verify", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	assertCompactWriterRaceDeferredDecisionOnly(t, fixture, out, err, "deferring, will retry next run")
+	if _, statErr := os.Stat(ledger + ".lock"); !os.IsNotExist(statErr) {
+		t.Fatalf("a writer stopped by TERM must not leave its lock behind (stat err %v):\n%s", statErr, out)
+	}
+	if !strings.Contains(out, "stopped by a signal (status 143)") || !strings.Contains(out, "no lock is left") {
+		t.Fatalf("the stopped write should be reported on stderr:\n%s", out)
+	}
+	if lines := readCompactDecisionLines(t, fixture.cityPath); len(lines) != 1 || lines[0] != seed {
+		t.Fatalf("a stopped write must leave the ledger as it was; got %q", lines)
+	}
+}
+
+// A lock whose recorded owner is not running was left by a killed writer: it
+// is taken over, and the record is written.
+func TestCompactScriptDecisionLedgerTakesOverADeadOwnersLock(t *testing.T) {
+	fixture := newCompactScriptFixture(t)
+	gone := exec.Command("true")
+	if err := gone.Run(); err != nil {
+		t.Fatalf("run a short-lived process: %v", err)
+	}
+	deadPID := strconv.Itoa(gone.ProcessState.Pid())
+	lock := seedCompactDecisionLock(t, fixture.cityPath, deadPID)
+	out, err := fixture.run(t, "writer_race_during_verify", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	assertCompactWriterRaceDeferredDecisionOnly(t, fixture, out, err, "deferring, will retry next run")
+	if !strings.Contains(out, "was left by pid "+deadPID+", which is not running; taken over") {
+		t.Fatalf("the takeover should be reported on stderr:\n%s", out)
+	}
+	if strings.Contains(out, "decision record not written") {
+		t.Fatalf("a taken-over lock must not cost the record:\n%s", out)
+	}
+	if _, statErr := os.Stat(lock); !os.IsNotExist(statErr) {
+		t.Fatalf("the writer should release the lock it took over (stat err %v)", statErr)
+	}
+	if lines := readCompactDecisionLines(t, fixture.cityPath); len(lines) != 1 {
+		t.Fatalf("want this run's record as the only ledger line, got %d", len(lines))
+	}
+	assertCompactDecisionKeys(t, fixture.cityPath)
+}
+
+// A lock held by a running process, or with no readable owner, is never taken
+// over: the writer waits, then gives up on the ledger line and says so, and
+// the lock is left exactly as it was.
+func TestCompactScriptDecisionLedgerLeavesALiveOrUnknownOwnersLock(t *testing.T) {
+	for name, pid := range map[string]string{
+		"running owner": strconv.Itoa(os.Getpid()),
+		"no pid file":   "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newCompactScriptFixture(t)
+			lock := seedCompactDecisionLock(t, fixture.cityPath, pid)
+			out, err := fixture.run(t, "writer_race_during_verify", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+			assertCompactWriterRaceDeferredDecisionOnly(t, fixture, out, err, "deferring, will retry next run")
+			if strings.Contains(out, "taken over") {
+				t.Fatalf("a lock with a running or unknown owner must not be taken over:\n%s", out)
+			}
+			if !strings.Contains(out, "stayed held for 10s") {
+				t.Fatalf("the skipped ledger line should be reported on stderr:\n%s", out)
+			}
+			got, readErr := os.ReadFile(filepath.Join(lock, "pid"))
+			if pid == "" {
+				if !os.IsNotExist(readErr) {
+					t.Fatalf("the lock should be left as it was, with no pid file (read err %v, %q)", readErr, got)
+				}
+			} else if readErr != nil || strings.TrimSpace(string(got)) != pid {
+				t.Fatalf("the lock should be left as it was, owner %s; got %q (err %v)", pid, got, readErr)
+			}
+			if _, statErr := os.Stat(compactDecisionLedgerPath(fixture.cityPath)); !os.IsNotExist(statErr) {
+				t.Fatalf("no ledger should be written past a held lock (stat err %v)", statErr)
+			}
+		})
+	}
 }
