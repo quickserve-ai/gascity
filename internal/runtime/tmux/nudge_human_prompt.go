@@ -868,9 +868,13 @@ func (t *Tmux) humanPromptGuardOwning(session, target, stage string, checkDraft 
 	reason := t.classifyPaneLines(session, target, lines, checkDraft)
 	if reason == "" && stage == nudgeGuardStageBeforeSubmit {
 		// A person can open shell mode between our read and our text: the
-		// submit key would then run the nudge as a command (ga-o96ljt).
+		// submit key would then run the nudge as a command (ga-o96ljt). On a
+		// detached pane too (ga-ty5vno): a person may have attached, opened
+		// it and left between the clear and this key, and NudgePane types
+		// with no clear at all. The text stays in the box unsubmitted; the
+		// next nudge's clear takes it out.
 		if box, ok := readComposerBox(lines, t.resolveIdlePromptPrefix(session)); ok && box.shell &&
-			t.sessionClientCount(session) != 0 && t.paneIsClaudeFamily(target) {
+			t.paneIsClaudeFamily(target) {
 			reason = NudgeDeferReasonShellMode
 		}
 	}

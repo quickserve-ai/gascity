@@ -354,20 +354,53 @@ func (t *Tmux) clearInputBeforePaste(ctx context.Context, session, target string
 			}
 			return look()
 		}
-		lines, err := t.captureInputLines(target)
-		if err == nil {
-			if box, boxed := readComposerBox(lines, DefaultReadyPromptPrefix); boxed && box.shell {
-				if err := t.leaveShellMode(ctx, session, target, box, mayType); err != nil {
-					return err
-				}
-				lines, err = t.captureInputLines(target)
+		// Whether the box is in shell mode must be read before any key: a
+		// Ctrl-U does not leave shell mode, and text typed there is one Enter
+		// from running. A read that fails is tried again, so one failed
+		// capture does not stop delivery; a pane that cannot be read at all
+		// defers as capture_failed, as the guard does on the same failure
+		// (ga-ty5vno review round 3).
+		var lastErr error
+		for try := 0; try < clearReadTries; try++ {
+			if try > 0 {
+				time.Sleep(inputRedrawPoll)
 			}
-		}
-		if err == nil {
-			if in, ok := readClaudeInput(lines); ok {
-				return t.emptyInput(ctx, target, in, mayType)
+			st, err := t.readShellBox(target)
+			if err == nil {
+				return t.clearClaudeBox(ctx, session, target, st, mayType, look)
 			}
+			lastErr = err
 		}
+		return &NudgeDeferredError{Session: session, Reason: NudgeDeferReasonCaptureFailed, Stage: nudgeGuardStageBeforeType, Err: lastErr}
+	}
+	if err := look(); err != nil {
+		return err
+	}
+	if _, err := t.runCtx(ctx, "send-keys", "-t", paneTarget(target), "C-u"); err != nil {
+		return err
+	}
+	time.Sleep(50 * time.Millisecond)
+	return nil
+}
+
+// clearClaudeBox is clearInputBeforePaste for a Claude box it could read: it
+// takes the box out of shell mode first (leaveShellMode), then empties it.
+// When no framed box is found it sends the single Ctrl-U, as before.
+func (t *Tmux) clearClaudeBox(ctx context.Context, session, target string, st shellBox, mayType, look func() error) error {
+	if st.shell {
+		if err := t.leaveShellMode(ctx, session, target, st, mayType); err != nil {
+			return err
+		}
+		var err error
+		if st, err = t.readShellBox(target); err != nil {
+			return &NudgeDeferredError{Session: session, Reason: NudgeDeferReasonCaptureFailed, Stage: nudgeGuardStageBeforeType, Err: err}
+		}
+		if st.shell {
+			return &NudgeDeferredError{Session: session, Reason: NudgeDeferReasonShellMode, Stage: nudgeGuardStageBeforeType}
+		}
+	}
+	if in, ok := readClaudeInput(st.undimmed); ok {
+		return t.emptyInput(ctx, target, in, mayType)
 	}
 	if err := look(); err != nil {
 		return err
@@ -546,73 +579,168 @@ func (t *Tmux) ClearInput(ctx context.Context, session string, restoreWindow tim
 // shell-mode box without leaving the mode, so the box is emptied first.
 const shellModeExitKey = "BSpace"
 
-// readShellInput reads target's composer box. shell reports whether it is in
-// shell mode; in is its text, for emptyClaudeInput.
-func (t *Tmux) readShellInput(target string) (in claudeInput, shell bool, err error) {
-	lines, err := t.captureInputLines(target)
+// clearReadTries is how many captures the clear before a paste tries before
+// it defers as capture_failed.
+const clearReadTries = 3
+
+// shellBox is one read of a Claude pane for leaveShellMode: whether the live
+// input box is in shell mode, the text in it with faint runs dropped, and the
+// capture with faint runs dropped (what readClaudeInput reads).
+type shellBox struct {
+	shell    bool
+	text     string
+	row      int // the row the box opens on, when shell
+	undimmed []string
+}
+
+// readShellBox captures target once. The box is looked for before faint runs
+// are dropped as well as after, because the "!" marker may be drawn faint,
+// as the guard's undimmedComposerDraft does (#408 review, round 5); its text
+// is read with them dropped, so a faint placeholder is not text.
+func (t *Tmux) readShellBox(target string) (shellBox, error) {
+	out, err := t.run("capture-pane", "-p", "-e", "-J", "-t", paneTarget(target), "-S", fmt.Sprintf("-%d", promptObservationLines))
 	if err != nil {
-		return claudeInput{}, false, err
+		return shellBox{}, err
 	}
-	box, ok := readComposerBox(lines, DefaultReadyPromptPrefix)
-	if !ok || !box.shell {
-		return claudeInput{}, false, nil
+	var styled []string
+	if out != "" {
+		styled = strings.Split(out, "\n")
 	}
-	return claudeInput{rows: []string{box.text}}, true, nil
+	plain := make([]string, len(styled))
+	undimmed := make([]string, len(styled))
+	for i, line := range styled {
+		plain[i] = stripTerminalStyle(line, false)
+		undimmed[i] = stripDimText(line)
+	}
+	st := shellBox{undimmed: undimmed}
+	for _, view := range [][]string{plain, undimmed} {
+		if box, ok := readComposerBox(view, DefaultReadyPromptPrefix); ok && box.shell {
+			st.shell, st.text, st.row = true, shellBoxRowsText(view, undimmed, box.row), box.row
+			break
+		}
+	}
+	return st, nil
+}
+
+// shellBoxRowsText returns the text of the shell-mode box that opens on row
+// of found, read from lines (faint runs dropped): the opener row without its
+// marker, and every row after it up to the box's bottom rule on found.
+func shellBoxRowsText(found, lines []string, row int) string {
+	var parts []string
+	for i := row; i < len(lines) && i < len(found); i++ {
+		if i > row && isHorizontalRule(found[i]) {
+			break
+		}
+		s := stripLeadingBoxBorder(lines[i])
+		if i == row {
+			s = strings.TrimPrefix(strings.TrimLeft(s, " "), shellModeMarker)
+			s = strings.TrimPrefix(s, "!")
+		}
+		if s = strings.TrimSpace(normalizePaneLine(s)); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	return strings.Join(parts, " ")
 }
 
 // leaveShellMode takes target's input box out of shell mode before a nudge
-// types into it (ga-ty5vno); box is the shell-mode box the caller just read.
-// It empties the box, presses shellModeExitKey once, and waits for the prompt
-// glyph to come back. If it does not, it returns a *NudgeDeferredError with
-// reason shell_mode and nothing is typed; the next nudge tries again, so a
-// detached pane is never held for good by one slow redraw. mayType runs
-// before every key.
-func (t *Tmux) leaveShellMode(ctx context.Context, session, target string, box composerBox, mayType func() error) error {
+// types into it (ga-ty5vno); st is the shell-mode read the caller just made.
+// It presses Ctrl-U Ctrl-K at least once (a box of spaces with the cursor at
+// its start reads empty, and Backspace there does nothing) and until the box
+// is empty, presses shellModeExitKey once, and waits for the live box to be a
+// prompt box again. Whenever it cannot get there it returns a
+// *NudgeDeferredError with reason shell_mode, carrying none of the box's
+// text (a shell draft can hold a key), and nothing is typed; the next nudge
+// tries again, each try clearing more, so no detached pane is held for good.
+// mayType runs before every key.
+func (t *Tmux) leaveShellMode(ctx context.Context, session, target string, st shellBox, mayType func() error) error {
 	deferred := func(reason string, err error) error {
 		return &NudgeDeferredError{Session: session, Reason: reason, Stage: nudgeGuardStageBeforeType, Err: err}
 	}
-	read := func() (claudeInput, bool, error) {
-		in, shell, err := t.readShellInput(target)
-		if err != nil {
-			return claudeInput{}, false, err
-		}
-		if !shell {
-			// The box left shell mode some other way: nothing is left to
-			// empty here, and the prompt check below decides.
-			return claudeInput{}, true, nil
-		}
-		return in, true, nil
-	}
-	press := func() error {
+	key := func(keys ...string) error {
 		if err := mayType(); err != nil {
 			return err
 		}
-		args := append([]string{"send-keys", "-t", paneTarget(target)}, inputClearKeys...)
-		_, err := t.runCtx(ctx, args...)
+		_, err := t.runCtx(ctx, append([]string{"send-keys", "-t", paneTarget(target)}, keys...)...)
 		return err
 	}
-	if err := emptyClaudeInput(claudeInput{rows: []string{box.text}}, read, press, time.Sleep); err != nil {
-		return err
+	// row is where the live shell box last opened. The box is drawn from the
+	// bottom, so emptying a multi-row draft moves it; it is followed on every
+	// read that shows it. A read that shows a prompt box anywhere else, or no
+	// framed box at all, says nothing about the live box: one frame of a
+	// redraw can show it with no frame, and a framed box above it is an older
+	// one in scrollback (ga-ty5vno review rounds 3 and 4). Such reads are
+	// waited out, never taken as "left shell mode".
+	row := st.row
+	promptAtRow := func(b shellBox) bool {
+		box, ok := readComposerBox(b.undimmed, DefaultReadyPromptPrefix)
+		return !b.shell && ok && !box.shell && box.row == row
 	}
-	if _, shell, err := t.readShellInput(target); err != nil {
-		return deferred(NudgeDeferReasonCaptureFailed, err)
-	} else if shell {
-		if err := mayType(); err != nil {
-			return err
-		}
-		if _, err := t.runCtx(ctx, "send-keys", "-t", paneTarget(target), shellModeExitKey); err != nil {
-			return err
-		}
-	}
-	for waited := time.Duration(0); ; waited += inputRedrawPoll {
-		if lines, err := t.captureInputLines(target); err == nil {
-			if _, ok := readClaudeInput(lines); ok {
-				if box, boxed := readComposerBox(lines, DefaultReadyPromptPrefix); !boxed || !box.shell {
-					return nil
-				}
+	// settle waits for a read that shows the live box (in shell mode, or a
+	// prompt box on its row) and differs from before; on timeout it returns
+	// before unchanged, which counts as a stalled press.
+	settle := func(before shellBox) (shellBox, error) {
+		for waited := time.Duration(0); waited < inputRedrawWait; waited += inputRedrawPoll {
+			time.Sleep(inputRedrawPoll)
+			next, err := t.readShellBox(target)
+			if err != nil {
+				return shellBox{}, err
+			}
+			if !next.shell && !promptAtRow(next) {
+				continue
+			}
+			if next.shell != before.shell || next.text != before.text {
+				return next, nil
 			}
 		}
+		return before, nil
+	}
+	stalled := 0
+	for presses := 0; st.shell && (presses == 0 || st.text != ""); presses++ {
+		if presses >= inputMaxCtrlU || stalled >= inputStalledCtrlU {
+			return deferred(NudgeDeferReasonShellMode, nil)
+		}
+		if err := key(inputClearKeys...); err != nil {
+			return err
+		}
+		before := st
+		next, err := settle(before)
+		if err != nil {
+			return deferred(NudgeDeferReasonCaptureFailed, err)
+		}
+		if next.text == before.text && next.shell == before.shell && presses > 0 {
+			stalled++
+		} else {
+			stalled = 0
+		}
+		st = next
+		if st.shell {
+			row = st.row
+		}
+	}
+	if st.shell {
+		if err := key(shellModeExitKey); err != nil {
+			return err
+		}
+	}
+	// The live box must read as a prompt box on row, not in shell mode, on
+	// two reads in a row.
+	confirmed := 0
+	var lastErr error
+	for waited := time.Duration(0); ; waited += inputRedrawPoll {
+		next, err := t.readShellBox(target)
+		lastErr = err
+		if err == nil && promptAtRow(next) {
+			if confirmed++; confirmed >= 2 {
+				return nil
+			}
+		} else {
+			confirmed = 0
+		}
 		if waited >= inputRedrawWait {
+			if lastErr != nil {
+				return deferred(NudgeDeferReasonCaptureFailed, lastErr)
+			}
 			return deferred(NudgeDeferReasonShellMode, nil)
 		}
 		time.Sleep(inputRedrawPoll)
