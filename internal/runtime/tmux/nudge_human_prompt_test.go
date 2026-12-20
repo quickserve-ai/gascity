@@ -949,7 +949,8 @@ func TestReadComposerBoxPastRuleLinesInADraft(t *testing.T) {
 	}{
 		"shell mode, one rule line":  {shellModeLine + "ls\n" + ruleLine + "\nmore", true, "ls\n" + ruleLine + "\nmore"},
 		"shell mode, two rule lines": {shellModeLine + "a\n" + ruleLine + "\nb\n" + ruleLine + "\nc", true, "a\n" + ruleLine + "\nb\n" + ruleLine + "\nc"},
-		"a prompt draft":             {"❯ notes\n" + ruleLine + "\nend", false, "notes\n" + ruleLine + "\nend"},
+		"shell mode, three rule lines": {shellModeLine + "a\n" + ruleLine + "\nb\n" + ruleLine + "\nc\n" + ruleLine + "\nd", true,
+			"a\n" + ruleLine + "\nb\n" + ruleLine + "\nc\n" + ruleLine + "\nd"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			box, ok := readComposerBox(strings.Split(composerFixture(tc.body), "\n"), "❯ ")
@@ -958,6 +959,17 @@ func TestReadComposerBoxPastRuleLinesInADraft(t *testing.T) {
 			}
 		})
 	}
+	// A prompt-glyph box is read from the last two rules only, so an older
+	// box in scrollback is never joined to later output as one draft.
+	t.Run("an older prompt box above later output is not a draft", func(t *testing.T) {
+		screen := ruleLine + "\n❯ old draft\n" + ruleLine + "\nordinary output\n" + ruleLine + "\n❯ "
+		if box, ok := readComposerBox(strings.Split(screen, "\n"), "❯ "); ok {
+			t.Fatalf("readComposerBox = %+v, want no box", box)
+		}
+		if reason := classifyHumanPrompt(strings.Split(screen, "\n"), "❯ ", true); reason == NudgeDeferReasonHumanDraft {
+			t.Fatalf("classified as %s; an older box in scrollback is not a person's draft", reason)
+		}
+	})
 	t.Run("the nudge is not typed", func(t *testing.T) {
 		fe := &panePromptExecutor{screen: composerFixture(shellModeLine + "\n" + ruleLine + "\nmore"), attached: true}
 		tm, session := newGuardTestTmux(fe)
