@@ -6,8 +6,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // flattenWindowShim wraps the real dolt binary so a test can land a write at
@@ -156,6 +158,12 @@ func assertShimSideSQLRan(t *testing.T, shimDir, name, out string) {
 
 func runFlattenWindowCompact(t *testing.T, realDolt, shimDir, cityPath, dataDir string, port int, extraEnv ...string) (string, error) {
 	t.Helper()
+	// The sequence proof refuses a pre-flight head whose reflog entry falls in
+	// the same server-clock second as preflight's read (a return to it cannot
+	// be ruled out there). A fixture whose last commit or server start lands
+	// in that second would read as unproven by chance, so start the run in
+	// the next second.
+	time.Sleep(1100 * time.Millisecond)
 	env := append([]string{
 		"GC_TEST_SHIM_DIR=" + shimDir,
 		"GC_DOLT_COMPACT_THRESHOLD_COMMITS=1",
@@ -184,8 +192,8 @@ func assertFlattenCertified(t *testing.T, cityPath, out string, err error) {
 	if !strings.Contains(out, "decision=certified") {
 		t.Fatalf("the flatten proof should certify:\n%s", out)
 	}
-	if !strings.Contains(out, "running DOLT_GC --full") {
-		t.Fatalf("a certified flatten should run full GC:\n%s", out)
+	if !strings.Contains(out, "running DOLT_GC --full") || !regexp.MustCompile(`commits=\d+->\d+ duration=\d+s — ok`).MatchString(out) {
+		t.Fatalf("a certified flatten should run full GC to completion:\n%s", out)
 	}
 }
 
@@ -250,8 +258,8 @@ func TestCompactScriptRealDoltHeadProvenWriterDoesNotExcuseALostRow(t *testing.T
 	cases := []struct {
 		name, inFlatten, want string
 	}{
-		{name: "row lost", inFlatten: "DELETE FROM beads WHERE id = 3;", want: "beads (rows deleted=1 modified=0)"},
-		{name: "row gain masking a change", inFlatten: "INSERT INTO beads VALUES (4, 'fourth'); UPDATE beads SET name = 'lost' WHERE id = 2;", want: "beads (rows deleted=0 modified=1)"},
+		{name: "row lost", inFlatten: "DELETE FROM beads WHERE id = 3;", want: "beads (rows added=0 deleted=1 modified=0)"},
+		{name: "row gain masking a change", inFlatten: "INSERT INTO beads VALUES (4, 'fourth'); UPDATE beads SET name = 'lost' WHERE id = 2;", want: "deleted=0 modified=1)"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -297,7 +305,7 @@ func TestCompactScriptRealDoltStaleFlattenOverAWriterCommitQuarantines(t *testin
 	out, err := runFlattenWindowCompact(t, realDolt, shimDir, cityPath, dataDir, port,
 		"GC_TEST_INSIDE_FLATTEN_SQL=UPDATE beads SET name = 'p' WHERE id = 2; CALL DOLT_COMMIT('-Am', 'bd: writer P'); UPDATE beads SET name = 'second' WHERE id = 2;")
 	assertShimSideSQLRan(t, shimDir, "inside.done", out)
-	assertFlattenQuarantined(t, cityPath, out, err, flattenUnexplained, "flatten_content_check", "beads (rows deleted=0 modified=1)")
+	assertFlattenQuarantined(t, cityPath, out, err, flattenUnexplained, "flatten_content_check", "deleted=0 modified=1)")
 	if p := compactMarkerValue(t, flattenWindowQuarantineMarker(cityPath), "flatten_pre_reset_head_proven"); p == "" {
 		t.Fatalf("the marker should name the proven pre-reset head (the writer's commit)\n%s", out)
 	}
@@ -314,7 +322,7 @@ func TestCompactScriptRealDoltRewindAfterPreflightQuarantines(t *testing.T) {
 	out, err := runFlattenWindowCompact(t, realDolt, shimDir, cityPath, dataDir, port,
 		"GC_TEST_BEFORE_FLATTEN_SQL=INSERT INTO beads VALUES (9, 'p'); CALL DOLT_COMMIT('-Am', 'bd: writer P'); CALL DOLT_RESET('--hard', 'HEAD~1');")
 	assertShimSideSQLRan(t, shimDir, "before.done", out)
-	assertFlattenQuarantined(t, cityPath, out, err, flattenUnproven, "flatten_sequence_check", "after preflight read")
+	assertFlattenQuarantined(t, cityPath, out, err, flattenUnproven, "flatten_sequence_check", "preflight read")
 }
 
 // The reflog is Dolt's in-memory ring of its newest root updates
@@ -400,6 +408,10 @@ func TestCompactScriptRealDoltInsertAfterTheCheckpointDefers(t *testing.T) {
 	if rows := doltServerQueryForCompactTest(t, realDolt, port, "SELECT COUNT(*) FROM beads AS OF 'HEAD'"); len(rows) != 1 || rows[0] != "4" {
 		t.Fatalf("the flatten commit should carry the inserted row: %q\n%s", rows, out)
 	}
+	ledger, readErr := os.ReadFile(filepath.Join(cityPath, ".gc", "runtime", "packs", "dolt", "compact-decisions.jsonl"))
+	if readErr != nil || !strings.Contains(string(ledger), `"path":"content_added_only"`) || !strings.Contains(string(ledger), `"sequence_check":"proven"`) {
+		t.Fatalf("the defer should leave a content_added_only decision record with the proven sequence (err=%v):\n%s\n%s", readErr, ledger, out)
+	}
 }
 
 // A routine same-count UPDATE that commits right after the flatten must not
@@ -475,8 +487,8 @@ func TestCompactScriptRealDoltWorkingSetStateBeforeTheFlattenIsCertified(t *test
 			name:  "restored row",
 			setup: "DELETE FROM beads WHERE id = 3",
 			write: "INSERT INTO beads VALUES (3, 'third');",
-			check: "SELECT COUNT(*) FROM beads AS OF 'HEAD'",
-			want:  "3",
+			check: "SELECT name FROM beads AS OF 'HEAD' WHERE id = 3",
+			want:  "third",
 		},
 	}
 	for _, tc := range cases {
@@ -601,10 +613,10 @@ func TestCompactScriptRealDoltChangeInsideFlattenStillQuarantines(t *testing.T) 
 		laterWrite bool
 		want       string
 	}{
-		{name: "same-count change", inFlatten: "UPDATE beads SET name = 'lost' WHERE id = 2;", want: "beads (rows deleted=0 modified=1)"},
-		{name: "same-count change with a later writer", inFlatten: "UPDATE beads SET name = 'lost' WHERE id = 2;", laterWrite: true, want: "beads (rows deleted=0 modified=1)"},
-		{name: "row loss with a later writer", inFlatten: "DELETE FROM beads WHERE id = 3;", laterWrite: true, want: "beads (rows deleted=1 modified=0)"},
-		{name: "row gain masking a change with a later writer", inFlatten: "INSERT INTO beads VALUES (4, 'fourth'); UPDATE beads SET name = 'lost' WHERE id = 2;", laterWrite: true, want: "beads (rows deleted=0 modified=1)"},
+		{name: "same-count change", inFlatten: "UPDATE beads SET name = 'lost' WHERE id = 2;", want: "deleted=0 modified=1)"},
+		{name: "same-count change with a later writer", inFlatten: "UPDATE beads SET name = 'lost' WHERE id = 2;", laterWrite: true, want: "deleted=0 modified=1)"},
+		{name: "row loss with a later writer", inFlatten: "DELETE FROM beads WHERE id = 3;", laterWrite: true, want: "beads (rows added=0 deleted=1 modified=0)"},
+		{name: "row gain masking a change with a later writer", inFlatten: "INSERT INTO beads VALUES (4, 'fourth'); UPDATE beads SET name = 'lost' WHERE id = 2;", laterWrite: true, want: "deleted=0 modified=1)"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -621,6 +633,62 @@ func TestCompactScriptRealDoltChangeInsideFlattenStillQuarantines(t *testing.T) 
 			}
 			assertFlattenQuarantined(t, cityPath, out, err, flattenUnexplained, "flatten_content_check", tc.want)
 		})
+	}
+}
+
+// A schema change moves no row count, so the row statistics cannot see it,
+// and an added row would let a lost index pass as added-only (GPT-6.2 Astra
+// on #411). The schema check refuses it.
+func TestCompactScriptRealDoltLostIndexMaskedByAnInsertQuarantines(t *testing.T) {
+	realDolt := realDoltForFlattenWindow(t)
+	shimDir := flattenWindowShim(t, realDolt)
+	cityPath, dataDir, port := setupFlattenWindowDB(t, realDolt)
+	doltServerQueryForCompactTest(t, realDolt, port, "CREATE INDEX idx_name ON beads(name); CALL DOLT_COMMIT('-Am', 'index beads.name');")
+	out, err := runFlattenWindowCompact(t, realDolt, shimDir, cityPath, dataDir, port,
+		"GC_TEST_INSIDE_FLATTEN_SQL=DROP INDEX idx_name ON beads; INSERT INTO beads VALUES (4, 'fourth');")
+	assertShimSideSQLRan(t, shimDir, "inside.done", out)
+	assertFlattenQuarantined(t, cityPath, out, err, flattenUnexplained, "flatten_content_check", "schema changed")
+}
+
+// A branch that leaves the flatten commit and comes back reads as the
+// flatten commit again to a HEAD sample, and full GC would reclaim what was
+// committed in between (GPT-6.2 Astra on #411). The reflog shows the return.
+func TestCompactScriptRealDoltBranchThatLeavesTheFlattenAndReturnsQuarantines(t *testing.T) {
+	realDolt := realDoltForFlattenWindow(t)
+	shimDir := flattenWindowShim(t, realDolt)
+	cityPath, dataDir, port := setupFlattenWindowDB(t, realDolt)
+	out, err := runFlattenWindowCompact(t, realDolt, shimDir, cityPath, dataDir, port,
+		"GC_TEST_AFTER_FLATTEN_SQL=INSERT INTO beads VALUES (7, 'd'); CALL DOLT_COMMIT('-Am', 'bd: D'); CALL DOLT_RESET('--hard', 'HEAD~1');")
+	assertShimSideSQLRan(t, shimDir, "after.done", out)
+	assertFlattenQuarantined(t, cityPath, out, err, flattenUnproven, "flatten_sequence_check", "is not a descendant")
+	if head := doltServerQueryForCompactTest(t, realDolt, port, "SELECT message FROM dolt_log ORDER BY commit_order DESC LIMIT 1"); len(head) != 1 || head[0] != compactFlattenMessageForTest {
+		t.Fatalf("the branch should be back on the flatten commit, got %q\n%s", head, out)
+	}
+}
+
+// A writer's -Am commits the reset working set first (W, a child of the
+// base), another write lands, and the flatten's own commit then succeeds on
+// top of W. Nothing is lost; the flatten commit is a descendant of W and its
+// content holds every row of the pre-reset head plus the two written rows,
+// so full GC is deferred, not quarantined (GPT-6.2 Astra on #411).
+func TestCompactScriptRealDoltFlattenCommitOnTopOfAWritersFlattenDefers(t *testing.T) {
+	realDolt := realDoltForFlattenWindow(t)
+	shimDir := flattenWindowShim(t, realDolt)
+	cityPath, dataDir, port := setupFlattenWindowDB(t, realDolt)
+	out, err := runFlattenWindowCompact(t, realDolt, shimDir, cityPath, dataDir, port,
+		"GC_TEST_BETWEEN_RESET_AND_COMMIT_SQL=INSERT INTO beads VALUES (4, 'fourth'); CALL DOLT_COMMIT('-Am', 'bd: writer W'); INSERT INTO beads VALUES (5, 'fifth');")
+	assertShimSideSQLRan(t, shimDir, "between.done", out)
+	if err != nil {
+		t.Fatalf("compact failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "decision=added_only") {
+		t.Fatalf("want added_only for the flatten on top of W:\n%s", out)
+	}
+	if _, statErr := os.Stat(flattenWindowPendingGCMarker(cityPath)); statErr != nil {
+		t.Fatalf("full GC should be deferred with a pending-GC marker: %v\n%s", statErr, out)
+	}
+	if rows := doltServerQueryForCompactTest(t, realDolt, port, "SELECT COUNT(*) FROM beads AS OF 'HEAD'"); len(rows) != 1 || rows[0] != "5" {
+		t.Fatalf("the flatten commit should hold all five rows: %q\n%s", rows, out)
 	}
 }
 

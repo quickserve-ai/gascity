@@ -567,6 +567,7 @@ mark_names=0
 case "$query" in
   *"CONCAT('<', HEX(table_name), '>')"*"DOLT_DIFF_STAT"*) mark_names=1 ;;
   *"CONCAT('<', HEX("*"_table_name), '>')"*"DOLT_DIFF_SUMMARY"*) mark_names=1 ;;
+  *"CONCAT('<', HEX(COALESCE(to_table_name, from_table_name)), '>')"*"DOLT_DIFF_SUMMARY"*) mark_names=1 ;;
 esac
 marked() {
   if [ "$mark_names" = 1 ]; then
@@ -709,7 +710,7 @@ diff_to=$(printf '%s' "$query" | sed -n "s/.*DOLT_DIFF_[A-Z]*('\([^']*\)', '\([^
 # does not (or lose rows): DOLT_DIFF_STAT(P, F) names beads.
 content_mode=0
 case "$mode" in
-  writer_after_checkpoint|remote_writer_after_checkpoint|content_rows_lost|content_rows_modified) content_mode=1 ;;
+  writer_after_checkpoint|remote_writer_after_checkpoint|writer_commit_after_reset|content_schema_change|content_rows_lost|content_rows_modified) content_mode=1 ;;
 esac
 case "$query" in
   *"SELECT UNIX_TIMESTAMP(NOW())"*)
@@ -756,6 +757,21 @@ case "$query" in
       second_db_unproven:zed|second_db_unproven:zed/*)
         # A restarted server: the ring is empty.
         exit 0
+        ;;
+    esac
+    case "$mode" in
+      final_fence_descendant|final_fence_left|final_fence_reflog_failure)
+        # Read 1 is the proof after the flatten, read 2 the final fence's.
+        if [ "$(bump "$state_file.reflog-reads")" -eq 2 ]; then
+          case "$mode" in
+            final_fence_descendant) commit_head "$D0" ;;
+            final_fence_left) move_head "$S0" ;;
+            final_fence_reflog_failure)
+              printf 'reflog unavailable at the final fence\n' >&2
+              exit 62
+              ;;
+          esac
+        fi
         ;;
     esac
     ensure_reflog
@@ -811,6 +827,11 @@ case "$query" in
     esac
     move_head "$base"
     print_result status 0
+    if [ "$mode" = "writer_commit_after_reset" ]; then
+      # A writer commits on the base after the reset; the flatten's own
+      # commit then lands on top of it with the rows written since.
+      commit_head "$W0"
+    fi
     case "$mode" in
       commit_failure_after_reset|commit_failure_after_reset_restore_fails|commit_failure_after_reset_restore_noop)
         printf 'commit rejected after reset\n' >&2
@@ -1110,21 +1131,6 @@ case "$query" in
         exit 49
       fi
     fi
-    # final_fence_*: the first HEAD read after a certified flatten is the
-    # final fence before full GC. A writer commits on top of the flatten
-    # (descendant), or the branch is reset off it (left).
-    if { [ "$mode" = "final_fence_descendant" ] || [ "$mode" = "final_fence_left" ]; } && at_flatten && [ ! -f "$state_file.fence" ]; then
-      : > "$state_file.fence"
-      if [ "$mode" = "final_fence_descendant" ]; then
-        commit_head "$D0"
-      else
-        move_head "$S0"
-      fi
-    fi
-    if [ "$mode" = "final_fence_probe_failure" ] && at_flatten; then
-      printf 'head probe unavailable at the final fence\n' >&2
-      exit 49
-    fi
     print_cell "$(current_head)"
     exit 0
     ;;
@@ -1294,6 +1300,16 @@ case "$query" in
       printf 'DOLT_DIFF_SUMMARY must compare two different commits: %s\n' "$query" >&2
       exit 65
     fi
+    case "$query" in
+      *"schema_change = 1"*)
+        # The schema probe: a table whose schema differs between the
+        # pre-reset head and the flatten commit (drops excluded).
+        if [ "$mode" = "content_schema_change" ]; then
+          print_cells beads
+        fi
+        exit 0
+        ;;
+    esac
     case "$mode:$diff_to" in
       # The flatten commit drops the dolt_ignore'd table a force-healed store
       # inlined: -Am cannot stage it.
@@ -1372,6 +1388,13 @@ case "$query" in
       exit 63
     fi
     case "$query" in
+      *"rows_added"*)
+        if [ "$content_mode" = 1 ] && [ "$mode" != "content_rows_lost" ] && [ "$mode" != "content_rows_modified" ]; then
+          print_cell 1
+        else
+          print_cell 0
+        fi
+        ;;
       *"rows_deleted"*)
         if [ "$mode" = "content_rows_lost" ]; then
           print_cell 1
@@ -1583,6 +1606,14 @@ func TestCompactScriptFlattensAndVerifies(t *testing.T) {
 			t.Fatalf("dolt log missing proof query %q:\n%s", want, log)
 		}
 	}
+	// A certified flatten leaves one certify record before full GC.
+	records := readCompactDecisionRecords(t, fixture.cityPath)
+	if len(records) != 1 || records[0].Kind != "certify" || records[0].Path != "flatten_proof" ||
+		records[0].Outcome != "certified" || records[0].SequenceCheck != "proven" || records[0].ContentCheck != "certified" ||
+		records[0].FlattenHead != compactFakeFlattenCommit(1) || records[0].Checkpoint != compactFakeCheckpointCommit(1) {
+		t.Fatalf("want exactly one certify record carrying the proof, got %+v", records)
+	}
+	assertCompactDecisionKeys(t, fixture.cityPath)
 }
 
 func TestCompactScriptRefetchesAndForcePushesRemote(t *testing.T) {
@@ -2658,7 +2689,7 @@ func assertCompactDeferredDecisionOnly(t *testing.T, fixture compactScriptFixtur
 // compactAddedOnlyDeferMessage is the line the content_added_only defer
 // prints: the flatten commit holds every row of the pre-reset head and only
 // adds rows.
-const compactAddedOnlyDeferMessage = "only adds rows to [beads], written between that head and the reset; deferring full GC, will retry next run"
+const compactAddedOnlyDeferMessage = "only adds rows to [beads] (rows written between that head and the reset); deferring full GC, will retry next run"
 
 // A writer commits on top of the checkpoint and writes more rows to the
 // working set before the reset (ga-xluyfg.2). The reflog proves the writer's
@@ -2704,21 +2735,59 @@ func TestCompactScriptFinalFenceDefersWhenWriterCommitsOnTheFlatten(t *testing.T
 	out, err := fixture.run(t, "final_fence_descendant", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
 	if !strings.Contains(out, "decision=certified") ||
 		!strings.Contains(out, "writer race detected during flatten verification") ||
-		!strings.Contains(out, "final_verify_HEAD="+compactFakeDescendantCommit) {
+		!strings.Contains(out, "1 commit(s) on top of it, all its descendants") {
 		t.Fatalf("output missing the final-fence writer race:\n%s", out)
 	}
 	assertCompactDeferred(t, fixture, out, err, "deferring full GC until the next quiet run", "final_fence")
 }
 
-// The final fence when the HEAD probe itself fails: a failed probe is never
-// counted as quiet, so full GC is deferred.
-func TestCompactScriptFinalFenceDefersWhenHeadProbeFails(t *testing.T) {
+// The final fence when its own reflog read fails: nothing proves the branch
+// stayed on the flatten commit, so full GC must not run on it.
+func TestCompactScriptFinalFenceQuarantinesWhenItsReflogReadFails(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "final_fence_probe_failure", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if !strings.Contains(out, "final_verify_HEAD=<probe failed>") {
-		t.Fatalf("output missing the failed final-fence probe:\n%s", out)
+	out, err := fixture.run(t, "final_fence_reflog_failure", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	if err == nil {
+		t.Fatalf("a final fence that cannot read the reflog must not succeed:\n%s", out)
 	}
-	assertCompactDeferredDecisionOnly(t, fixture, out, err, "deferring full GC until the next quiet run")
+	if !strings.Contains(out, "decision=certified") || !strings.Contains(out, "the branch did not stay on the flatten commit") {
+		t.Fatalf("output missing the final-fence quarantine:\n%s", out)
+	}
+	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
+	assertCompactMarkerHasEvidence(t, marker,
+		"reason=branch left the flatten commit before full GC",
+		"flatten_sequence_check=unproven: dolt_reflog read failed",
+	)
+	assertCompactNoGCNoPendingGC(t, fixture)
+	assertCompactQuarantineRecord(t, fixture, "final_fence")
+}
+
+// A writer commits on the base right after the reset and the flatten's own
+// commit lands on top of it: the proof walks base, W, F and the flatten
+// commit only adds rows to the pre-reset head, so full GC is deferred.
+func TestCompactScriptDefersWhenFlattenCommitLandsOnAWriterAfterTheReset(t *testing.T) {
+	fixture := newCompactScriptFixture(t)
+	out, err := fixture.run(t, "writer_commit_after_reset", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	if !strings.Contains(out, "flatten="+compactFakeFlattenCommit(1)) ||
+		!strings.Contains(out, "sequence=[proven] content=[added_only: beads] decision=added_only") {
+		t.Fatalf("output missing the flatten on top of the writer's commit:\n%s", out)
+	}
+	assertCompactDeferred(t, fixture, out, err, compactAddedOnlyDeferMessage, "content_added_only")
+}
+
+// assertCompactQuarantineRecord checks the decision record a flatten-proof
+// quarantine leaves: kind quarantine, the given path, outcome quarantined.
+func assertCompactQuarantineRecord(t *testing.T, fixture compactScriptFixture, wantPath string) {
+	t.Helper()
+	records := readCompactDecisionRecords(t, fixture.cityPath)
+	if len(records) != 1 {
+		t.Fatalf("a flatten-proof quarantine should leave exactly one decision record, got %d: %+v", len(records), records)
+	}
+	r := records[0]
+	if r.Kind != "quarantine" || r.Path != wantPath || r.Outcome != "quarantined" || r.PreflightHead != compactFakeHeadCommit {
+		t.Fatalf("quarantine record kind/path/outcome/preflight_head = %q/%q/%q/%q, want quarantine/%s/quarantined/%s",
+			r.Kind, r.Path, r.Outcome, r.PreflightHead, wantPath, compactFakeHeadCommit)
+	}
+	assertCompactDecisionKeys(t, fixture.cityPath)
 }
 
 // The final fence when the branch has LEFT the flatten commit (reset off it)
@@ -2731,8 +2800,8 @@ func TestCompactScriptFinalFenceQuarantinesWhenBranchLeavesTheFlatten(t *testing
 		t.Fatalf("a branch that left the flatten commit must not succeed:\n%s", out)
 	}
 	if !strings.Contains(out, "decision=certified") ||
-		!strings.Contains(out, "branch moved off the flatten commit") ||
-		!strings.Contains(out, "after the flatten is not a descendant of it") {
+		!strings.Contains(out, "the branch did not stay on the flatten commit") ||
+		!strings.Contains(out, "after the reset is not a descendant of the commit before it") {
 		t.Fatalf("output missing the final-fence quarantine:\n%s", out)
 	}
 	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
@@ -2741,7 +2810,7 @@ func TestCompactScriptFinalFenceQuarantinesWhenBranchLeavesTheFlatten(t *testing
 	}
 	assertCompactMarkerHasEvidence(t, marker,
 		"flatten_checkpoint="+compactFakeCheckpointCommit(1),
-		"flatten_sequence_check=unproven: reflog entry "+compactFakeStrandCommit+" after the flatten is not a descendant of it",
+		"flatten_sequence_check=unproven: reflog entry "+compactFakeStrandCommit+" after the reset is not a descendant of the commit before it",
 	)
 	assertCompactNoGCNoPendingGC(t, fixture)
 }
@@ -2791,7 +2860,7 @@ func TestCompactScriptFlattenProofQuarantines(t *testing.T) {
 			name:     "rewind_to_preflight_head",
 			mode:     "reflog_rewind",
 			reason:   "post-flatten sequence unproven",
-			sequence: "flatten_sequence_check=unproven: the branch returned to the pre-flight head after preflight read it",
+			sequence: "flatten_sequence_check=unproven: the reflog entry for the pre-flight head is not older than the second preflight read it",
 		},
 		{
 			name:     "non_child_before_reset",
@@ -2816,7 +2885,7 @@ func TestCompactScriptFlattenProofQuarantines(t *testing.T) {
 			mode:     "content_rows_lost",
 			reason:   "post-flatten content differs from the pre-reset head",
 			sequence: "flatten_sequence_check=proven",
-			content:  "flatten_content_check=unexplained: beads (rows deleted=1 modified=0)",
+			content:  "flatten_content_check=unexplained: beads (rows added=0 deleted=1 modified=0)",
 		},
 		{
 			name:     "table_missing_from_flatten",
@@ -2839,6 +2908,13 @@ func TestCompactScriptFlattenProofQuarantines(t *testing.T) {
 			reason:   "post-flatten content differs from the pre-reset head",
 			sequence: "flatten_sequence_check=proven",
 			content:  "flatten_content_check=unexplained: bad%name (invalid name)",
+		},
+		{
+			name:     "schema_change_with_insert",
+			mode:     "content_schema_change",
+			reason:   "post-flatten content differs from the pre-reset head",
+			sequence: "flatten_sequence_check=proven",
+			content:  "flatten_content_check=unexplained: schema changed between the pre-reset head and the flatten commit for: beads",
 		},
 		{
 			name:     "content_probe_failure",
@@ -2875,6 +2951,11 @@ func TestCompactScriptFlattenProofQuarantines(t *testing.T) {
 			}
 			assertCompactMarkerHasEvidence(t, marker, want...)
 			assertCompactNoGCNoPendingGC(t, fixture)
+			wantPath := "content"
+			if tc.reason == "post-flatten sequence unproven" {
+				wantPath = "sequence"
+			}
+			assertCompactQuarantineRecord(t, fixture, wantPath)
 		})
 	}
 }
@@ -2899,7 +2980,7 @@ func TestCompactScriptQuarantinesFlattenThatModifiesRows(t *testing.T) {
 		"flatten_checkpoint="+compactFakeCheckpointCommit(1),
 		"flatten_pre_reset_head_proven="+compactFakeCheckpointCommit(1),
 		"flatten_sequence_check=proven",
-		"flatten_content_check=unexplained: beads (rows deleted=0 modified=1)",
+		"flatten_content_check=unexplained: beads (rows added=0 deleted=0 modified=1)",
 		"reset_snapshot_present=no",
 		"decision=preserve_marker_manual_review_required",
 	)
@@ -3264,7 +3345,7 @@ func TestCompactScriptFailsOnRowCountDecreaseBeforeGC(t *testing.T) {
 		t.Fatalf("compact succeeded despite a flatten that lost rows:\n%s", out)
 	}
 	if !strings.Contains(out, "post-flatten content differs from the pre-reset head — quarantine and investigate before GC") ||
-		!strings.Contains(out, "content=[unexplained: beads (rows deleted=1 modified=0)]") {
+		!strings.Contains(out, "content=[unexplained: beads (rows added=0 deleted=1 modified=0)]") {
 		t.Fatalf("output missing the lost-rows quarantine:\n%s", out)
 	}
 	assertCompactNoGCNoPendingGC(t, fixture)
@@ -3343,7 +3424,7 @@ func TestCompactScriptDoesNotCarryQuarantineEvidenceAcrossDatabases(t *testing.T
 	if got := compactMarkerValue(t, marker, "flatten_checkpoint"); got != compactFakeCheckpointCommit(2) {
 		t.Fatalf("second database marker checkpoint = %q, want its own %q", got, compactFakeCheckpointCommit(2))
 	}
-	if got := compactMarkerValue(t, marker, "flatten_sequence_check"); got != "unproven: dolt_reflog is empty" {
+	if got := compactMarkerValue(t, marker, "flatten_sequence_check"); !strings.HasPrefix(got, "unproven: pre-flight head "+compactFakeFlattenCommit(1)+" is not in the reflog") {
 		t.Fatalf("second database marker sequence check = %q", got)
 	}
 }
