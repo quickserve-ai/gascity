@@ -64,6 +64,10 @@ const (
 	// it a person's draft (ga-bz7eo5: krieger held 49 h as "human_draft"
 	// with no input box on screen).
 	NudgeDeferReasonComposerNotFound = "composer_not_found"
+	// NudgeDeferReasonShellMode: an ATTACHED claude pane's composer is in
+	// shell ("!") mode and empty. That is not a draft, but a nudge typed
+	// there would be submitted as a shell command (ga-o96ljt).
+	NudgeDeferReasonShellMode = "shell_mode"
 	// NudgeDeferReasonCaptureFailed: the pane could not be read, so a prompt
 	// could not be ruled out. The guard fails closed.
 	NudgeDeferReasonCaptureFailed = "capture_failed"
@@ -234,6 +238,9 @@ func classifyHumanPrompt(lines []string, promptPrefix string, checkDraft bool) s
 	if checkDraft && composerHoldsHumanDraft(lines, promptPrefix) {
 		return NudgeDeferReasonHumanDraft
 	}
+	if checkDraft && composerInEmptyShellMode(lines, promptPrefix) {
+		return NudgeDeferReasonShellMode
+	}
 	if checkDraft && composerNotFoundOverText(lines, promptPrefix) {
 		return NudgeDeferReasonComposerNotFound
 	}
@@ -277,7 +284,29 @@ func composerDraft(lines []string, promptPrefix string) (bool, string) {
 	return idx >= 0, remainder
 }
 
+// shellModeMarker opens Claude's composer box in place of the prompt glyph
+// while it is in shell mode (the person typed "!"): "!" and a NO-BREAK space,
+// captured from v2.1.353 on 2026-12-19. The no-break space is what tells the
+// composer from a printed line that happens to start with "! ". Memory mode
+// has no marker of its own in that version: "#" is text after the prompt.
+const shellModeMarker = "!\u00a0"
+
+// composerInEmptyShellMode reports a composer box in shell mode with nothing
+// typed after the marker.
+func composerInEmptyShellMode(lines []string, promptPrefix string) bool {
+	text, shell, boxed := readComposerBox(lines, promptPrefix)
+	return boxed && shell && text == ""
+}
+
+// composerBoxText returns the text inside the composer box, without the
+// prompt glyph or the shell-mode marker, and whether a box was found.
 func composerBoxText(lines []string, promptPrefix string) (string, bool) {
+	text, _, boxed := readComposerBox(lines, promptPrefix)
+	return text, boxed
+}
+
+// readComposerBox is composerBoxText plus whether the box is in shell mode.
+func readComposerBox(lines []string, promptPrefix string) (text string, shell, boxed bool) {
 	var rules []int
 	for i, line := range lines {
 		if isHorizontalRule(line) {
@@ -285,7 +314,7 @@ func composerBoxText(lines []string, promptPrefix string) (string, bool) {
 		}
 	}
 	if len(rules) < 2 {
-		return "", false
+		return "", false, false
 	}
 	top, bottom := rules[len(rules)-2], rules[len(rules)-1]
 	prefix := strings.ReplaceAll(promptPrefix, "\u00a0", " ")
@@ -303,8 +332,10 @@ func composerBoxText(lines []string, promptPrefix string) (string, bool) {
 				s = s[len(prefix):]
 			case bare != "" && strings.HasPrefix(s, bare):
 				s = s[len(bare):]
+			case strings.HasPrefix(stripLeadingBoxBorder(strings.TrimLeft(line, " \t")), shellModeMarker):
+				s, shell = strings.TrimPrefix(s, "!"), true
 			default:
-				return "", false
+				return "", false, false
 			}
 			opened = true
 		}
@@ -313,9 +344,9 @@ func composerBoxText(lines []string, promptPrefix string) (string, bool) {
 		}
 	}
 	if !opened {
-		return "", false
+		return "", false, false
 	}
-	return strings.Join(parts, "\n"), true
+	return strings.Join(parts, "\n"), shell, true
 }
 
 // isHorizontalRule reports whether a captured line is a full-width rule such
