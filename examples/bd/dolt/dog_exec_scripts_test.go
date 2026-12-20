@@ -1425,6 +1425,13 @@ case "$query" in
     # The restore after a failed flatten: a soft reset with no commit
     # (the flatten itself soft-resets and then commits).
     if [[ "$query" == *"--soft"* && "$query" != *"DOLT_COMMIT"* ]]; then
+      if [ "$mode" = "commit_failure_after_reset_restore_fails" ]; then
+        printf 'restore reset rejected\n' >&2
+        exit 45
+      fi
+      if [ "$mode" = "commit_failure_after_reset_restore_noop" ]; then
+        exit 0
+      fi
       set_head headcommit
       exit 0
     fi
@@ -1432,7 +1439,7 @@ case "$query" in
       printf 'reset exploded\n' >&2
       exit 44
     fi
-    if [ "$mode" = "commit_failure_after_reset" ]; then
+    if [ "$mode" = "commit_failure_after_reset" ] || [ "$mode" = "commit_failure_after_reset_restore_fails" ] || [ "$mode" = "commit_failure_after_reset_restore_noop" ]; then
       set_head rootcommit
       printf 'commit rejected after reset\n' >&2
       exit 44
@@ -2744,7 +2751,17 @@ func TestCompactScriptQuarantinesMixedSignalsDespiteWriterRace(t *testing.T) {
 // writer-race defer: the gain+drift quarantine is downgraded to a skip, so the
 // run exits 0, logs the defer message, writes NO quarantine marker, and does not
 // run DOLT_GC (GC is left for the next run after the writer settles).
-func assertCompactWriterRaceDeferred(t *testing.T, fixture compactScriptFixture, out string, err error, expectedDeferMessage string) {
+// assertCompactWriterRaceDeferred checks a writer-race defer and the one
+// decision record it leaves (ga-xluyfg.1).
+func assertCompactWriterRaceDeferred(t *testing.T, fixture compactScriptFixture, out string, err error, expectedDeferMessage, wantPath string) {
+	t.Helper()
+	assertCompactWriterRaceDeferredDecisionOnly(t, fixture, out, err, expectedDeferMessage)
+	assertCompactDeferRecord(t, fixture, out, wantPath)
+}
+
+// assertCompactWriterRaceDeferredDecisionOnly checks the defer itself: exit 0,
+// no quarantine, a pending-GC marker and no GC this run.
+func assertCompactWriterRaceDeferredDecisionOnly(t *testing.T, fixture compactScriptFixture, out string, err error, expectedDeferMessage string) {
 	t.Helper()
 	if err != nil {
 		t.Fatalf("writer-race defer must exit 0 (skip, not failure): %v\n%s", err, out)
@@ -2786,7 +2803,7 @@ func TestCompactScriptDefersWhenWriterCommitsBeforeFlatten(t *testing.T) {
 	if !strings.Contains(out, "pre_reset_HEAD=writercommit") {
 		t.Fatalf("defer message should report the pre-reset writer HEAD:\n%s", out)
 	}
-	assertCompactWriterRaceDeferred(t, fixture, out, err, "deferring, will retry next run")
+	assertCompactWriterRaceDeferred(t, fixture, out, err, "deferring, will retry next run", "gain_drift_head_proven")
 }
 
 // A writer that commits during/after the post-flatten verify moves HEAD past
@@ -2802,7 +2819,7 @@ func TestCompactScriptDefersWhenWriterCommitsDuringVerify(t *testing.T) {
 	if !strings.Contains(out, "post_verify_HEAD=writercommit") {
 		t.Fatalf("defer message should report HEAD moving past the flatten commit:\n%s", out)
 	}
-	assertCompactWriterRaceDeferred(t, fixture, out, err, "deferring, will retry next run")
+	assertCompactWriterRaceDeferred(t, fixture, out, err, "deferring, will retry next run", "gain_drift_head_proven")
 }
 
 // The whole-database value hash also drifts when a concurrent writer adds rows.
@@ -2818,7 +2835,7 @@ func TestCompactScriptDefersWhenWriterCommitsCausingDatabaseHashDrift(t *testing
 	if !strings.Contains(out, "post_verify_HEAD=writercommit") {
 		t.Fatalf("defer message should report HEAD moving past the flatten commit:\n%s", out)
 	}
-	assertCompactWriterRaceDeferred(t, fixture, out, err, "deferring, will retry next run")
+	assertCompactWriterRaceDeferred(t, fixture, out, err, "deferring, will retry next run", "db_hash_writer_race")
 }
 
 func TestCompactScriptDefersWhenWriterCommitsDuringDatabaseHash(t *testing.T) {
@@ -2830,7 +2847,7 @@ func TestCompactScriptDefersWhenWriterCommitsDuringDatabaseHash(t *testing.T) {
 	if !strings.Contains(out, "post_db_hash_HEAD=writercommit") {
 		t.Fatalf("defer message should report HEAD moving across the database hash probe:\n%s", out)
 	}
-	assertCompactWriterRaceDeferred(t, fixture, out, err, "deferring, will retry next run")
+	assertCompactWriterRaceDeferred(t, fixture, out, err, "deferring, will retry next run", "db_hash_writer_race")
 }
 
 // A writer can commit after the database-hash probes have both completed but
@@ -2845,7 +2862,7 @@ func TestCompactScriptDefersWhenWriterCommitsAfterDatabaseHashBeforeGC(t *testin
 		!strings.Contains(out, "final_verify_HEAD=writercommit") {
 		t.Fatalf("output missing final verification writer-race fence:\n%s", out)
 	}
-	assertCompactWriterRaceDeferred(t, fixture, out, err, "deferring full GC until the next quiet run")
+	assertCompactWriterRaceDeferred(t, fixture, out, err, "deferring full GC until the next quiet run", "final_fence")
 }
 
 func TestCompactScriptDefersWhenDatabaseHashPreHeadProbeIsEmptyButPostProbeProvesWriter(t *testing.T) {
@@ -2858,7 +2875,7 @@ func TestCompactScriptDefersWhenDatabaseHashPreHeadProbeIsEmptyButPostProbeProve
 		!strings.Contains(out, "post_db_hash_HEAD=writercommit") {
 		t.Fatalf("defer message should report empty pre-probe HEAD and writer post-probe HEAD:\n%s", out)
 	}
-	assertCompactWriterRaceDeferred(t, fixture, out, err, "deferring, will retry next run")
+	assertCompactWriterRaceDeferred(t, fixture, out, err, "deferring, will retry next run", "db_hash_writer_race")
 }
 
 // A concurrent UPDATE that lands during the post-flatten verify leaves the
@@ -2877,7 +2894,7 @@ func TestCompactScriptDefersProvenWriterRaceSameCountHashDrift(t *testing.T) {
 	if !strings.Contains(out, "post_verify_HEAD=writercommit") {
 		t.Fatalf("defer message should report HEAD moving past the flatten commit:\n%s", out)
 	}
-	assertCompactWriterRaceDeferred(t, fixture, out, err, "deferring, will retry next run")
+	assertCompactWriterRaceDeferred(t, fixture, out, err, "deferring, will retry next run", "same_count_additive")
 }
 
 // Same proven writer race (HEAD moves past the flatten commit) but the
@@ -2930,7 +2947,7 @@ func TestCompactScriptRetriesPendingGCAfterWriterRaceDefer(t *testing.T) {
 	}
 
 	firstOut, err := fixture.run(t, "writer_race_during_verify", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	assertCompactWriterRaceDeferred(t, fixture, firstOut, err, "deferring, will retry next run")
+	assertCompactWriterRaceDeferred(t, fixture, firstOut, err, "deferring, will retry next run", "gain_drift_head_proven")
 	pendingGC := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-pending-gc", "beads")
 	if compactedFrom := compactMarkerValue(t, pendingGC, "compacted_from_head"); compactedFrom != "headcommit" {
 		t.Fatalf("pending-GC marker should preserve compaction source HEAD, got %q", compactedFrom)
@@ -2966,7 +2983,7 @@ func TestCompactScriptRetriesRemotePendingGCAfterBeforeFlattenWriterRace(t *test
 	fixture := newCompactScriptFixture(t)
 
 	firstOut, err := fixture.run(t, "remote_writer_race_before_flatten", "GC_DOLT_COMPACT_ALLOW_FEDERATED=1", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	assertCompactWriterRaceDeferred(t, fixture, firstOut, err, "deferring, will retry next run")
+	assertCompactWriterRaceDeferred(t, fixture, firstOut, err, "deferring, will retry next run", "gain_drift_head_proven")
 	pendingGC := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-pending-gc", "beads")
 	marker, err := os.ReadFile(pendingGC)
 	if err != nil {
@@ -6760,6 +6777,7 @@ func TestCompactScriptDefersWhenWriterDeletesRows(t *testing.T) {
 	if strings.Contains(string(data), "DOLT_GC") {
 		t.Fatalf("concurrent-DELETE defer must skip GC this run:\n%s", string(data))
 	}
+	assertCompactDeferRecord(t, fixture, out, "decrease_head_proven")
 }
 
 // Every HEAD-proven writer-race defer also needs the committed-root proof: a
@@ -6844,6 +6862,7 @@ func TestCompactScriptDefersWhenWriterCommitsCausingSameCountHashDrift(t *testin
 	if strings.Contains(string(data), "DOLT_GC") {
 		t.Fatalf("concurrent-UPDATE same-count defer must skip GC this run:\n%s", string(data))
 	}
+	assertCompactDeferRecord(t, fixture, out, "same_count_additive")
 }
 
 // Control: a row-count decrease with a STABLE HEAD (no proven concurrent writer)
