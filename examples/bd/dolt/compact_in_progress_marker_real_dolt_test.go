@@ -59,15 +59,27 @@ func assertInProgressBlocks(t *testing.T, realDolt, shimDir, cityPath, dataDir s
 		t.Fatalf("a bare GC must refuse while the in-progress marker stands:\n%s", bareOut)
 	}
 
-	_ = os.Remove(filepath.Join(shimDir, "gc.log"))
 	runOut, runErr := runFlattenWindowCompact(t, realDolt, shimDir, cityPath, dataDir, port)
 	if runErr == nil || strings.Contains(runOut, "flattening...") || strings.Contains(runOut, "running DOLT_GC --full") {
 		t.Fatalf("a scheduled run must refuse while the in-progress marker stands (err=%v):\n%s", runErr, runOut)
 	}
+	// Each refused run raises an event; the mail goes once, on first sight,
+	// and again only after the renotify backstop.
 	gcLog, _ := os.ReadFile(filepath.Join(shimDir, "gc.log"))
-	if !strings.Contains(string(gcLog), "dolt.compact.quarantine") || !strings.Contains(string(gcLog), "type=compact-in-progress") ||
-		!strings.Contains(string(gcLog), "mail send") {
-		t.Fatalf("a stranded in-progress marker must be raised as an event and a mail:\n%s\n%s", gcLog, runOut)
+	events, mails := 0, 0
+	for _, line := range strings.Split(string(gcLog), "\n") {
+		if !strings.Contains(line, "type=compact-in-progress") {
+			continue
+		}
+		switch {
+		case strings.Contains(line, "event emit dolt.compact.quarantine"):
+			events++
+		case strings.Contains(line, "mail send"):
+			mails++
+		}
+	}
+	if events != 3 || mails != 1 {
+		t.Fatalf("want one event per refused run (3) and one mail, got events=%d mails=%d:\n%s\n%s", events, mails, gcLog, runOut)
 	}
 
 	if _, err := os.Stat(marker); err != nil {

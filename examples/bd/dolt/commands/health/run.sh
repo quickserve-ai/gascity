@@ -763,6 +763,41 @@ if [ -d "$quarantine_dir" ]; then
   done
 fi
 
+# A compaction run writes $PACK_STATE_DIR/compact-in-progress/<db> before
+# its flatten's reset and removes it at its verdict (ga-xluyfg.3). One whose
+# recorded run pid is gone was left by a run that died mid-flatten, and it
+# blocks GC exactly as a quarantine does, so it is reported in the same
+# list. A marker whose pid is alive is a run in progress and is skipped.
+in_progress_dir="$PACK_STATE_DIR/compact-in-progress"
+if [ -d "$in_progress_dir" ]; then
+  for marker in "$in_progress_dir"/*; do
+    [ -f "$marker" ] || continue
+    q_db=$(basename "$marker")
+    case "$q_db" in *.tmp.*|*.probe.*) continue ;; esac
+    q_pid=$(awk 'index($0, "pid=") == 1 { print substr($0, 5); exit }' "$marker" 2>/dev/null || true)
+    case "$q_pid" in
+      ''|*[!0-9]*) ;;
+      *) if kill -0 "$q_pid" 2>/dev/null; then continue; fi ;;
+    esac
+    q_reason=$(awk 'index($0, "reason=") == 1 { print substr($0, 8); exit }' "$marker" 2>/dev/null || true)
+    q_created=$(awk 'index($0, "created_at=") == 1 { print substr($0, 12); exit }' "$marker" 2>/dev/null || true)
+    q_reason="${q_reason:-flatten in progress} (run pid ${q_pid:-unknown} is gone: the run died before its verdict)"
+    q_epoch=$(marker_epoch "$q_created")
+    if [ -z "$q_epoch" ]; then
+      q_epoch=$(stat -c %Y "$marker" 2>/dev/null || stat -f %m "$marker" 2>/dev/null || echo "")
+    fi
+    q_age_sec=0
+    if [ -n "$q_epoch" ]; then
+      q_now=$(date +%s)
+      q_age_sec=$((q_now - q_epoch))
+      [ "$q_age_sec" -lt 0 ] && q_age_sec=0
+    fi
+    quarantine_list="$quarantine_list$q_db|$q_reason|$q_age_sec
+"
+    quarantine_count=$((quarantine_count + 1))
+  done
+fi
+
 # Check for zombie dolt processes.
 # Use pgrep -x to match only processes named "dolt", then verify
 # each is actually running sql-server via ps. This avoids false

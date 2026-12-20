@@ -494,6 +494,15 @@ pending_gc_dir="$PACK_STATE_DIR/compact-pending-gc"
 pending_push_dir="$PACK_STATE_DIR/compact-pending-push"
 pending_push_backup_dir="$PACK_STATE_DIR/compact-pending-push-backup"
 quarantine_dir="$PACK_STATE_DIR/compact-quarantine"
+# The in-progress marker (ga-xluyfg.3): written and read back before the
+# flatten's reset, removed only by the run that wrote it once that run has a
+# verdict on record. Its own directory: gc dolt health reads every file in
+# compact-quarantine as a quarantine.
+in_progress_dir="$PACK_STATE_DIR/compact-in-progress"
+compact_in_progress_reason="flatten in progress: the run that wrote this marker has not reached its verdict"
+# Version of the flatten proof whose evidence a v2 marker records: 1 is the
+# checkpoint, reflog sequence and content proof of ga-xluyfg.2.
+compact_proof_version=1
 # One JSON line per writer-race defer and per restore after a failed flatten
 # (record_compact_decision); the oldest lines go past compact_decisions_max.
 compact_decisions_file="$PACK_STATE_DIR/compact-decisions.jsonl"
@@ -2612,6 +2621,7 @@ ensure_repair_marker_paths_writable() {
 
   ensure_compact_marker_writable "$quarantine_dir" "$db" || return 1
   ensure_compact_marker_writable "$pending_gc_dir" "$db" || return 1
+  ensure_compact_marker_writable "$in_progress_dir" "$db" || return 1
   if [ -n "$remote" ]; then
     ensure_compact_marker_writable "$pending_push_dir" "$db" || return 1
   fi
@@ -2647,7 +2657,14 @@ write_pending_gc_marker() {
   _pg_local_branch="${7:-main}"
   _pg_remote_branch="${8:-$_pg_local_branch}"
 
-  write_compact_marker "$pending_gc_dir" "$_pg_db" "$_pg_reason" \
+  compact_v2_evidence_marker "$pending_gc_dir" "$_pg_db" "$_pg_reason" \
+    "flatten_preflight_head=${head:-}" \
+    "flatten_checkpoint=${checkpoint_commit:-}" \
+    "flatten_pre_reset_head_proven=${flatten_pre_reset_head:-}" \
+    "flatten_head=${flatten_head:-}" \
+    "flatten_sequence_check=${flatten_sequence_result:-not run}" \
+    "flatten_content_check=${flatten_content_result:-not run}" \
+    "flatten_fence_check=${flatten_fence_result:-not run}" \
     "remote=$_pg_remote" \
     "expected_remote_head=$_pg_expected_remote_head" \
     "expected_remote_head_verified=$_pg_expected_remote_head_verified" \
@@ -2699,7 +2716,7 @@ write_quarantine_marker() {
   reason="$2"
   shift 2
 
-  write_compact_marker "$quarantine_dir" "$db" "$reason" \
+  compact_v2_evidence_marker "$quarantine_dir" "$db" "$reason" \
     "flatten_preflight_head=${head:-}" \
     "flatten_pre_reset_head=${head_before_reset:-}" \
     "flatten_head=${flatten_head:-}" \
@@ -2709,6 +2726,114 @@ write_quarantine_marker() {
     "decision=preserve_marker_manual_review_required" \
     "clear_decision=clear_only_after_clean_worktree_reachable_server_healthy_bead_queries_and_diff_hash_evidence_proves_no_loss" \
     "$@"
+}
+
+# compact_v2_evidence_marker DIR DB REASON [FIELD=VALUE...] — a marker with
+# the v2 evidence (ga-xluyfg.3): the proof version, this run's token and
+# branch, the base, the checkpoint K, the proven pre-reset head P, the
+# flatten head, the content target, and both proofs' results. Each value is
+# this run's own observation or empty: flatten_database clears the proof
+# state per database before the flatten. Extra fields follow.
+compact_v2_evidence_marker() {
+  _ev_dir="$1"
+  _ev_db="$2"
+  _ev_reason="$3"
+  shift 3
+  write_compact_marker "$_ev_dir" "$_ev_db" "$_ev_reason" \
+    "marker_version=2" \
+    "proof_version=$compact_proof_version" \
+    "run_token=${compact_run_token:-}" \
+    "flatten_branch=${flatten_branch:-}" \
+    "flatten_base=${flatten_base:-}" \
+    "flatten_content_target=${flatten_content_target:-}" \
+    "flatten_content_tables=${flatten_content_tables:-}" \
+    "flatten_descendants_after=${flatten_descendants_after:-}" \
+    "$@"
+}
+
+# write_in_progress_marker DB — the durable GC block for the flatten about to
+# run (ga-xluyfg.3), written and read back before the invocation that holds
+# the reset. Fails (and the flatten must not start) unless the marker reads
+# back as version 2 with this run's token.
+write_in_progress_marker() {
+  _ip_db="$1"
+  if ! write_compact_marker "$in_progress_dir" "$_ip_db" "$compact_in_progress_reason" \
+    "marker_version=2" \
+    "run_token=$compact_run_token" \
+    "pid=$$" \
+    "flatten_branch=$flatten_branch" \
+    "flatten_base=$flatten_base" \
+    "flatten_preflight_head=$head" \
+    "flatten_checkpoint_message=$compact_checkpoint_message" \
+    "decision=preserve_marker_manual_review_required" \
+    "clear_decision=remove_only_when_head_still_descends_from_flatten_preflight_head_or_the_flatten_is_proven_by_hand"; then
+    return 1
+  fi
+  _ip_token=$(compact_marker_value "$in_progress_dir" "$_ip_db" run_token || true)
+  _ip_version=$(compact_marker_value "$in_progress_dir" "$_ip_db" marker_version || true)
+  if [ "$_ip_token" != "$compact_run_token" ] || [ "$_ip_version" != "2" ]; then
+    printf 'compact: db=%s in-progress marker did not read back (run_token=%s marker_version=%s)\n' \
+      "$_ip_db" "${_ip_token:-<empty>}" "${_ip_version:-<empty>}" >&2
+    return 1
+  fi
+  printf 'compact: db=%s in-progress marker written at %s (run %s)\n' \
+    "$_ip_db" "$(compact_marker_path "$in_progress_dir" "$_ip_db")" "$compact_run_token" >&2
+  return 0
+}
+
+# lift_in_progress_marker DB WHY — removes this run's in-progress marker once
+# its outcome is on record: a certified proof, a pending-GC or quarantine
+# marker written, or a restore to the pre-flight head. A marker with another
+# run's token is left in place. Fails when the marker is not this run's or
+# cannot be removed; the marker then stands and the next run reports it.
+lift_in_progress_marker() {
+  _li_db="$1"
+  _li_why="$2"
+  _li_marker=$(compact_marker_path "$in_progress_dir" "$_li_db")
+  _li_token=$(compact_marker_value "$in_progress_dir" "$_li_db" run_token || true)
+  if [ -z "${compact_run_token:-}" ] || [ "$_li_token" != "$compact_run_token" ]; then
+    printf 'compact: db=%s in-progress marker at %s does not carry this run (want %s, found %s) — leaving it\n' \
+      "$_li_db" "$_li_marker" "${compact_run_token:-<none>}" "${_li_token:-<none>}" >&2
+    return 1
+  fi
+  rm -f "$_li_marker" 2>/dev/null || true
+  if [ -e "$_li_marker" ]; then
+    printf 'compact: db=%s unable to remove in-progress marker %s — it blocks GC until removed by hand\n' \
+      "$_li_db" "$_li_marker" >&2
+    return 1
+  fi
+  printf 'compact: db=%s in-progress marker lifted: %s\n' "$_li_db" "$_li_why" >&2
+  return 0
+}
+
+# in_progress_marker_blocks DB — true (0) when an in-progress marker stands
+# for DB, after reporting it. The compactor's lock admits one run at a time,
+# so a marker found here belongs to a run that died after writing it and
+# before its verdict: its flatten may be unproven. Reported through the
+# quarantine alert path (an event every run, mail on first sight and again
+# after the renotify backstop); never cleared automatically.
+in_progress_marker_blocks() {
+  _ib_db="$1"
+  has_compact_marker "$in_progress_dir" "$_ib_db" || return 1
+  quarantine_notify_error=""
+  _ib_marker=$(compact_marker_path "$in_progress_dir" "$_ib_db")
+  _ib_created_at=$(compact_marker_value "$in_progress_dir" "$_ib_db" created_at || true)
+  _ib_token=$(compact_marker_value "$in_progress_dir" "$_ib_db" run_token || true)
+  _ib_head=$(compact_marker_value "$in_progress_dir" "$_ib_db" flatten_preflight_head || true)
+  _ib_reason="in-progress marker left by run ${_ib_token:-<unknown>}: it died after writing the marker and before its verdict, so its flatten may be unproven"
+  printf 'compact: db=%s in-progress marker exists at %s run_token=%s created_at=%s flatten_preflight_head=%s — a compaction run died before its verdict; manual review required before compaction or GC\n' \
+    "$_ib_db" "$_ib_marker" "${_ib_token:-<unknown>}" "${_ib_created_at:-<unknown>}" "${_ib_head:-<unknown>}" >&2
+  printf 'compact: db=%s in-progress recovery: if flatten_preflight_head is still the branch head or an ancestor of it (dolt_log), nothing was flattened; otherwise compare the flatten commit with the checkpoint named by flatten_checkpoint_message before trusting it. Then remove %s and rerun gc dolt compact --only-db %s\n' \
+    "$_ib_db" "$_ib_marker" "$_ib_db" >&2
+  emit_compact_quarantine_event "$_ib_db" "compact-in-progress" "$_ib_marker" "$_ib_reason" "${_ib_created_at:-<unknown>}"
+  _ib_emitted=0
+  if marker_should_notify "$in_progress_dir" "$_ib_db" "$_ib_reason" "$compact_renotify_backstop_secs"; then
+    if mail_compact_quarantine_alert "$_ib_db" "compact-in-progress" "$_ib_marker" "$_ib_reason" "${_ib_created_at:-<unknown>}"; then
+      _ib_emitted=1
+    fi
+  fi
+  record_marker_notify_state "$in_progress_dir" "$_ib_db" "$_ib_reason" "$_ib_emitted" "$quarantine_notify_error"
+  return 0
 }
 
 # parse_compact_timestamp TIMESTAMP
@@ -3237,8 +3362,14 @@ quarantine_flatten_proof() {
   preserve_head_after_integrity_failure "$qf_db" "${flatten_head:-}" || true
   if [ "$qf_rc" -eq 0 ]; then
     record_compact_decision "$qf_db" quarantine "$qf_path" quarantined
+    # The quarantine marker now blocks everything the in-progress marker
+    # did. Had its install failed, the in-progress marker would stay as the
+    # only durable block: the ledger line above is read by no GC path.
+    lift_in_progress_marker "$qf_db" "replaced by the quarantine marker" || true
   else
     record_compact_decision "$qf_db" quarantine "$qf_path" marker-write-failed
+    printf 'compact: db=%s quarantine marker not written; the in-progress marker at %s stays as the GC block\n' \
+      "$qf_db" "$(compact_marker_path "$in_progress_dir" "$qf_db")" >&2
   fi
   return 0
 }
@@ -3259,13 +3390,14 @@ defer_writer_race_after_flatten() {
     if [ -z "$current_head" ]; then
       current_head="$flatten_head"
     fi
-    printf 'compact: db=%s leaving post-flatten HEAD=%s in place after writer race; pending-GC marker write failed, manual repair required before compaction or GC\n' \
+    printf 'compact: db=%s leaving post-flatten HEAD=%s in place after writer race; pending-GC marker write failed, the in-progress marker stays as the GC block; manual repair required before compaction or GC\n' \
       "$db" "${current_head:-<empty>}" >&2
     record_compact_decision "$db" defer "${defer_path:-unknown}" marker-write-failed
     return 1
   fi
   preserve_head_after_writer_race_defer "$db" "$flatten_head" || true
   record_compact_decision "$db" defer "${defer_path:-unknown}" deferred
+  lift_in_progress_marker "$db" "the defer is recorded in the pending-GC marker" || return 1
   return 0
 }
 
@@ -3530,6 +3662,12 @@ flatten_database() {
   preflight_hash=""
   preflight_excluded_tables=""
   defer_path=""
+  flatten_branch=""
+  flatten_base=""
+  flatten_content_target=""
+  flatten_descendants_after=""
+  compact_run_token=""
+  compact_checkpoint_message=""
   # The committed-root proof sets these per call; clear them so a database
   # it never ran on does not record an earlier one's tables.
   db_root_drift_proven_tables=""
@@ -3576,6 +3714,13 @@ flatten_database() {
         return 1
         ;;
     esac
+  fi
+
+  # A stranded in-progress marker blocks everything below: the shared-history
+  # guard's pending-GC retry, the pending retries and a new flatten
+  # (ga-xluyfg.3).
+  if in_progress_marker_blocks "$db"; then
+    return 1
   fi
 
   # Shared-history guard (#5958; remote guard adapted from #6052). Any
@@ -4086,6 +4231,22 @@ flatten_database() {
   compact_run_token="$db $$.$(date +%s)"
   compact_checkpoint_message="compaction: checkpoint $compact_run_token"
   compact_flatten_run_message="$compact_flatten_message ($compact_run_token)"
+  # The durable GC block, before anything below can move the branch
+  # (ga-xluyfg.3): a crash, a kill or a failed marker install after the reset
+  # leaves it standing, and every GC path refuses while it does. The branch
+  # it names is the one the flatten resets (the session's active branch).
+  if ! flatten_branch=$(query_single_cell "$db" "active branch probe failed" "SELECT active_branch()") || \
+     ! valid_branch_name "$flatten_branch"; then
+    printf 'compact: db=%s active branch could not be read for the in-progress marker — refusing flatten\n' "$db" >&2
+    flatten_branch=""
+    rm -f "$preflight_tmp" "$reset_err_tmp" "$reset_out_tmp"
+    return 1
+  fi
+  if ! write_in_progress_marker "$db"; then
+    printf 'compact: db=%s in-progress marker could not be written — refusing flatten before its checkpoint\n' "$db" >&2
+    rm -f "$preflight_tmp" "$reset_err_tmp" "$reset_out_tmp"
+    return 1
+  fi
   dolt_query "$db" "
     ${reset_snapshot_sql}
     CALL DOLT_COMMIT('-A', '--allow-empty', '-m', '$compact_checkpoint_message');
@@ -4129,6 +4290,9 @@ flatten_database() {
     emit_error_file "$db" "$reset_err_tmp"
     rm -f "$preflight_tmp" "$reset_err_tmp"
     record_compact_decision "$db" restore flatten_failure at-checkpoint
+    # HEAD is the checkpoint, a plain child of the pre-flight head: nothing
+    # was flattened or orphaned, and the next run flattens K with the rest.
+    lift_in_progress_marker "$db" "the reset failed after the checkpoint; HEAD is the checkpoint, nothing was flattened" || true
     return 1
   fi
   if [ "$reset_rc" -ne 0 ]; then
@@ -4141,7 +4305,9 @@ flatten_database() {
     # head. Anything else (the statement after F failed with HEAD at F, a
     # writer moved the branch) may hold a flatten nobody proved: block GC,
     # including a later --gc-only (GPT-6.2 Astra round 3 on #411).
-    if ! restore_head_after_flatten_failure "$db" "$head" "$flatten_base"; then
+    if restore_head_after_flatten_failure "$db" "$head" "$flatten_base"; then
+      lift_in_progress_marker "$db" "the failed flatten is restored to the pre-flight head" || true
+    else
       # No proof ran: F, P and the content target stay unknown. The HEAD the
       # restore refused to move is printed, not recorded as a flatten head.
       flatten_sequence_result="not run: the flatten invocation failed (rc=$reset_rc) and the branch could not be restored"
@@ -4318,6 +4484,11 @@ flatten_database() {
 
   rm -f "$preflight_tmp"
 
+  if ! lift_in_progress_marker "$db" "the flatten is certified"; then
+    printf 'compact: db=%s full GC not run: the in-progress marker could not be lifted\n' "$db" >&2
+    return 1
+  fi
+
   after_count=$(commit_count "$db" || true)
 
   # CALL DOLT_GC() alone only reclaims working-set chunks — the bulk of
@@ -4334,12 +4505,9 @@ flatten_database() {
     fi
     return "$primary_push_rc"
   fi
-  write_compact_marker "$pending_gc_dir" "$db" "flatten succeeded but full GC failed" \
-    "remote=$remote" "expected_remote_head=$expected_remote_head" \
-    "expected_remote_head_verified=$expected_remote_head_verified" \
-    "compacted_from_head=$compacted_from_head" \
-    "local_branch=$local_branch" \
-    "remote_branch=$remote_branch" || return 1
+  write_pending_gc_marker "$db" "flatten succeeded but full GC failed" \
+    "$remote" "$expected_remote_head" "$expected_remote_head_verified" \
+    "$compacted_from_head" "$local_branch" "$remote_branch" || return 1
   return 1
 }
 
@@ -4358,6 +4526,9 @@ bare_gc_database() {
 
   if has_compact_marker "$quarantine_dir" "$db"; then
     report_existing_quarantine "$db"
+    return 1
+  fi
+  if in_progress_marker_blocks "$db"; then
     return 1
   fi
 
@@ -4398,6 +4569,9 @@ gc_only_database() {
     # Same operator-visible state as a scheduled refusal, so it reports the
     # same way: stdout alone leaves the quarantine off the bus entirely.
     report_existing_quarantine "$db"
+    return 1
+  fi
+  if in_progress_marker_blocks "$db"; then
     return 1
   fi
 
