@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -69,6 +71,35 @@ func livenessIs(pid int, l managedDoltLiveness) func(string) (int, managedDoltLi
 	return func(string) (int, managedDoltLiveness) { return pid, l }
 }
 
+// recordedDecisions reads dolt-recover-decisions.jsonl as decision words
+// (ga-do3sk7.2); a missing file is no decisions.
+func recordedDecisions(t *testing.T, cityPath string) []string {
+	t.Helper()
+	path := managedDoltRecoverDecisionsPath(cityPath)
+	if path == "" {
+		t.Fatal("no decisions path for the test city")
+	}
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("read decisions: %v", err)
+	}
+	var got []string
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var d managedDoltRecoverDecision
+		if err := json.Unmarshal([]byte(line), &d); err != nil {
+			t.Fatalf("decision line %q: %v", line, err)
+		}
+		if d.Time == "" || d.Port == "" || d.Liveness == "" {
+			t.Errorf("decision line %q lacks time, port or liveness", line)
+		}
+		got = append(got, d.Decision)
+	}
+	return got
+}
+
 func TestRecoverManagedDolt_SlowServer(t *testing.T) {
 	now := time.Date(2026, 12, 18, 10, 42, 8, 0, time.UTC)
 	healthy := managedDoltSQLHealthReport{QueryReady: true, ReadOnly: "false"}
@@ -91,9 +122,12 @@ func TestRecoverManagedDolt_SlowServer(t *testing.T) {
 		wantOps    []string
 		wantDecl   bool
 		wantMarker *managedDoltRecoverSlowMarker // nil: no marker left
+		// wantRecord is the one line dolt-recover-decisions.jsonl must hold.
+		wantRecord string
 	}{
 		{
 			name:       "live: declined, server left running",
+			wantRecord: managedDoltDecisionDeclined,
 			live:       livenessIs(111, managedDoltLive),
 			wantOps:    declined,
 			wantDecl:   true,
@@ -101,54 +135,62 @@ func TestRecoverManagedDolt_SlowServer(t *testing.T) {
 		},
 		{
 			name:       "unknown (lsof timed out, port not refused): declined like live",
+			wantRecord: managedDoltDecisionDeclined,
 			live:       livenessIs(111, managedDoltLivenessUnknown),
 			wantOps:    declined,
 			wantDecl:   true,
 			wantMarker: fresh,
 		},
 		{
-			name:    "not live (dead, port refused or held by another): restarted as before",
-			live:    livenessIs(0, managedDoltNotLive),
-			wantOps: append(append([]string{}, declined...), restart...),
+			name:       "not live (dead, port refused or held by another): restarted as before",
+			wantRecord: managedDoltDecisionNotLive,
+			live:       livenessIs(0, managedDoltNotLive),
+			wantOps:    append(append([]string{}, declined...), restart...),
 		},
 		{
-			name:     "marker cannot be written: restarted as before, never an endless grace",
-			live:     livenessIs(111, managedDoltLive),
-			writeErr: errors.New("permission denied"),
-			wantOps:  append(append([]string{}, declined...), restart...),
+			name:       "marker cannot be written: restarted as before, never an endless grace",
+			wantRecord: managedDoltDecisionMarkerUnwritten,
+			live:       livenessIs(111, managedDoltLive),
+			writeErr:   errors.New("permission denied"),
+			wantOps:    append(append([]string{}, declined...), restart...),
 		},
 		{
-			name:    "past the grace and every re-probe fails: wedged, restarted",
-			marker:  pastGrace,
-			live:    livenessIs(111, managedDoltLive),
-			wantOps: append(append(append([]string{}, declined...), reprobes...), restart...),
+			name:       "past the grace and every re-probe fails: wedged, restarted",
+			wantRecord: managedDoltDecisionRestartAfterGrace,
+			marker:     pastGrace,
+			live:       livenessIs(111, managedDoltLive),
+			wantOps:    append(append(append([]string{}, declined...), reprobes...), restart...),
 		},
 		{
-			name:     "past the grace but a re-probe answers: declined, episode ended",
-			marker:   pastGrace,
-			live:     livenessIs(111, managedDoltLive),
-			probeOK:  func(n int) bool { return n == 2 },
-			wantOps:  []string{"query", "live port=3306", "query"},
-			wantDecl: true,
+			name:       "past the grace but a re-probe answers: declined, episode ended",
+			wantRecord: managedDoltDecisionDeclinedReprobe,
+			marker:     pastGrace,
+			live:       livenessIs(111, managedDoltLive),
+			probeOK:    func(n int) bool { return n == 2 },
+			wantOps:    []string{"query", "live port=3306", "query"},
+			wantDecl:   true,
 		},
 		{
-			name:     "inside the grace: still declined, episode start kept",
-			marker:   &managedDoltRecoverSlowMarker{PID: 111, FirstUnix: now.Add(-9 * time.Minute).Unix(), LastUnix: now.Add(-time.Minute).Unix()},
-			live:     livenessIs(111, managedDoltLive),
-			wantOps:  declined,
-			wantDecl: true,
+			name:       "inside the grace: still declined, episode start kept",
+			wantRecord: managedDoltDecisionDeclined,
+			marker:     &managedDoltRecoverSlowMarker{PID: 111, FirstUnix: now.Add(-9 * time.Minute).Unix(), LastUnix: now.Add(-time.Minute).Unix()},
+			live:       livenessIs(111, managedDoltLive),
+			wantOps:    declined,
+			wantDecl:   true,
 			// A marker written before ga-do3sk7.1 has no pid-level start; it
 			// reads as the episode start.
 			wantMarker: &managedDoltRecoverSlowMarker{PID: 111, FirstUnix: at(-9 * time.Minute), LastUnix: now.Unix(), PIDFirstUnix: at(-9 * time.Minute)},
 		},
 		{
-			name:    "sparse callers: an episode reset under the pid cap does not reset the cap, so a wedged server is restarted",
-			marker:  &managedDoltRecoverSlowMarker{PID: 111, FirstUnix: at(-6 * time.Minute), LastUnix: at(-6 * time.Minute), PIDFirstUnix: at(-31 * time.Minute)},
-			live:    livenessIs(111, managedDoltLive),
-			wantOps: append(append(append([]string{}, declined...), reprobes...), restart...),
+			name:       "sparse callers: an episode reset under the pid cap does not reset the cap, so a wedged server is restarted",
+			wantRecord: managedDoltDecisionRestartAfterGrace,
+			marker:     &managedDoltRecoverSlowMarker{PID: 111, FirstUnix: at(-6 * time.Minute), LastUnix: at(-6 * time.Minute), PIDFirstUnix: at(-31 * time.Minute)},
+			live:       livenessIs(111, managedDoltLive),
+			wantOps:    append(append(append([]string{}, declined...), reprobes...), restart...),
 		},
 		{
 			name:       "an episode reset under the pid cap still starts a fresh grace",
+			wantRecord: managedDoltDecisionDeclined,
 			marker:     &managedDoltRecoverSlowMarker{PID: 111, FirstUnix: at(-20 * time.Minute), LastUnix: at(-6 * time.Minute), PIDFirstUnix: at(-20 * time.Minute)},
 			live:       livenessIs(111, managedDoltLive),
 			wantOps:    declined,
@@ -157,6 +199,7 @@ func TestRecoverManagedDolt_SlowServer(t *testing.T) {
 		},
 		{
 			name:       "a clock stepped back an hour keeps the time already waited (8 of 10 min)",
+			wantRecord: managedDoltDecisionDeclined,
 			marker:     &managedDoltRecoverSlowMarker{PID: 111, FirstUnix: at(51 * time.Minute), LastUnix: at(59 * time.Minute), PIDFirstUnix: at(51 * time.Minute)},
 			live:       livenessIs(111, managedDoltLive),
 			wantOps:    declined,
@@ -164,13 +207,15 @@ func TestRecoverManagedDolt_SlowServer(t *testing.T) {
 			wantMarker: &managedDoltRecoverSlowMarker{PID: 111, FirstUnix: at(-8 * time.Minute), LastUnix: now.Unix(), PIDFirstUnix: at(-8 * time.Minute)},
 		},
 		{
-			name:    "a clock stepped back does not stretch a grace already spent: re-probed, then restarted",
-			marker:  &managedDoltRecoverSlowMarker{PID: 111, FirstUnix: at(49 * time.Minute), LastUnix: at(59 * time.Minute), PIDFirstUnix: at(49 * time.Minute)},
-			live:    livenessIs(111, managedDoltLive),
-			wantOps: append(append(append([]string{}, declined...), reprobes...), restart...),
+			name:       "a clock stepped back does not stretch a grace already spent: re-probed, then restarted",
+			wantRecord: managedDoltDecisionRestartAfterGrace,
+			marker:     &managedDoltRecoverSlowMarker{PID: 111, FirstUnix: at(49 * time.Minute), LastUnix: at(59 * time.Minute), PIDFirstUnix: at(49 * time.Minute)},
+			live:       livenessIs(111, managedDoltLive),
+			wantOps:    append(append(append([]string{}, declined...), reprobes...), restart...),
 		},
 		{
 			name:       "an old episode does not count toward the grace",
+			wantRecord: managedDoltDecisionDeclined,
 			marker:     &managedDoltRecoverSlowMarker{PID: 111, FirstUnix: now.Add(-3 * time.Hour).Unix(), LastUnix: now.Add(-2 * time.Hour).Unix()},
 			live:       livenessIs(111, managedDoltLive),
 			wantOps:    declined,
@@ -179,6 +224,7 @@ func TestRecoverManagedDolt_SlowServer(t *testing.T) {
 		},
 		{
 			name:       "another server generation does not inherit the grace",
+			wantRecord: managedDoltDecisionDeclined,
 			marker:     &managedDoltRecoverSlowMarker{PID: 99, FirstUnix: now.Add(-11 * time.Minute).Unix(), LastUnix: now.Add(-time.Minute).Unix()},
 			live:       livenessIs(111, managedDoltLive),
 			wantOps:    declined,
@@ -219,6 +265,9 @@ func TestRecoverManagedDolt_SlowServer(t *testing.T) {
 			}
 			if tt.wantDecl && (report.Restarted || report.PID != 111 || report.Port != 3306) {
 				t.Errorf("declined report = %+v, want pid 111 on port 3306, not restarted", report)
+			}
+			if got := recordedDecisions(t, cityPath); strings.Join(got, ",") != tt.wantRecord {
+				t.Errorf("recorded decisions = %v, want [%s]", got, tt.wantRecord)
 			}
 			got := readManagedDoltRecoverSlowMarker(path)
 			switch {
@@ -297,41 +346,48 @@ func TestRecoverManagedDolt_SlowNewServerIsKept(t *testing.T) {
 		wantTail  []string
 		wantKept  bool
 		wantErrIs error // nil: recovery succeeds
+		// wantRecord follows the not_live line the old server writes.
+		wantRecord string
 	}{
 		{
-			name:      "health check errors, new server live: kept and published",
-			live:      livenessIs(222, managedDoltLive),
-			healthErr: healthErr,
-			wantTail:  []string{"health port=3306", "live port=3306", "publish"},
-			wantKept:  true,
+			name:       "health check errors, new server live: kept and published",
+			wantRecord: managedDoltDecisionKeptSlowNew,
+			live:       livenessIs(222, managedDoltLive),
+			healthErr:  healthErr,
+			wantTail:   []string{"health port=3306", "live port=3306", "publish"},
+			wantKept:   true,
 		},
 		{
-			name:      "health check errors, new server unknown: kept and published",
-			live:      livenessIs(222, managedDoltLivenessUnknown),
-			healthErr: healthErr,
-			wantTail:  []string{"health port=3306", "live port=3306", "publish"},
-			wantKept:  true,
+			name:       "health check errors, new server unknown: kept and published",
+			wantRecord: managedDoltDecisionKeptSlowNew,
+			live:       livenessIs(222, managedDoltLivenessUnknown),
+			healthErr:  healthErr,
+			wantTail:   []string{"health port=3306", "live port=3306", "publish"},
+			wantKept:   true,
 		},
 		{
-			name:     "not query-ready, new server live: kept and published",
-			live:     livenessIs(222, managedDoltLive),
-			health:   managedDoltSQLHealthReport{QueryReady: false, ReadOnly: "false"},
-			wantTail: []string{"health port=3306", "live port=3306", "publish"},
-			wantKept: true,
+			name:       "not query-ready, new server live: kept and published",
+			wantRecord: managedDoltDecisionKeptSlowNew,
+			live:       livenessIs(222, managedDoltLive),
+			health:     managedDoltSQLHealthReport{QueryReady: false, ReadOnly: "false"},
+			wantTail:   []string{"health port=3306", "live port=3306", "publish"},
+			wantKept:   true,
 		},
 		{
-			name:      "health check errors, new server not live: cleaned up as before",
-			live:      livenessIs(0, managedDoltNotLive),
-			healthErr: healthErr,
-			wantTail:  []string{"health port=3306", "live port=3306", "cleanup pid=222"},
-			wantErrIs: healthErr,
+			name:       "health check errors, new server not live: cleaned up as before",
+			wantRecord: managedDoltDecisionNewNotKept,
+			live:       livenessIs(0, managedDoltNotLive),
+			healthErr:  healthErr,
+			wantTail:   []string{"health port=3306", "live port=3306", "cleanup pid=222"},
+			wantErrIs:  healthErr,
 		},
 		{
-			name:      "health check errors, a different pid is the managed one: cleaned up",
-			live:      livenessIs(333, managedDoltLive),
-			healthErr: healthErr,
-			wantTail:  []string{"health port=3306", "live port=3306", "cleanup pid=222"},
-			wantErrIs: healthErr,
+			name:       "health check errors, a different pid is the managed one: cleaned up",
+			wantRecord: managedDoltDecisionNewNotKept,
+			live:       livenessIs(333, managedDoltLive),
+			healthErr:  healthErr,
+			wantTail:   []string{"health port=3306", "live port=3306", "cleanup pid=222"},
+			wantErrIs:  healthErr,
 		},
 	}
 	for _, tt := range tests {
@@ -371,6 +427,10 @@ func TestRecoverManagedDolt_SlowNewServerIsKept(t *testing.T) {
 			if report.Healthy {
 				t.Errorf("report.Healthy = true for a server that failed its health check")
 			}
+			want := managedDoltDecisionNotLive + "," + tt.wantRecord
+			if got := recordedDecisions(t, cityPath); strings.Join(got, ",") != want {
+				t.Errorf("recorded decisions = %v, want [%s]", got, want)
+			}
 		})
 	}
 }
@@ -404,5 +464,23 @@ func TestRecoverManagedDolt_SparseCallersReachThePIDCap(t *testing.T) {
 			t.Fatalf("call at +%s: report = %+v, want restarted at the pid cap; ops:\n%s", elapsed, report, strings.Join(gotOps, "\n"))
 		}
 		return
+	}
+}
+
+// The decisions file is bounded: past managedDoltRecoverDecisionsMax it moves
+// to .1 and a new file starts (ga-do3sk7.2).
+func TestRecordManagedDoltRecoverDecision_Rotates(t *testing.T) {
+	cityPath := setupRecoveryTestCity(t)
+	pinSlowRecovery(t, time.Date(2026, 12, 20, 6, 0, 0, 0, time.UTC))
+	path := managedDoltRecoverDecisionsPath(cityPath)
+	if err := os.WriteFile(path, []byte(strings.Repeat("x", managedDoltRecoverDecisionsMax)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	recordManagedDoltRecoverDecision(cityPath, managedDoltRecoverDecision{Decision: managedDoltDecisionDeclined, PID: 111, Port: "3306", Liveness: "live"})
+	if got := recordedDecisions(t, cityPath); strings.Join(got, ",") != managedDoltDecisionDeclined {
+		t.Errorf("after rotation the file holds %v, want [declined]", got)
+	}
+	if info, err := os.Stat(path + ".1"); err != nil || info.Size() != managedDoltRecoverDecisionsMax {
+		t.Errorf("rotated file: %v, %v; want the old %d bytes", info, err, managedDoltRecoverDecisionsMax)
 	}
 }
