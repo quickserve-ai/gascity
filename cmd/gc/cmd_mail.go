@@ -25,6 +25,7 @@ import (
 	"github.com/gastownhall/gascity/internal/notify"
 	"github.com/gastownhall/gascity/internal/notify/claudecloud"
 	"github.com/gastownhall/gascity/internal/orders"
+	"github.com/gastownhall/gascity/internal/runtime/tmux"
 	"github.com/gastownhall/gascity/internal/session"
 	"github.com/gastownhall/gascity/internal/telemetry"
 	"github.com/spf13/cobra"
@@ -204,7 +205,14 @@ type mailActionResult struct {
 	Count         *int                 `json:"count,omitempty"`
 	AlreadyDone   bool                 `json:"already_done,omitempty"`
 	Notified      bool                 `json:"notified,omitempty"`
-	DryRun        bool                 `json:"dry_run,omitempty"`
+	// Held and HeldReason: the notice was queued, not delivered, because
+	// the seat's input box held unsent text or a dialog (ga-8xlls0).
+	Held       bool   `json:"held,omitempty"`
+	HeldReason string `json:"held_reason,omitempty"`
+	// HeldRecipients lists the --all recipients whose wake was held, so
+	// Notified (at least one wake went through) does not hide them.
+	HeldRecipients []string `json:"held_recipients,omitempty"`
+	DryRun         bool     `json:"dry_run,omitempty"`
 	// Unreached lists configured named seats a --all broadcast did NOT reach
 	// because they had no open session (ga-dwgz52).
 	Unreached []string `json:"unreached,omitempty"`
@@ -2969,18 +2977,51 @@ func doMailSendJSONRun(mp mail.Provider, rec events.Recorder, validRecipients ma
 
 	// Nudge recipient if requested and recipient is not human.
 	notified := false
+	var held *mailNotifyHeldError
 	if nudgeFn != nil && to != "human" {
-		if err := nudgeFn(to, m.ID); err != nil {
+		err := nudgeFn(to, m.ID)
+		switch {
+		case errors.As(err, &held):
+			reportMailNotifyHeld(stderr, "gc mail send", to, held)
+		case err != nil:
 			fmt.Fprintf(stderr, "gc mail send: nudge failed: %v\n", err) //nolint:errcheck // best-effort stderr
-		} else {
+		default:
 			notified = true
 		}
 	}
 	if jsonOut {
 		summary := summarizeMailMessage(m)
-		return writeCLIJSONLineOrExit(stdout, stderr, "gc mail send", mailActionResult{SchemaVersion: "1", OK: true, Command: "mail.send", Action: "send", ID: m.ID, Message: &summary, Messages: []mailMessageSummary{summary}, Count: intRef(1), Notified: notified})
+		res := mailActionResult{SchemaVersion: "1", OK: true, Command: "mail.send", Action: "send", ID: m.ID, Message: &summary, Messages: []mailMessageSummary{summary}, Count: intRef(1), Notified: notified}
+		if held != nil {
+			res.Held, res.HeldReason = true, held.Reason
+		}
+		return writeCLIJSONLineOrExit(stdout, stderr, "gc mail send", res)
 	}
 	return 0
+}
+
+// reportMailNotifyHeld tells the sender a notify was held by the
+// human-prompt guard rather than delivered (ga-8xlls0). The mail is written
+// and the notice queued; only the wake is late.
+func reportMailNotifyHeld(stderr io.Writer, cmdName, to string, held *mailNotifyHeldError) {
+	saw := to + "'s input box has unsent text or a dialog"
+	switch held.Reason {
+	case "", tmux.NudgeDeferReasonComposerNotFound, tmux.NudgeDeferReasonCaptureFailed:
+		// The guard refused because it could not tell, not because it saw one.
+		saw = "could not confirm that " + to + "'s input box was free"
+	}
+	reason := held.Reason
+	if reason == "" {
+		reason = "reason unknown"
+	}
+	typed := ""
+	switch {
+	case held.AfterTyping:
+		typed = "; some of the wake text reached the box and was not submitted"
+	case held.MaybeTyped:
+		typed = "; the wake text may have reached the box, and was not submitted"
+	}
+	fmt.Fprintf(stderr, "%s: held: %s (%s); the notice is queued for its next safe boundary, not delivered now%s\n", cmdName, saw, reason, typed) //nolint:errcheck // best-effort stderr
 }
 
 // doMailSendAll broadcasts a message to all live session mailboxes (excluding the
@@ -3078,6 +3119,7 @@ func doMailSendAllCoverageRun(mp mail.Provider, rec events.Recorder, validRecipi
 	var sent []mailMessageSummary
 	sentTo := map[string]bool{}
 	notified := false
+	var heldRecipients []string
 	// A failure for one recipient does not stop the broadcast. Stopping at
 	// recipient k told the operator to re-send, and the re-run duplicated to
 	// recipients 1..k-1 (ga-0ejdbv review finding 3). Every recipient is
@@ -3126,9 +3168,15 @@ func doMailSendAllCoverageRun(mp mail.Provider, rec events.Recorder, validRecipi
 		}
 
 		if nudgeFn != nil {
-			if err := nudgeFn(to, m.ID); err != nil {
+			var held *mailNotifyHeldError
+			err := nudgeFn(to, m.ID)
+			switch {
+			case errors.As(err, &held):
+				heldRecipients = append(heldRecipients, to)
+				reportMailNotifyHeld(stderr, "gc mail send", to, held)
+			case err != nil:
 				fmt.Fprintf(stderr, "gc mail send --all: nudge %s failed: %v\n", to, err) //nolint:errcheck // best-effort stderr
-			} else {
+			default:
 				notified = true
 			}
 		}
@@ -3154,7 +3202,7 @@ func doMailSendAllCoverageRun(mp mail.Provider, rec events.Recorder, validRecipi
 		// Written on failure too: a JSON caller must learn which recipients
 		// already have the message, or it re-runs --all and duplicates to
 		// them (ga-0ejdbv round 3). The exit code still carries the verdict.
-		res := mailActionResult{SchemaVersion: "1", OK: code == 0, Command: "mail.send", Action: "send", Messages: sent, Count: intRef(len(sent)), Notified: notified, Unreached: unreached, Lost: lost, Failed: failed, Unconfirmed: unconfirmedRecipients}
+		res := mailActionResult{SchemaVersion: "1", OK: code == 0, Command: "mail.send", Action: "send", Messages: sent, Count: intRef(len(sent)), Notified: notified, HeldRecipients: heldRecipients, Unreached: unreached, Lost: lost, Failed: failed, Unconfirmed: unconfirmedRecipients}
 		if code != 0 {
 			// The shared failure shape (ok=false + error), so a consumer that
 			// reads error.exit_code keeps working (ga-0ejdbv round 4).
@@ -3589,11 +3637,7 @@ func cmdMailReplyFromJSON(args []string, from, subject, message string, notify b
 	return doMailReplyJSON(mp, rec, args[0], sender, subject, body, nf, jsonOut, stdout, stderr)
 }
 
-// doMailReply creates a reply to an existing message.
-func doMailReply(mp mail.Provider, rec events.Recorder, id, sender, subject, body string, nudgeFn nudgeFunc, stdout, stderr io.Writer) int {
-	return doMailReplyJSON(mp, rec, id, sender, subject, body, nudgeFn, false, stdout, stderr)
-}
-
+// doMailReplyJSON creates a reply to an existing message.
 func doMailReplyJSON(mp mail.Provider, rec events.Recorder, id, sender, subject, body string, nudgeFn nudgeFunc, jsonOut bool, stdout, stderr io.Writer) int {
 	reply, err := mp.Reply(id, sender, subject, body)
 	telemetry.RecordMailOp(context.Background(), "reply", err)
@@ -3619,16 +3663,25 @@ func doMailReplyJSON(mp mail.Provider, rec events.Recorder, id, sender, subject,
 	}
 
 	notified := false
+	var held *mailNotifyHeldError
 	if nudgeFn != nil && reply.To != "human" {
-		if err := nudgeFn(reply.To, reply.ID); err != nil {
+		err := nudgeFn(reply.To, reply.ID)
+		switch {
+		case errors.As(err, &held):
+			reportMailNotifyHeld(stderr, "gc mail reply", reply.To, held)
+		case err != nil:
 			fmt.Fprintf(stderr, "gc mail reply: nudge failed: %v\n", err) //nolint:errcheck // best-effort stderr
-		} else {
+		default:
 			notified = true
 		}
 	}
 	if jsonOut {
 		summary := summarizeMailMessage(reply)
-		return writeCLIJSONLineOrExit(stdout, stderr, "gc mail reply", mailActionResult{SchemaVersion: "1", OK: true, Command: "mail.reply", Action: "reply", ID: reply.ID, Message: &summary, Messages: []mailMessageSummary{summary}, Count: intRef(1), Notified: notified})
+		res := mailActionResult{SchemaVersion: "1", OK: true, Command: "mail.reply", Action: "reply", ID: reply.ID, Message: &summary, Messages: []mailMessageSummary{summary}, Count: intRef(1), Notified: notified}
+		if held != nil {
+			res.Held, res.HeldReason = true, held.Reason
+		}
+		return writeCLIJSONLineOrExit(stdout, stderr, "gc mail reply", res)
 	}
 	return 0
 }
