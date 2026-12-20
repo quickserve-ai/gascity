@@ -1571,8 +1571,10 @@ parse_commit_hashes() {
 # proven; that fails closed too.
 #
 # Sets flatten_sequence_result ("proven", or "unproven: <why>"),
-# flatten_pre_reset_head (P) and flatten_sequence_head (F, or W). Returns 0
-# only when proven.
+# flatten_pre_reset_head (P), flatten_sequence_head (F, or W) and
+# flatten_checkpoint_parent (the branch head just before K: the last commit a
+# remote could hold, since K and anything after it exist only here). Returns
+# 0 only when proven.
 prove_flatten_sequence() {
   db="$1"
   ps_h="$2"
@@ -1583,6 +1585,7 @@ prove_flatten_sequence() {
   flatten_sequence_result="unproven: missing endpoint"
   flatten_pre_reset_head=""
   flatten_sequence_head=""
+  flatten_checkpoint_parent=""
   [ -n "$ps_h" ] && [ -n "$ps_k" ] && [ -n "$ps_base" ] || return 1
   case "$ps_tobs" in
     ''|*[!0-9]*) flatten_sequence_result="unproven: no server clock reading from preflight"; return 1 ;;
@@ -1657,7 +1660,7 @@ prove_flatten_sequence() {
         if (phase == "pre" || phase == "post") {
           if (phase == "post" && c == base) { phase = "base"; continue }
           if (only_parent(c) != prev) { print "unproven: reflog entry " c " is not a child of " prev " before the reset"; exit }
-          if (phase == "pre" && c == k) { phase = "post" }
+          if (phase == "pre" && c == k) { phase = "post"; kparent = prev }
           prev = c; p = c
           continue
         }
@@ -1673,12 +1676,13 @@ prove_flatten_sequence() {
       if (phase == "pre") { print "unproven: the checkpoint " k " is not on the branch after the pre-flight head"; exit }
       if (phase == "post") { print "unproven: no move to the base after the checkpoint"; exit }
       if (phase == "base") { print "unproven: no commit after the move to the base"; exit }
-      print "proven " p " " head
+      print "proven " p " " head " " kparent
     }')
   case "$ps_verdict" in
     "proven "*)
       flatten_pre_reset_head=$(printf '%s\n' "$ps_verdict" | awk '{print $2}')
       flatten_sequence_head=$(printf '%s\n' "$ps_verdict" | awk '{print $3}')
+      flatten_checkpoint_parent=$(printf '%s\n' "$ps_verdict" | awk '{print $4}')
       flatten_sequence_result="proven"
       return 0
       ;;
@@ -1760,8 +1764,9 @@ flatten_content_proof() {
       *) cp_bad="$cp_bad $cp_t (missing from the flatten commit)" ;;
     esac
   done
+  cp_gone_list=" $(printf '%s ' $cp_gone)"
   for cp_t in $cp_changed; do
-    case " $cp_gone " in *" $cp_t "*) continue ;; esac
+    case "$cp_gone_list" in *" $cp_t "*) continue ;; esac
     flatten_content_tables="$flatten_content_tables $cp_t"
     if ! valid_table_name "$cp_t"; then
       cp_bad="$cp_bad $cp_t (invalid name)"
@@ -3238,6 +3243,7 @@ flatten_database() {
   checkpoint_commit=""
   flatten_pre_reset_head=""
   flatten_sequence_head=""
+  flatten_checkpoint_parent=""
   flatten_sequence_result="not run"
   flatten_content_result="not run"
   flatten_content_tables=""
@@ -3803,6 +3809,18 @@ flatten_database() {
       "$db" >&2
   fi
 
+  # K committed and then the reset failed: HEAD is K, a plain descendant of
+  # the pre-flight head holding the working set as it was. Nothing was
+  # flattened, so nothing is restored; the next run flattens K with the rest.
+  if [ "$reset_rc" -ne 0 ] && [ "$flatten_by_writer" != "1" ] && [ -n "$checkpoint_commit" ] && \
+     [ "$(head_commit "$db" 2>/dev/null || true)" = "$checkpoint_commit" ]; then
+    printf 'compact: db=%s flatten failed rc=%s after its checkpoint %s and before the reset; HEAD is the checkpoint, nothing to restore\n' \
+      "$db" "$reset_rc" "$checkpoint_commit" >&2
+    emit_error_file "$db" "$reset_err_tmp"
+    rm -f "$preflight_tmp" "$reset_err_tmp"
+    record_compact_decision "$db" restore flatten_failure at-checkpoint
+    return 1
+  fi
   if [ "$reset_rc" -ne 0 ] && [ "$flatten_by_writer" != "1" ]; then
     printf 'compact: db=%s flatten failed rc=%s — restoring pre-flatten HEAD=%s\n' \
       "$db" "$reset_rc" "$head" >&2
@@ -3843,7 +3861,12 @@ flatten_database() {
     flatten_decision=unproven
   else
     flatten_head="$flatten_sequence_head"
-    compacted_from_head="$flatten_pre_reset_head"
+    # The head this compaction replaced, as a remote could know it: the
+    # branch head just before the checkpoint. K, and any writer commit on top
+    # of it, exist only in this database, so a remote can never hold them and
+    # the push path's "remote is at the compacted source" check would never
+    # match (found by the stub-test rework).
+    compacted_from_head="$flatten_checkpoint_parent"
     # A table committed at the pre-flight head and gone at the pre-reset
     # head was dropped from the working set (the checkpoint's -A then
     # commits the drop) or by a commit in the window; nothing the flatten

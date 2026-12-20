@@ -112,7 +112,7 @@ func TestCompactScriptSharedHistoryGuardSkipsFlattenAndPush(t *testing.T) {
 func TestCompactScriptSharedHistoryGuardRetriesPendingGCLocally(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
 	marker := writeCompactStateMarker(t, fixture, "compact-pending-gc",
-		"reason=writer race during flatten deferred full GC\nremote=origin\nexpected_remote_head=headcommit\nexpected_remote_head_verified=1\ncompacted_from_head=headcommit\n")
+		"reason=writer race during flatten deferred full GC\nremote=origin\nexpected_remote_head=headcommit0000000000000000000000\nexpected_remote_head_verified=1\ncompacted_from_head=headcommit0000000000000000000000\n")
 
 	out, err := fixture.run(t, "remote_success", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
 	if err != nil {
@@ -133,7 +133,7 @@ func TestCompactScriptSharedHistoryGuardRetriesPendingGCLocally(t *testing.T) {
 	if _, err := os.Stat(compactStateMarkerPath(fixture, "compact-pending-push")); !os.IsNotExist(err) {
 		t.Fatalf("guarded pending-GC retry must not record a pending push: %v", err)
 	}
-	if !strings.Contains(out, "compacted_from_head=headcommit remote=origin — pre-flatten HEAD recorded before full GC") {
+	if !strings.Contains(out, "compacted_from_head=headcommit0000000000000000000000 remote=origin — pre-flatten HEAD recorded before full GC") {
 		t.Fatalf("pre-flatten HEAD from the marker must be logged before the full GC:\n%s", out)
 	}
 	if !strings.Contains(out, "deferred push dropped by shared-history guard") ||
@@ -146,7 +146,7 @@ func TestCompactScriptSharedHistoryGuardRetriesPendingGCLocally(t *testing.T) {
 // happens without the opt-in, and the database still gets a bare GC.
 func TestCompactScriptSharedHistoryGuardHoldsPendingPush(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
-	const markerData = "reason=flatten and full GC succeeded but remote push failed\nremote=origin\nexpected_remote_head=headcommit\nexpected_remote_head_verified=1\n"
+	const markerData = "reason=flatten and full GC succeeded but remote push failed\nremote=origin\nexpected_remote_head=headcommit0000000000000000000000\nexpected_remote_head_verified=1\n"
 	marker := writeCompactStateMarker(t, fixture, "compact-pending-push", markerData)
 
 	out, err := fixture.run(t, "remote_success", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
@@ -201,8 +201,8 @@ func TestCompactScriptWatermarkUsesRefHeadNotDateOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("compact failed: %v\n%s", err, out)
 	}
-	if got := compactWatermark(t, fixture); got != "headcommit" {
-		t.Fatalf("gc-compact-base = %q, want the ref HEAD headcommit (not a date-ordered commit)\n%s", got, out)
+	if got := compactWatermark(t, fixture); got != "headcommit0000000000000000000000" {
+		t.Fatalf("gc-compact-base = %q, want the ref HEAD headcommit0000000000000000000000 (not a date-ordered commit)\n%s", got, out)
 	}
 	log := readCompactDoltLog(t, fixture)
 	if strings.Contains(log, "ORDER BY date DESC LIMIT 1") || strings.Contains(log, "FROM dolt_log ORDER BY date ASC LIMIT 1") {
@@ -227,13 +227,13 @@ func TestCompactScriptWatermarkMultipleRootsStampsHead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("compact failed: %v\n%s", err, out)
 	}
-	if got := compactWatermark(t, fixture); got != "headcommit" {
-		t.Fatalf("gc-compact-base = %q, want headcommit when several roots are reachable\n%s", got, out)
+	if got := compactWatermark(t, fixture); got != "headcommit0000000000000000000000" {
+		t.Fatalf("gc-compact-base = %q, want headcommit0000000000000000000000 when several roots are reachable\n%s", got, out)
 	}
-	if !strings.Contains(out, "set gc-compact-base=headcommit: 2 parentless commits reachable from HEAD") {
+	if !strings.Contains(out, "set gc-compact-base=headcommit0000000000000000000000: 2 parentless commits reachable from HEAD") {
 		t.Fatalf("multiple-roots stamp reason missing:\n%s", out)
 	}
-	if log := readCompactDoltLog(t, fixture); strings.Contains(log, "'rootcommit')") {
+	if log := readCompactDoltLog(t, fixture); strings.Contains(log, "'rootcommit0000000000000000000000')") {
 		t.Fatalf("multiple-roots history must never be reset to a root:\n%s", log)
 	}
 }
@@ -322,11 +322,11 @@ func TestCompactScriptWatermarkFirstSightProtectsAdoptedHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first sight must succeed: %v\n%s", err, out)
 	}
-	if got := compactWatermark(t, fixture); got != "headcommit" {
-		t.Fatalf("gc-compact-base = %q, want headcommit", got)
+	if got := compactWatermark(t, fixture); got != "headcommit0000000000000000000000" {
+		t.Fatalf("gc-compact-base = %q, want headcommit0000000000000000000000", got)
 	}
-	if !strings.Contains(out, "set gc-compact-base=headcommit: history not grown by this compactor") ||
-		!strings.Contains(out, "commits=600 commits_since_base=0 base=headcommit below_threshold=500") {
+	if !strings.Contains(out, "set gc-compact-base=headcommit0000000000000000000000: history not grown by this compactor") ||
+		!strings.Contains(out, "commits=600 commits_since_base=0 base=headcommit0000000000000000000000 below_threshold=500") {
 		t.Fatalf("first sight output:\n%s", out)
 	}
 	if log := readCompactDoltLog(t, fixture); strings.Contains(log, "DOLT_RESET") || strings.Contains(log, "DOLT_GC") {
@@ -359,13 +359,13 @@ func TestCompactScriptWatermarkFirstSightStampsRootForOwnedHistory(t *testing.T)
 			if err != nil {
 				t.Fatalf("compact failed: %v\n%s", err, out)
 			}
-			if got := compactWatermark(t, fixture); got != "rootcommit" {
-				t.Fatalf("gc-compact-base = %q, want rootcommit", got)
+			if got := compactWatermark(t, fixture); got != "rootcommit0000000000000000000000" {
+				t.Fatalf("gc-compact-base = %q, want rootcommit0000000000000000000000", got)
 			}
-			if !strings.Contains(out, "set gc-compact-base=rootcommit: "+tc.why) {
+			if !strings.Contains(out, "set gc-compact-base=rootcommit0000000000000000000000: "+tc.why) {
 				t.Fatalf("stamp reason missing:\n%s", out)
 			}
-			if log := readCompactDoltLog(t, fixture); !strings.Contains(log, "CALL DOLT_RESET('--soft', 'rootcommit')") {
+			if log := readCompactDoltLog(t, fixture); !strings.Contains(log, "CALL DOLT_RESET('--soft', 'rootcommit0000000000000000000000')") {
 				t.Fatalf("owned history must flatten from root:\n%s", log)
 			}
 		})
@@ -375,33 +375,33 @@ func TestCompactScriptWatermarkFirstSightStampsRootForOwnedHistory(t *testing.T)
 // With an existing watermark the flatten soft-resets to it, never to root.
 func TestCompactScriptWatermarkFlattensOnlyCommitsSinceBase(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
-	setCompactWatermark(t, fixture, "basecommit")
+	setCompactWatermark(t, fixture, "basecommit0000000000000000000000")
 
 	out, err := fixture.run(t, "success", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
 	if err != nil {
 		t.Fatalf("compact failed: %v\n%s", err, out)
 	}
 	log := readCompactDoltLog(t, fixture)
-	if !strings.Contains(log, "CALL DOLT_RESET('--soft', 'basecommit')") || strings.Contains(log, "'rootcommit')") {
+	if !strings.Contains(log, "CALL DOLT_RESET('--soft', 'basecommit0000000000000000000000')") || strings.Contains(log, "'rootcommit0000000000000000000000')") {
 		t.Fatalf("flatten must soft-reset to the watermark:\n%s", log)
 	}
 	if strings.Contains(log, "DOLT_TAG") {
 		t.Fatalf("existing watermark must not be re-stamped:\n%s", log)
 	}
-	if !strings.Contains(out, "commits_since_base=600 base=basecommit tables=") {
+	if !strings.Contains(out, "commits_since_base=600 base=basecommit0000000000000000000000 tables=") {
 		t.Fatalf("flatten output must name the base:\n%s", out)
 	}
 }
 
 func TestCompactScriptWatermarkThresholdCountsCommitsSinceBase(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
-	setCompactWatermark(t, fixture, "basecommit")
+	setCompactWatermark(t, fixture, "basecommit0000000000000000000000")
 
 	out, err := fixture.run(t, "watermark_since_below_threshold", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
 	if err != nil {
 		t.Fatalf("compact failed: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, "commits=600 commits_since_base=7 base=basecommit below_threshold=500 — skip") {
+	if !strings.Contains(out, "commits=600 commits_since_base=7 base=basecommit0000000000000000000000 below_threshold=500 — skip") {
 		t.Fatalf("threshold must count commits since the watermark:\n%s", out)
 	}
 	if log := readCompactDoltLog(t, fixture); strings.Contains(log, "DOLT_RESET") {
@@ -413,14 +413,14 @@ func TestCompactScriptWatermarkThresholdCountsCommitsSinceBase(t *testing.T) {
 // loudly with operator guidance and mutates nothing.
 func TestCompactScriptWatermarkNotAncestorRefuses(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
-	setCompactWatermark(t, fixture, "basecommit")
+	setCompactWatermark(t, fixture, "basecommit0000000000000000000000")
 
 	out, err := fixture.run(t, "watermark_not_ancestor", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
 	if err == nil {
 		t.Fatalf("compact must fail when the watermark is not an ancestor of HEAD:\n%s", out)
 	}
 	for _, want := range []string{
-		"REFUSING flatten: gc-compact-base=basecommit is not an ancestor of HEAD=headcommit",
+		"REFUSING flatten: gc-compact-base=basecommit0000000000000000000000 is not an ancestor of HEAD=headcommit0000000000000000000000",
 		"CALL DOLT_TAG('-d', 'gc-compact-base')",
 		".compact-full-history",
 		"1 database(s) failed compaction",
@@ -442,7 +442,7 @@ func TestCompactScriptWatermarkDryRunDoesNotStamp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dry run failed: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, "would set gc-compact-base=headcommit") {
+	if !strings.Contains(out, "would set gc-compact-base=headcommit0000000000000000000000") {
 		t.Fatalf("dry run must report the stamp it would make:\n%s", out)
 	}
 	if got := compactWatermark(t, fixture); got != "" {
@@ -479,7 +479,7 @@ func TestCompactScriptWatermarkStampsBelowThreshold(t *testing.T) {
 	if err != nil {
 		t.Fatalf("compact failed: %v\n%s", err, out)
 	}
-	if got := compactWatermark(t, fixture); got != "headcommit" {
-		t.Fatalf("gc-compact-base = %q, want headcommit\n%s", got, out)
+	if got := compactWatermark(t, fixture); got != "headcommit0000000000000000000000" {
+		t.Fatalf("gc-compact-base = %q, want headcommit0000000000000000000000\n%s", got, out)
 	}
 }

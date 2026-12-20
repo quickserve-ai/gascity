@@ -190,7 +190,7 @@ func newCompactScriptFixture(t *testing.T) compactScriptFixture {
 	gcLog, mailFailFile := writeCompactFakeGC(t, binDir)
 	doltLog := writeCompactFakeDolt(t, binDir)
 	stateFile := filepath.Join(binDir, "head-state")
-	if err := os.WriteFile(stateFile, []byte("headcommit\n"), 0o644); err != nil {
+	if err := os.WriteFile(stateFile, []byte(compactFakeHeadCommit+"\n"), 0o644); err != nil {
 		t.Fatalf("write fake dolt state: %v", err)
 	}
 	hashStateFile := filepath.Join(binDir, "hash-state")
@@ -198,7 +198,7 @@ func newCompactScriptFixture(t *testing.T) compactScriptFixture {
 		t.Fatalf("write fake dolt hash state: %v", err)
 	}
 	tagStateFile := filepath.Join(binDir, "tag-state")
-	if err := os.WriteFile(tagStateFile, []byte("rootcommit\n"), 0o644); err != nil {
+	if err := os.WriteFile(tagStateFile, []byte(compactFakeRootCommit+"\n"), 0o644); err != nil {
 		t.Fatalf("write fake dolt tag state: %v", err)
 	}
 	return compactScriptFixture{
@@ -471,17 +471,72 @@ func assertCompactBeadsQuarantineAlert(t *testing.T, fixture compactScriptFixtur
 	}
 }
 
+// The fake dolt's commit ids. run.sh reads every commit the flatten proof
+// touches (dolt_reflog, dolt_commit_ancestors, the DOLT_COMMIT results) as a
+// 32-character [0-9a-v] Dolt hash and refuses anything else, so each id is a
+// readable name padded to 32 characters. A substring check on the readable
+// name still finds it. The checkpoint (K) and flatten (F) commits get a fresh
+// id per flatten, as real Dolt does: checkpointcommit / compactcommit plus a
+// zero-padded sequence number.
+const (
+	compactFakeHeadCommit       = "headcommit0000000000000000000000"
+	compactFakeRootCommit       = "rootcommit0000000000000000000000"
+	compactFakeWriterCommit     = "racecommit0000000000000000000000"
+	compactFakeIgnoreCommit     = "ignorecommit00000000000000000000"
+	compactFakeStrandCommit     = "strandcommit00000000000000000000"
+	compactFakeDescendantCommit = "descendantcommit0000000000000000"
+	compactFakeFlattenPrefix    = "compactcommit"
+	compactFakeCheckpointPrefix = "checkpointcommit"
+)
+
+// compactFakeFlattenCommit and compactFakeCheckpointCommit are the ids of the
+// n-th flatten's F and K (n counts from 1 per fixture).
+func compactFakeFlattenCommit(n int) string {
+	return fmt.Sprintf("%s%019d", compactFakeFlattenPrefix, n)
+}
+
+func compactFakeCheckpointCommit(n int) string {
+	return fmt.Sprintf("%s%016d", compactFakeCheckpointPrefix, n)
+}
+
+// writeCompactFakeDolt installs a fake `dolt` that answers run.sh's queries
+// from a small model of one branch: the head (stateFile), its reflog (newest
+// last, "<hash> <epoch>"), the parent of every commit it made, and a logical
+// server clock that ticks once per clock read and once per branch move. The
+// mode string (GC_FAKE_DOLT_COMPACT_MODE) bends one answer at a time.
 func writeCompactFakeDolt(t *testing.T, binDir string) string {
 	t.Helper()
 	logPath := filepath.Join(binDir, "dolt.log")
-	writeExecutable(t, filepath.Join(binDir, "dolt"), fmt.Sprintf(`#!/usr/bin/env bash
+	script := strings.NewReplacer(
+		"__LOG__", shellQuote(logPath),
+		"__HEAD__", compactFakeHeadCommit,
+		"__ROOT__", compactFakeRootCommit,
+		"__WRITER__", compactFakeWriterCommit,
+		"__IGNORE__", compactFakeIgnoreCommit,
+		"__STRAND__", compactFakeStrandCommit,
+		"__DESC__", compactFakeDescendantCommit,
+	).Replace(compactFakeDoltScript)
+	writeExecutable(t, filepath.Join(binDir, "dolt"), script)
+	return logPath
+}
+
+const compactFakeDoltScript = `#!/usr/bin/env bash
 set -euo pipefail
-log=%s
+log=__LOG__
+H0=__HEAD__
+R0=__ROOT__
+W0=__WRITER__
+I0=__IGNORE__
+S0=__STRAND__
+D0=__DESC__
 mode="${GC_FAKE_DOLT_COMPACT_MODE:-success}"
-count_file="${GC_FAKE_DOLT_COUNT_FILE:-}"
 state_file="${GC_FAKE_DOLT_STATE_FILE:-}"
 hash_state_file="${GC_FAKE_DOLT_HASH_STATE_FILE:-}"
 tag_state_file="${GC_FAKE_DOLT_TAG_STATE_FILE:-}"
+reflog_file="$state_file.reflog"
+parents_file="$state_file.parents"
+clock_file="$state_file.clock"
+seq_file="$state_file.seq"
 query=""
 db=""
 while [ "$#" -gt 0 ]; do
@@ -499,15 +554,15 @@ while [ "$#" -gt 0 ]; do
       ;;
   esac
 done
-printf 'db=%%s query=%%s\n' "$db" "$query" >> "$log"
-# The flatten call opens with its reset-time snapshot read (ga-hxnjc4). This
-# fake answers no snapshot, which run.sh reads as unavailable and fails
-# closed on; drop the read so the call dispatches as the flatten.
+printf 'db=%s query=%s\n' "$db" "$query" >> "$log"
+# The flatten call opens with its reset-time snapshot read. This fake answers
+# no snapshot (run.sh only records whether it was present); drop the read so
+# the call dispatches as the flatten.
 case "$query" in
   *"AS reset_table"*"DOLT_RESET"*) query=${query#*;} ;;
 esac
-# run.sh reads DIFF_STAT table names as hex between markers (ga-hxnjc4):
-# answer that query as CONCAT('<', HEX(table_name), '>') would.
+# run.sh reads table names as hex between markers: answer those queries as
+# CONCAT('<', HEX(table_name), '>') would.
 mark_names=0
 case "$query" in
   *"CONCAT('<', HEX(table_name), '>')"*"DOLT_DIFF_STAT"*) mark_names=1 ;;
@@ -515,74 +570,130 @@ case "$query" in
 esac
 marked() {
   if [ "$mark_names" = 1 ]; then
-    printf '<%%s>' "$(printf '%%s' "$1" | od -An -tx1 | tr -d ' \n' | tr a-f A-F)"
+    printf '<%s>' "$(printf '%s' "$1" | od -An -tx1 | tr -d ' \n' | tr a-f A-F)"
   else
-    printf '%%s' "$1"
+    printf '%s' "$1"
   fi
 }
 print_cell() {
   printf '+-------+\n'
   printf '| value |\n'
   printf '+-------+\n'
-  printf '| %%s |\n' "$(marked "$1")"
+  printf '| %s |\n' "$(marked "$1")"
   printf '+-------+\n'
 }
+# print_cells prints one row per argument, and no table at all for none, as
+# Dolt does for an empty result.
 print_cells() {
+  if [ "$#" -eq 0 ]; then
+    return 0
+  fi
   printf '+-------+\n'
   printf '| value |\n'
   printf '+-------+\n'
   for value in "$@"; do
-    printf '| %%s |\n' "$(marked "$value")"
+    printf '| %s |\n' "$(marked "$value")"
   done
   printf '+-------+\n'
+}
+# print_result HEADER VALUE... — one result table under its own header, the
+# shape DOLT_COMMIT ("hash") and DOLT_RESET ("status") print.
+print_result() {
+  header="$1"
+  shift
+  printf '+------+\n'
+  printf '| %s |\n' "$header"
+  printf '+------+\n'
+  for value in "$@"; do
+    printf '| %s |\n' "$value"
+  done
+  printf '+------+\n'
 }
 print_remote_rows() {
   printf '+------+-----+\n'
   printf '| name | url |\n'
   printf '+------+-----+\n'
   while [ "$#" -ge 2 ]; do
-    printf '| %%s | %%s |\n' "$1" "$2"
+    printf '| %s | %s |\n' "$1" "$2"
     shift 2
   done
   printf '+------+-----+\n'
 }
-current_head() {
-  if [ "$mode" = "head_changes_before_flatten" ]; then
-    calls_file="$state_file.head-calls"
-    calls=0
-    if [ -f "$calls_file" ]; then
-      calls="$(cat "$calls_file")"
-    fi
-    calls=$((calls + 1))
-    printf '%%s\n' "$calls" > "$calls_file"
-    if [ $((calls %% 2)) -eq 0 ]; then
-      printf 'writercommit\n'
-      return 0
-    fi
+bump() {
+  n=0
+  if [ -f "$1" ]; then
+    n="$(cat "$1")"
   fi
-  if [ "$mode" = "head_changes_once" ]; then
-    calls_file="$state_file.head-calls"
-    calls=0
-    if [ -f "$calls_file" ]; then
-      calls="$(cat "$calls_file")"
-    fi
-    calls=$((calls + 1))
-    printf '%%s\n' "$calls" > "$calls_file"
-    if [ "$calls" -eq 2 ]; then
-      printf 'writercommit\n' > "$state_file"
-      printf 'writercommit\n'
-      return 0
-    fi
-  fi
+  n=$((n + 1))
+  printf '%s\n' "$n" > "$1"
+  printf '%s\n' "$n"
+}
+raw_head() {
   if [ -n "$state_file" ] && [ -f "$state_file" ]; then
     sed -n '1p' "$state_file"
   else
-    printf 'headcommit\n'
+    printf '%s\n' "$H0"
   fi
 }
 set_head() {
   [ -n "$state_file" ] || return 0
-  printf '%%s\n' "$1" > "$state_file"
+  printf '%s\n' "$1" > "$state_file"
+}
+# tick — the server clock: 1001, 1002, ... One tick per read and per move,
+# so every reflog entry is newer than every clock reading taken before it.
+tick() {
+  c=1000
+  if [ -f "$clock_file" ]; then
+    c="$(cat "$clock_file")"
+  fi
+  c=$((c + 1))
+  printf '%s\n' "$c" > "$clock_file"
+  printf '%s\n' "$c"
+}
+# The reflog starts with the fixture's initial head, set long before any run.
+ensure_reflog() {
+  if [ ! -f "$reflog_file" ]; then
+    printf '%s 100\n' "$(raw_head)" > "$reflog_file"
+  fi
+}
+# move_head HASH — the branch moves to HASH (a reset): a reflog entry, no
+# parent recorded.
+move_head() {
+  ensure_reflog
+  set_head "$1"
+  printf '%s %s\n' "$1" "$(tick)" >> "$reflog_file"
+}
+# commit_head HASH — a commit on the branch: HASH's parent is the head it was
+# made on, then the branch moves to it.
+commit_head() {
+  ensure_reflog
+  parent="$(raw_head)"
+  if ! grep -qx "$1 $parent" "$parents_file" 2>/dev/null; then
+    printf '%s %s\n' "$1" "$parent" >> "$parents_file"
+  fi
+  move_head "$1"
+}
+at_flatten() {
+  case "$(raw_head)" in
+    compactcommit*) return 0 ;;
+  esac
+  return 1
+}
+current_head() {
+  if [ "$mode" = "head_changes_before_flatten" ]; then
+    calls="$(bump "$state_file.head-calls")"
+    if [ $((calls % 2)) -eq 0 ]; then
+      printf '%s\n' "$W0"
+      return 0
+    fi
+  fi
+  if [ "$mode" = "head_changes_once" ]; then
+    calls="$(bump "$state_file.head-calls")"
+    if [ "$calls" -eq 2 ]; then
+      commit_head "$W0"
+    fi
+  fi
+  raw_head
 }
 current_hash() {
   if [ -n "$hash_state_file" ] && [ -f "$hash_state_file" ]; then
@@ -591,11 +702,139 @@ current_hash() {
     printf 'hash-before\n'
   fi
 }
-set_hash() {
-  [ -n "$hash_state_file" ] || return 0
-  printf '%%s\n' "$1" > "$hash_state_file"
-}
+# The two commit arguments of a DOLT_DIFF_STAT / DOLT_DIFF_SUMMARY call.
+diff_from=$(printf '%s' "$query" | sed -n "s/.*DOLT_DIFF_[A-Z]*('\([^']*\)', '\([^']*\)'.*/\1/p")
+diff_to=$(printf '%s' "$query" | sed -n "s/.*DOLT_DIFF_[A-Z]*('\([^']*\)', '\([^']*\)'.*/\2/p")
+# content_modes write rows the flatten commit holds and the pre-reset head
+# does not (or lose rows): DOLT_DIFF_STAT(P, F) names beads.
+content_mode=0
+case "$mode" in
+  writer_after_checkpoint|remote_writer_after_checkpoint|content_rows_lost|content_rows_modified) content_mode=1 ;;
+esac
 case "$query" in
+  *"SELECT UNIX_TIMESTAMP(NOW())"*)
+    if [ "$mode" = "clock_failure" ]; then
+      printf 'clock unavailable\n' >&2
+      exit 61
+    fi
+    print_cell "$(tick)"
+    exit 0
+    ;;
+  *"SELECT message FROM dolt_log LIMIT 1"*)
+    # Read once, after preflight settled on its head and before the flatten
+    # call: the window a writer, a rewind or a reset lands in.
+    h="$(raw_head)"
+    case "$mode" in
+      writer_before_checkpoint|remote_writer_after_checkpoint)
+        commit_head "$W0"
+        ;;
+      reflog_rewind)
+        # A writer commits after preflight, then the branch is reset back to
+        # the pre-flight head: the head is the same, the history is not.
+        commit_head "$W0"
+        move_head "$h"
+        ;;
+      reflog_non_child)
+        # The branch is reset to a commit that is not a child of the
+        # pre-flight head before the checkpoint.
+        move_head "$S0"
+        ;;
+    esac
+    if [ "$mode" = "leftover_checkpoint" ]; then
+      print_cell "compaction: checkpoint beads 4242.1700000000"
+    else
+      print_cell "bd: update issue"
+    fi
+    exit 0
+    ;;
+  *"FROM dolt_reflog("*)
+    if [ "$mode" = "reflog_failure" ]; then
+      printf 'reflog unavailable\n' >&2
+      exit 62
+    fi
+    case "$mode:$db" in
+      second_db_unproven:zed|second_db_unproven:zed/*)
+        # A restarted server: the ring is empty.
+        exit 0
+        ;;
+    esac
+    ensure_reflog
+    rows=$(awk -v drop="$([ "$mode" = "reflog_missing_head" ] && printf '%s' "$H0")" '$1 != drop { l[++n] = $0 } END { for (i = n; i >= 1; i--) print l[i] }' "$reflog_file")
+    if [ -n "$rows" ]; then
+      printf '+---+\n| e |\n+---+\n'
+      printf '%s\n' "$rows" | while read -r rh rts; do
+        printf '| <%s %s> |\n' "$rh" "$rts"
+      done
+      printf '+---+\n'
+    fi
+    exit 0
+    ;;
+  *"FROM dolt_commit_ancestors WHERE commit_hash IN ("*)
+    if [ -f "$parents_file" ] && [ -s "$parents_file" ]; then
+      printf '+---+\n| p |\n+---+\n'
+      while read -r ch ph; do
+        printf '| <%s 0 %s> |\n' "$ch" "$ph"
+      done < "$parents_file"
+      printf '+---+\n'
+    fi
+    exit 0
+    ;;
+  *"CALL DOLT_COMMIT('-A', '--allow-empty', '-m', 'compaction: checkpoint "*"DOLT_RESET('--soft', '"*)
+    # The flatten call: checkpoint K, soft reset to the base, flatten F, each
+    # printing its result as real Dolt does.
+    base="${query#*DOLT_RESET(\'--soft\', \'}"
+    base="${base%%\'*}"
+    if [ "$mode" = "flatten_failure" ]; then
+      printf 'reset exploded\n' >&2
+      exit 44
+    fi
+    if [ "$mode" = "gc_read_timeout_after_slow_flatten" ]; then
+      sleep 3
+    fi
+    n="$(bump "$seq_file")"
+    k="$(printf 'checkpointcommit%016d' "$n")"
+    f="$(printf 'compactcommit%019d' "$n")"
+    commit_head "$k"
+    if [ "$mode" != "flatten_hashes_unparseable" ]; then
+      print_result hash "$k"
+    fi
+    if [ "$mode" = "reset_failure_after_checkpoint" ]; then
+      printf 'reset exploded after checkpoint\n' >&2
+      exit 44
+    fi
+    case "$mode" in
+      writer_after_checkpoint)
+        # A writer commits on top of the checkpoint before the reset: it,
+        # not K, is the pre-reset head.
+        commit_head "$W0"
+        ;;
+    esac
+    move_head "$base"
+    print_result status 0
+    case "$mode" in
+      commit_failure_after_reset|commit_failure_after_reset_restore_fails|commit_failure_after_reset_restore_noop)
+        printf 'commit rejected after reset\n' >&2
+        exit 44
+        ;;
+      commit_failure_after_external_head_advance)
+        move_head "$W0"
+        printf 'commit rejected after external writer advanced HEAD\n' >&2
+        exit 44
+        ;;
+      flatten_by_writer)
+        # A writer's -Am commits the reset working set first (E3): its commit
+        # is a child of the base and the flatten's own commit has nothing left.
+        commit_head "$W0"
+        printf 'error on line 1 for query CALL DOLT_COMMIT: nothing to commit\n' >&2
+        exit 1
+        ;;
+    esac
+    commit_head "$f"
+    if [ "$mode" != "flatten_hashes_unparseable" ]; then
+      print_result hash "$f"
+    fi
+    exit 0
+    ;;
   *"FROM dolt_log ORDER BY date DESC LIMIT 1"*)
     # Legacy date-ordered "HEAD" probe. A future-dated (clock-skewed) commit
     # sorts first, so this is NOT the branch HEAD; compact must resolve HEAD
@@ -631,7 +870,7 @@ case "$query" in
     tag="${query%%\')*}"
     tag="${tag##*\'}"
     if [ -n "$tag_state_file" ]; then
-      printf '%%s\n' "$tag" > "$tag_state_file"
+      printf '%s\n' "$tag" > "$tag_state_file"
     fi
     exit 0
     ;;
@@ -667,7 +906,7 @@ case "$query" in
     ;;
   *"FROM DOLT_LOG('"*"..HEAD')"*)
     since_base="${query#*DOLT_LOG(\'}"
-    since_base="${since_base%%%%..HEAD*}"
+    since_base="${since_base%%..HEAD*}"
     if [ "$since_base" = "$(current_head)" ]; then
       print_cell 0
       exit 0
@@ -682,7 +921,7 @@ case "$query" in
     esac
     exit 0
     ;;
-  *"SELECT COUNT(*) FROM dolt_log WHERE commit_hash = 'rootcommit'"*|*"SELECT COUNT(*) FROM dolt_log WHERE commit_hash = 'basecommit'"*)
+  *"SELECT COUNT(*) FROM dolt_log WHERE commit_hash = '$R0'"*|*"SELECT COUNT(*) FROM dolt_log WHERE commit_hash = 'rootcommit'"*|*"SELECT COUNT(*) FROM dolt_log WHERE commit_hash = 'basecommit'"*|*"SELECT COUNT(*) FROM dolt_log WHERE commit_hash = 'basecommit0000000000000000000000'"*)
     if [ "$mode" = "watermark_not_ancestor" ]; then
       print_cell 0
     else
@@ -692,7 +931,7 @@ case "$query" in
     ;;
   *"SELECT COUNT(*) FROM dolt_remotes WHERE name = 'origin'"*)
     case "$mode" in
-      remote_success|remote_active_branch|remote_invalid_active_branch|remote_ahead|remote_ahead_reconciled|remote_fetch_failure|remote_fetch_failure_once|remote_push_failure|remote_advances_before_push|remote_gc_failure_once|remote_empty_head_push_failure|remote_ancestry_probe_failure|remote_writer_race_before_flatten|multiple_remotes_with_origin|backup_remote_reconcile|backup_remote_push_failure|backup_remote_filters_non_file_and_authoritative)
+      remote_success|remote_active_branch|remote_invalid_active_branch|remote_ahead|remote_ahead_reconciled|remote_fetch_failure|remote_fetch_failure_once|remote_push_failure|remote_advances_before_push|remote_gc_failure_once|remote_empty_head_push_failure|remote_ancestry_probe_failure|remote_writer_after_checkpoint|multiple_remotes_with_origin|backup_remote_reconcile|backup_remote_push_failure|backup_remote_filters_non_file_and_authoritative)
         print_cell 1
         ;;
       *)
@@ -721,7 +960,7 @@ case "$query" in
       remote_count_invalid)
         print_cell many
         ;;
-      remote_success|remote_active_branch|remote_invalid_active_branch|remote_ahead|remote_ahead_reconciled|remote_fetch_failure|remote_fetch_failure_once|remote_push_failure|remote_advances_before_push|remote_gc_failure_once|remote_empty_head_push_failure|remote_ancestry_probe_failure|remote_writer_race_before_flatten)
+      remote_success|remote_active_branch|remote_invalid_active_branch|remote_ahead|remote_ahead_reconciled|remote_fetch_failure|remote_fetch_failure_once|remote_push_failure|remote_advances_before_push|remote_gc_failure_once|remote_empty_head_push_failure|remote_ancestry_probe_failure|remote_writer_after_checkpoint)
         print_cell 1
         ;;
       multiple_remotes_with_origin|multiple_remotes_no_origin)
@@ -748,7 +987,7 @@ case "$query" in
         # Real Dolt always names the first remote when any exist.
         print_cell backup
         ;;
-      remote_success|remote_active_branch|remote_invalid_active_branch|remote_ahead|remote_ahead_reconciled|remote_fetch_failure|remote_fetch_failure_once|remote_push_failure|remote_advances_before_push|remote_gc_failure_once|remote_empty_head_push_failure|remote_ancestry_probe_failure|remote_writer_race_before_flatten|multiple_remotes_with_origin)
+      remote_success|remote_active_branch|remote_invalid_active_branch|remote_ahead|remote_ahead_reconciled|remote_fetch_failure|remote_fetch_failure_once|remote_push_failure|remote_advances_before_push|remote_gc_failure_once|remote_empty_head_push_failure|remote_ancestry_probe_failure|remote_writer_after_checkpoint|multiple_remotes_with_origin)
         print_cell origin
         ;;
       explicit_backup_remote)
@@ -780,13 +1019,7 @@ case "$query" in
       exit 52
     fi
     if [ "$mode" = "remote_fetch_failure_once" ]; then
-      calls_file="$state_file.fetch-calls"
-      calls=0
-      if [ -f "$calls_file" ]; then
-        calls="$(cat "$calls_file")"
-      fi
-      calls=$((calls + 1))
-      printf '%%s\n' "$calls" > "$calls_file"
+      calls="$(bump "$state_file.fetch-calls")"
       if [ "$calls" -eq 1 ]; then
         printf 'fetch unavailable once\n' >&2
         exit 52
@@ -808,40 +1041,26 @@ case "$query" in
     exit 0
     ;;
   *"SELECT hash FROM dolt_remote_branches WHERE name = 'remotes/origin/main'"*)
-    if [ "$mode" = "remote_advances_before_push" ] || [ "$mode" = "remote_writer_race_before_flatten" ]; then
-      calls_file="$state_file.remote-head-calls"
-      calls=0
-      if [ -f "$calls_file" ]; then
-        calls="$(cat "$calls_file")"
-      fi
-      calls=$((calls + 1))
-      printf '%%s\n' "$calls" > "$calls_file"
-      if [ "$mode" = "remote_writer_race_before_flatten" ] && [ "$calls" -gt 1 ]; then
-        print_cell writercommit
+    if [ "$mode" = "remote_advances_before_push" ] || [ "$mode" = "remote_writer_after_checkpoint" ]; then
+      calls="$(bump "$state_file.remote-head-calls")"
+      if [ "$mode" = "remote_writer_after_checkpoint" ] && [ "$calls" -gt 1 ]; then
+        print_cell "$W0"
       elif [ "$calls" -gt 1 ]; then
         print_cell remotecommit
       else
-        print_cell headcommit
+        print_cell "$H0"
       fi
     elif [ "$mode" = "remote_empty_head_push_failure" ]; then
       print_cell ""
     elif [ "$mode" = "remote_ahead" ] || [ "$mode" = "remote_ahead_reconciled" ] || [ "$mode" = "remote_ancestry_probe_failure" ]; then
       print_cell remotecommit
     else
-      print_cell headcommit
+      print_cell "$H0"
     fi
     exit 0
     ;;
-  *"SELECT hash FROM dolt_remote_branches WHERE name = 'remotes/origin/gascity-3'"*)
-    print_cell headcommit
-    exit 0
-    ;;
-  *"SELECT hash FROM dolt_remote_branches WHERE name = 'remotes/origin/trunk'"*)
-    print_cell headcommit
-    exit 0
-    ;;
-  *"SELECT hash FROM dolt_remote_branches WHERE name = 'remotes/backup/main'"*)
-    print_cell headcommit
+  *"SELECT hash FROM dolt_remote_branches WHERE name = 'remotes/origin/gascity-3'"*|*"SELECT hash FROM dolt_remote_branches WHERE name = 'remotes/origin/trunk'"*|*"SELECT hash FROM dolt_remote_branches WHERE name = 'remotes/backup/main'"*)
+    print_cell "$H0"
     exit 0
     ;;
   *"SELECT COUNT(*) FROM dolt_log WHERE commit_hash = 'remotecommit'"*)
@@ -856,15 +1075,15 @@ case "$query" in
     fi
     exit 0
     ;;
-  *"SELECT COUNT(*) FROM dolt_log WHERE commit_hash = 'headcommit'"*)
-    if [ "$(current_head)" = "headcommit" ]; then
+  *"SELECT COUNT(*) FROM dolt_log WHERE commit_hash = '$H0'"*)
+    if [ "$(current_head)" = "$H0" ]; then
       print_cell 1
     else
       print_cell 0
     fi
     exit 0
     ;;
-  *"SELECT COUNT(*) FROM dolt_log WHERE commit_hash = 'writercommit'"*)
+  *"SELECT COUNT(*) FROM dolt_log WHERE commit_hash = '$W0'"*)
     print_cell 0
     exit 0
     ;;
@@ -881,91 +1100,30 @@ case "$query" in
     exit 0
     ;;
   *"SELECT HASHOF('HEAD')"*)
-    if [ "$mode" = "second_db_post_flatten_head_empty" ] && [ "$db" = "zed" ]; then
-      calls_file="$state_file.$db-head-calls"
-      calls=0
-      if [ -f "$calls_file" ]; then
-        calls="$(cat "$calls_file")"
-      fi
-      calls=$((calls + 1))
-      printf '%%s\n' "$calls" > "$calls_file"
-      if [ "$calls" -eq 4 ]; then
-        print_cell ""
-        exit 0
-      fi
-    fi
-    if [ "$mode" = "writer_race_db_hash_empty_pre_probe" ] && [ "$(current_head)" = "compactcommit" ]; then
-      calls_file="$state_file.compact-head-calls"
-      calls=0
-      if [ -f "$calls_file" ]; then
-        calls="$(cat "$calls_file")"
-      fi
-      calls=$((calls + 1))
-      printf '%%s\n' "$calls" > "$calls_file"
-      if [ "$calls" -eq 3 ]; then
-        print_cell ""
-        exit 0
-      fi
-    fi
     if [ "$mode" = "head_probe_failure_during_preflight_verify" ]; then
       # The compact retry loop probes HEAD once before preflight and once
       # after collecting counts/hash; fail the second probe to prove that
       # verify-time probe errors are not reported as HEAD movement.
-      calls_file="$state_file.head-calls"
-      calls=0
-      if [ -f "$calls_file" ]; then
-        calls="$(cat "$calls_file")"
-      fi
-      calls=$((calls + 1))
-      printf '%%s\n' "$calls" > "$calls_file"
+      calls="$(bump "$state_file.head-calls")"
       if [ "$calls" -eq 2 ]; then
         printf 'head probe unavailable during preflight verify\n' >&2
         exit 49
       fi
     fi
-    # writer_race_before_flatten: a normal MVCC writer commits inside the
-    # residual window between the final stable pre-flight HEAD check and the
-    # flatten's DOLT_RESET. The pre-flight loop stabilizes at headcommit, so the
-    # pre-reset HEAD probe (the 3rd HEAD probe taken while still at headcommit)
-    # reports writercommit. State stays at headcommit so the flatten still
-    # advances HEAD to compactcommit and verify still observes the gain+drift.
-    # This advance lives in the HEAD-probe arm (not current_head) so the
-    # "$(current_head)" gate-checks in other arms keep seeing the real state.
-    if { [ "$mode" = "writer_race_before_flatten" ] || [ "$mode" = "remote_writer_race_before_flatten" ]; } && [ "$(current_head)" = "headcommit" ]; then
-      calls_file="$state_file.prereset-head-calls"
-      calls=0
-      if [ -f "$calls_file" ]; then
-        calls="$(cat "$calls_file")"
-      fi
-      calls=$((calls + 1))
-      printf '%%s\n' "$calls" > "$calls_file"
-      if [ "$calls" -ge 3 ]; then
-        print_cell writercommit
-        exit 0
+    # final_fence_*: the first HEAD read after a certified flatten is the
+    # final fence before full GC. A writer commits on top of the flatten
+    # (descendant), or the branch is reset off it (left).
+    if { [ "$mode" = "final_fence_descendant" ] || [ "$mode" = "final_fence_left" ]; } && at_flatten && [ ! -f "$state_file.fence" ]; then
+      : > "$state_file.fence"
+      if [ "$mode" = "final_fence_descendant" ]; then
+        commit_head "$D0"
+      else
+        move_head "$S0"
       fi
     fi
-    # writer_race_during_verify: a writer commits during/after the post-flatten
-    # verify. The flatten advances HEAD to compactcommit; the 1st HEAD probe at
-    # compactcommit is the flatten_head probe and the 2nd is the post-verify
-    # probe, which reports writercommit so HEAD has moved past the flatten's own
-    # commit. verify_counts still sees compactcommit (gain+drift) because it does
-    # not probe HEAD and the "$(current_head)" gates read the real state.
-    if { [ "$mode" = "writer_race_during_verify" ] || [ "$mode" = "writer_race_db_hash_during_verify" ] || [ "$mode" = "writer_race_with_mixed_same_count_hash_drift" ] || [ "$mode" = "row_count_decreases_with_writer_race" ] || [ "$mode" = "same_count_hash_drift_with_writer_race" ] || [ "$mode" = "writer_race_same_count_hash_drift_only" ] || [ "$mode" = "writer_race_same_count_hash_drift_diff_fails" ] || [ "$mode" = "writer_race_after_db_hash" ]; } && [ "$(current_head)" = "compactcommit" ]; then
-      calls_file="$state_file.postverify-head-calls"
-      calls=0
-      if [ -f "$calls_file" ]; then
-        calls="$(cat "$calls_file")"
-      fi
-      calls=$((calls + 1))
-      printf '%%s\n' "$calls" > "$calls_file"
-      if [ "$mode" = "writer_race_after_db_hash" ] && [ "$calls" -ge 5 ]; then
-        print_cell writercommit
-        exit 0
-      fi
-      if [ "$mode" != "writer_race_after_db_hash" ] && [ "$calls" -ge 2 ]; then
-        print_cell writercommit
-        exit 0
-      fi
+    if [ "$mode" = "final_fence_probe_failure" ] && at_flatten; then
+      printf 'head probe unavailable at the final fence\n' >&2
+      exit 49
     fi
     print_cell "$(current_head)"
     exit 0
@@ -975,50 +1133,10 @@ case "$query" in
       printf 'root commit exploded\n' >&2
       exit 46
     fi
-    print_cell rootcommit
+    print_cell "$R0"
     exit 0
     ;;
   *"DOLT_HASHOF_DB"*)
-    case "$mode" in
-      absorbed_ws_db_hash_drift|absorbed_ws_db_hash_drift_system_table|first_commit_probe_table_db_hash_drift|first_commit_table_nonadditive_diff|first_commit_table_diff_probe_failure|absorbed_ws_plus_first_commit_drift|dropped_ignored_table_db_hash_drift)
-        # Standing uncommitted working-set state absorbed by the flatten's -Am:
-        # the committed root legitimately differs across the flatten while HEAD
-        # never moves and every per-table working-set hash stays stable. The
-        # first_commit_* modes drift the same way because the flatten
-        # first-commits a never-committed table.
-        if [ "$(current_head)" = "compactcommit" ]; then
-          print_cell hash-root-after-absorb
-        else
-          print_cell hash-root-before
-        fi
-        exit 0
-        ;;
-    esac
-    if [ "$mode" = "ignored_table_db_hash_drift" ]; then
-      case "$query" in
-        *"DOLT_HASHOF_DB('HEAD')"*)
-          # Committed root: stable across the flatten (no versioned change).
-          print_cell "$(current_hash)"
-          ;;
-        *)
-          # Bare working-set hash: drifts between preflight and postflight
-          # because the ignored table churns, with no commit and no HEAD move.
-          calls_file="$state_file.bare-db-hash-calls"
-          calls=0
-          if [ -f "$calls_file" ]; then
-            calls="$(cat "$calls_file")"
-          fi
-          calls=$((calls + 1))
-          printf '%%s\n' "$calls" > "$calls_file"
-          if [ "$calls" -gt 1 ]; then
-            print_cell hash-workingset-drift
-          else
-            print_cell hash-workingset-base
-          fi
-          ;;
-      esac
-      exit 0
-    fi
     if [ "$mode" = "db_hash_failure" ]; then
       printf 'db hash exploded\n' >&2
       exit 48
@@ -1027,19 +1145,16 @@ case "$query" in
       print_cell ""
       exit 0
     fi
-    if [ "$mode" = "db_hash_empty_after_flatten" ] && [ "$(current_head)" = "compactcommit" ]; then
-      print_cell ""
-      exit 0
+    # content_db_hash_mismatch: the diff between the pre-reset head and the
+    # flatten commit names no table, yet their value hashes differ.
+    if [ "$mode" = "content_db_hash_mismatch" ]; then
+      case "$db" in
+        */compactcommit*)
+          print_cell hash-after-mismatch
+          exit 0
+          ;;
+      esac
     fi
-    if { [ "$mode" = "writer_race_after_postverify_before_db_hash" ] || [ "$mode" = "writer_race_db_hash_empty_pre_probe" ]; } && [ "$(current_head)" = "compactcommit" ]; then
-      set_head writercommit
-      set_hash hash-after-writer
-      print_cell hash-after-writer
-      exit 0
-    fi
-    # row_count_gain_with_stable_hashes models the narrow probe-ordering race
-    # where the preflight row count is stale but the preflight value hashes
-    # already match the post-flatten values.
     print_cell "$(current_hash)"
     exit 0
     ;;
@@ -1048,26 +1163,10 @@ case "$query" in
       print_cell ""
       exit 0
     fi
-    if [ "$mode" = "table_hash_empty_after_flatten" ] && [ "$(current_head)" = "compactcommit" ]; then
-      print_cell ""
-      exit 0
-    fi
-    if { [ "$mode" = "row_count_and_hash_diverges" ] || [ "$mode" = "same_table_replacement_with_row_gain" ] || [ "$mode" = "mixed_row_count_gain_and_same_count_hash_drift" ] || [ "$mode" = "writer_race_before_flatten" ] || [ "$mode" = "remote_writer_race_before_flatten" ] || [ "$mode" = "writer_race_during_verify" ] || [ "$mode" = "writer_race_with_mixed_same_count_hash_drift" ] || [ "$mode" = "row_count_decreases_with_writer_race" ] || [ "$mode" = "row_count_decreases_with_hash_change" ] || [ "$mode" = "same_count_hash_drift_with_writer_race" ]; } && [ "$(current_head)" = "compactcommit" ]; then
-      print_cell hash-beads-after-writer
-      exit 0
-    fi
-    if { [ "$mode" = "same_row_count_writer" ] || [ "$mode" = "writer_race_same_count_hash_drift_only" ] || [ "$mode" = "writer_race_same_count_hash_drift_diff_fails" ]; } && [ "$(current_head)" = "compactcommit" ]; then
-      print_cell hash-beads-after-writer
-      exit 0
-    fi
     print_cell hash-beads-before
     exit 0
     ;;
   *"DOLT_HASHOF_TABLE('notes')"*)
-    if { [ "$mode" = "mixed_row_count_gain_and_same_count_hash_drift" ] || [ "$mode" = "writer_race_with_mixed_same_count_hash_drift" ] || [ "$mode" = "same_count_hash_drift_then_probe_failure" ] || [ "$mode" = "probe_failure_then_same_count_hash_drift" ]; } && [ "$(current_head)" = "compactcommit" ]; then
-      print_cell hash-notes-after-writer
-      exit 0
-    fi
     print_cell hash-notes-before
     exit 0
     ;;
@@ -1076,19 +1175,14 @@ case "$query" in
     exit 0
     ;;
   *"DOLT_HASHOF_TABLE('wisps')"*)
-    if { [ "$mode" = "ignored_table_drift" ] || [ "$mode" = "ignored_committed_table_drift" ]; } && [ "$(current_head)" = "compactcommit" ]; then
-      print_cell hash-wisps-after-churn
-      exit 0
-    fi
     print_cell hash-wisps-before
     exit 0
     ;;
   *"SELECT pattern FROM dolt_ignore WHERE ignored"*)
     # ignored_committed_table_drift: wisps was force-inlined into HEAD by a
-    # dolt#11131 heal but is still dolt_ignore'd — the fix must detect this and
-    # exclude wisps from flatten verification (#3541).
+    # dolt#11131 heal but is still dolt_ignore'd (#3541).
     case "$mode" in
-      ignored_committed_table_drift|dropped_ignored_table_db_hash_drift)
+      ignored_committed_table_drift)
         print_cell wisps
         ;;
       *)
@@ -1135,14 +1229,14 @@ case "$query" in
       printf 'dolt_ignore commit refused\n' >&2
       exit 57
     fi
-    set_head ignorecommit
+    commit_head "$I0"
     exit 0
     ;;
   *"SHOW TABLES AS OF"*|*"information_schema.tables"*)
-    # ignored_table_* modes model the production hq incident: "wisps" is a
+    # ignored_table_drift models the production hq incident: "wisps" is a
     # dolt_ignore'd working-set-only table — visible in information_schema
     # but absent from every commit root, so SHOW TABLES AS OF omits it.
-    if [ "$mode" = "ignored_table_drift" ] || [ "$mode" = "ignored_table_db_hash_drift" ]; then
+    if [ "$mode" = "ignored_table_drift" ]; then
       case "$query" in
         *"SHOW TABLES AS OF"*)
           print_cell beads
@@ -1155,124 +1249,24 @@ case "$query" in
     fi
     # ignored_committed_table_drift models a force-healed store (#3541): wisps
     # was inlined into HEAD by DOLT_ADD('--force',...)+commit, so SHOW TABLES
-    # AS OF HEAD returns it — unlike the normal ignored_table_drift case where
-    # wisps is absent from every commit root. Both queries return wisps here.
-    if [ "$mode" = "ignored_committed_table_drift" ] || [ "$mode" = "dropped_ignored_table_db_hash_drift" ]; then
+    # AS OF HEAD returns it too.
+    if [ "$mode" = "ignored_committed_table_drift" ]; then
       print_cells beads wisps
       exit 0
     fi
-    # first_commit_* modes model the daa incident (2026-08-04): gc's read-only
-    # health probe creates __gc_read_only_probe in the working set and never
-    # commits it, so information_schema returns it but SHOW TABLES AS OF HEAD
-    # does not — and the flatten's -Am first-commits it.
-    case "$mode" in
-      first_commit_probe_table_db_hash_drift|first_commit_table_nonadditive_diff|first_commit_table_diff_probe_failure|absorbed_ws_plus_first_commit_drift)
-        case "$query" in
-          *"SHOW TABLES AS OF"*)
-            print_cell beads
-            ;;
-          *)
-            print_cells beads __gc_read_only_probe
-            ;;
-        esac
-        exit 0
-        ;;
-    esac
     if [ "$mode" = "table_discovery_failure" ]; then
       printf 'information_schema unavailable\n' >&2
-      exit 43
-    fi
-    if [ "$mode" = "post_flatten_table_list_failure" ] && [ "$(current_head)" = "compactcommit" ]; then
-      printf 'information_schema unavailable after flatten\n' >&2
       exit 43
     fi
     if [ "$mode" = "invalid_table_name" ]; then
       print_cell 'bad/name'
       exit 0
     fi
-    if [ "$mode" = "post_flatten_table_appears" ] && [ "$(current_head)" = "compactcommit" ]; then
-      print_cells beads notes
-      exit 0
-    fi
-    if [ "$mode" = "post_flatten_invalid_table_name" ] && [ "$(current_head)" = "compactcommit" ]; then
-      print_cells beads 'bad/name'
-      exit 0
-    fi
     if [ "$mode" = "table_name_clobber" ]; then
       print_cell blocked_issues
       exit 0
     fi
-    if [ "$mode" = "mixed_row_count_gain_and_same_count_hash_drift" ] || [ "$mode" = "writer_race_with_mixed_same_count_hash_drift" ]; then
-      print_cells beads notes
-      exit 0
-    fi
-    if [ "$mode" = "same_count_hash_drift_then_probe_failure" ]; then
-      print_cells notes beads
-      exit 0
-    fi
-    if [ "$mode" = "probe_failure_then_same_count_hash_drift" ]; then
-      print_cells beads notes
-      exit 0
-    fi
     print_cell beads
-    exit 0
-    ;;
-  *"DOLT_DIFF("*"'wisps')"*)
-    # Same ordering requirement as the probe-table arm below: this query's
-    # text also matches the generic "SELECT COUNT(*) FROM" arm, so it must be
-    # dispatched first.
-    # The flatten commit DROPS a dolt_ignore'd table, so its content diff
-    # reports deletions: never added-only, by construction.
-    print_cell 1
-    exit 0
-    ;;
-  *"DOLT_DIFF("*"'__gc_read_only_probe')"*)
-    # Must stay ordered before the generic "SELECT COUNT(*) FROM"*"beads"*
-    # arm below: this query's text also contains "SELECT COUNT(*) FROM" and,
-    # once the table argument is 'beads' (see next arm), also "beads" — case
-    # is first-match-wins, so the DOLT_DIFF arms have to come first or the
-    # generic row-count arm silently swallows them.
-    # Content diff of the table the flatten first-committed. A table absent
-    # from the pre-flatten committed root reports every row as added.
-    case "$mode" in
-      first_commit_probe_table_db_hash_drift|absorbed_ws_plus_first_commit_drift)
-        print_cell 0
-        ;;
-      first_commit_table_nonadditive_diff)
-        print_cell 1
-        ;;
-      first_commit_table_diff_probe_failure)
-        printf 'probe table diff unavailable\n' >&2
-        exit 55
-        ;;
-      *)
-        printf 'unexpected DOLT_DIFF query: %%s\n' "$query" >&2
-        exit 64
-        ;;
-    esac
-    exit 0
-    ;;
-  *"DOLT_DIFF("*"'beads')"*)
-    # Same ordering requirement as the probe-table arm above: this query's
-    # text also matches "SELECT COUNT(*) FROM"*"beads"*, so it must be
-    # dispatched before that generic arm.
-    # Content diff of table "beads" between the pre-flight snapshot HEAD and
-    # the flatten's own commit, used to prove same-count value-hash drift is
-    # a concurrent writer's UPDATE rather than corruption (gastownhall/gascity
-    # same-count-hash-drift defer). A zero count means the flatten commit
-    # itself never touched the table's rows.
-    case "$mode" in
-      writer_race_same_count_hash_drift_only|same_count_hash_drift_with_writer_race)
-        print_cell 0
-        ;;
-      writer_race_same_count_hash_drift_diff_fails)
-        print_cell 1
-        ;;
-      *)
-        printf 'unexpected DOLT_DIFF query: %%s\n' "$query" >&2
-        exit 64
-        ;;
-    esac
     exit 0
     ;;
   *"SELECT COUNT(*) FROM"*"blocked_issues"*)
@@ -1283,15 +1277,7 @@ case "$query" in
     print_cell 10
     exit 0
     ;;
-  *"SELECT COUNT(*) FROM"*"notes"*)
-    print_cell 10
-    exit 0
-    ;;
-  *"SELECT COUNT(*) FROM"*"wisps"*)
-    if { [ "$mode" = "ignored_table_drift" ] || [ "$mode" = "ignored_committed_table_drift" ]; } && [ "$(current_head)" = "compactcommit" ]; then
-      print_cell 11
-      exit 0
-    fi
+  *"SELECT COUNT(*) FROM"*"notes"*|*"SELECT COUNT(*) FROM"*"wisps"*)
     print_cell 10
     exit 0
     ;;
@@ -1300,30 +1286,29 @@ case "$query" in
       printf 'row count exploded\n' >&2
       exit 47
     fi
-    calls=0
-    if [ -n "$count_file" ] && [ -f "$count_file" ]; then
-      calls="$(cat "$count_file")"
-    fi
-    calls=$((calls + 1))
-    if [ -n "$count_file" ]; then
-      printf '%%s\n' "$calls" > "$count_file"
-    fi
-    if { [ "$mode" = "row_count_failure_after_flatten" ] || [ "$mode" = "same_count_hash_drift_then_probe_failure" ] || [ "$mode" = "probe_failure_then_same_count_hash_drift" ]; } && [ "$calls" -gt 1 ]; then
-      printf 'row count exploded after flatten\n' >&2
-      exit 47
-    fi
-    if { [ "$mode" = "row_count_gain_with_stable_hashes" ] || [ "$mode" = "row_count_gain_with_db_hash_drift" ] || [ "$mode" = "row_count_and_hash_diverges" ] || [ "$mode" = "same_table_replacement_with_row_gain" ] || [ "$mode" = "mixed_row_count_gain_and_same_count_hash_drift" ] || [ "$mode" = "writer_race_before_flatten" ] || [ "$mode" = "remote_writer_race_before_flatten" ] || [ "$mode" = "writer_race_during_verify" ] || [ "$mode" = "writer_race_db_hash_during_verify" ] || [ "$mode" = "writer_race_with_mixed_same_count_hash_drift" ]; } && [ "$calls" -gt 1 ]; then
-      print_cell 11
-    elif { [ "$mode" = "row_count_decreases" ] || [ "$mode" = "row_count_decreases_with_writer_race" ] || [ "$mode" = "row_count_decreases_with_hash_change" ]; } && [ "$calls" -gt 1 ]; then
-      print_cell 9
-    else
-      print_cell 10
-    fi
+    print_cell 10
     exit 0
     ;;
   *"DOLT_DIFF_SUMMARY"*)
-    # The committed-root proof's drop probe (ga-1b7c5u): no stub mode drops
-    # a committed table, so nothing is gone. The real-Dolt tests cover drops.
+    if [ -z "$diff_from" ] || [ -z "$diff_to" ] || [ "$diff_from" = "$diff_to" ]; then
+      printf 'DOLT_DIFF_SUMMARY must compare two different commits: %s\n' "$query" >&2
+      exit 65
+    fi
+    case "$mode:$diff_to" in
+      # The flatten commit drops the dolt_ignore'd table a force-healed store
+      # inlined: -Am cannot stage it.
+      ignored_committed_table_drift:compactcommit*)
+        print_cells wisps
+        ;;
+      # A table committed at the pre-flight head is gone at the pre-reset head.
+      dropped_before_reset:checkpointcommit*)
+        print_cells notes
+        ;;
+      # A table the pre-reset head held is missing from the flatten commit.
+      content_table_lost:compactcommit*)
+        print_cells notes
+        ;;
+    esac
     exit 0
     ;;
   *"DOLT_DIFF_STAT"*)
@@ -1331,29 +1316,10 @@ case "$query" in
       printf 'diff stat table discovery unavailable\n' >&2
       exit 43
     fi
-    if [ "$mode" = "absorbed_ws_db_hash_drift" ]; then
-      print_cell beads
-      exit 0
-    fi
-    if [ "$mode" = "absorbed_ws_db_hash_drift_system_table" ]; then
-      print_cell dolt_schemas
-      exit 0
-    fi
-    if [ "$mode" = "dropped_ignored_table_db_hash_drift" ]; then
-      print_cell wisps
-      exit 0
-    fi
-    case "$mode" in
-      first_commit_probe_table_db_hash_drift|first_commit_table_nonadditive_diff|first_commit_table_diff_probe_failure)
-        print_cell __gc_read_only_probe
-        exit 0
-        ;;
-      absorbed_ws_plus_first_commit_drift)
-        print_cells beads __gc_read_only_probe
-        exit 0
-        ;;
-    esac
-    if [ "$mode" = "quarantine_autoclear_confined" ]; then
+    # The legacy quarantine auto-clear proof: DOLT_DIFF_STAT(marker's
+    # preflight head, current HEAD). The seeded markers name the fixture's
+    # initial head, which no flatten proof compares from.
+    if [ "$mode" = "quarantine_autoclear_confined" ] && [ "$diff_from" = "$H0" ]; then
       case "$query" in
         *"rows_deleted"*|*"rows_modified"*)
           print_cell 0
@@ -1364,7 +1330,7 @@ case "$query" in
       esac
       exit 0
     fi
-    if [ "$mode" = "quarantine_autoclear_outside_known_tables" ]; then
+    if [ "$mode" = "quarantine_autoclear_outside_known_tables" ] && [ "$diff_from" = "$H0" ]; then
       case "$query" in
         *"rows_deleted"*"'ghost_table'"*)
           print_cell 1
@@ -1381,7 +1347,7 @@ case "$query" in
       esac
       exit 0
     fi
-    if [ "$mode" = "quarantine_autoclear_content_not_preserved" ]; then
+    if [ "$mode" = "quarantine_autoclear_content_not_preserved" ] && [ "$diff_from" = "$H0" ]; then
       case "$query" in
         *"rows_deleted"*)
           print_cell 0
@@ -1395,35 +1361,50 @@ case "$query" in
       esac
       exit 0
     fi
-    # Writer-race defers require the committed-root proof (ga-1b7c5u): the
-    # drift names the verified table, unless a test names its own tables.
-    # Only for a proof between two different commits: a guard that compared
-    # a commit with itself must not get the answer it wants.
-    ds_from=$(printf '%%s' "$query" | sed -n "s/.*DOLT_DIFF_STAT('\([^']*\)', '\([^']*\)').*/\1/p")
-    ds_to=$(printf '%%s' "$query" | sed -n "s/.*DOLT_DIFF_STAT('\([^']*\)', '\([^']*\)').*/\2/p")
-    if [ -n "${GC_FAKE_DOLT_DIFF_STAT_TABLES:-}" ] || [ "$mode" = "writer_race_during_verify" ] || [ "$mode" = "writer_race_db_hash_empty_pre_probe" ] || [ "$mode" = "writer_race_after_postverify_before_db_hash" ] || [ "$mode" = "writer_race_db_hash_during_verify" ] || [ "$mode" = "remote_writer_race_before_flatten" ] || [ "$mode" = "writer_race_before_flatten" ] || [ "$mode" = "writer_race_same_count_hash_drift_only" ] || [ "$mode" = "row_count_decreases_with_writer_race" ] || [ "$mode" = "same_count_hash_drift_with_writer_race" ]; then
-      if [ -z "$ds_from" ] || [ -z "$ds_to" ] || [ "$ds_from" = "$ds_to" ]; then
-        printf 'DOLT_DIFF_STAT must compare two different commits: %%s\n' "$query" >&2
-        exit 65
-      fi
+    # The content proof, DOLT_DIFF_STAT(P, F): a proof that compared a
+    # commit with itself must not get the answer it wants.
+    if [ -z "$diff_from" ] || [ -z "$diff_to" ] || [ "$diff_from" = "$diff_to" ]; then
+      printf 'DOLT_DIFF_STAT must compare two different commits: %s\n' "$query" >&2
+      exit 65
     fi
-    if [ -n "${GC_FAKE_DOLT_DIFF_STAT_TABLES:-}" ]; then
-      # Word splitting is the point: one cell per listed table.
-      print_cells $GC_FAKE_DOLT_DIFF_STAT_TABLES
-      exit 0
+    if [ "$mode" = "content_diff_failure" ]; then
+      printf 'diff stat unavailable\n' >&2
+      exit 63
     fi
-    case "$mode" in
-      writer_race_during_verify|writer_race_db_hash_empty_pre_probe|writer_race_after_postverify_before_db_hash|writer_race_db_hash_during_verify|remote_writer_race_before_flatten|writer_race_before_flatten|writer_race_same_count_hash_drift_only|row_count_decreases_with_writer_race|same_count_hash_drift_with_writer_race)
-        print_cell beads
-        exit 0
+    case "$query" in
+      *"rows_deleted"*)
+        if [ "$mode" = "content_rows_lost" ]; then
+          print_cell 1
+        else
+          print_cell 0
+        fi
+        ;;
+      *"rows_modified"*)
+        if [ "$mode" = "content_rows_modified" ]; then
+          print_cell 1
+        else
+          print_cell 0
+        fi
+        ;;
+      *)
+        if [ -n "${GC_FAKE_DOLT_DIFF_STAT_TABLES:-}" ]; then
+          # Word splitting is the point: one cell per listed table.
+          print_cells $GC_FAKE_DOLT_DIFF_STAT_TABLES
+        elif [ "$mode" = "ignored_committed_table_drift" ]; then
+          # The dropped dolt_ignore'd table lost every row it held; it is also
+          # on DOLT_DIFF_SUMMARY's dropped list.
+          case "$diff_to" in
+            compactcommit*) print_cells wisps ;;
+          esac
+        elif [ "$content_mode" = 1 ]; then
+          print_cells beads
+        fi
         ;;
     esac
-    printf 'unexpected DOLT_DIFF_STAT query: %%s\n' "$query" >&2
-    exit 64
+    exit 0
     ;;
   *"DOLT_RESET"*)
-    # The restore after a failed flatten: a soft reset with no commit
-    # (the flatten itself soft-resets and then commits).
+    # The restore after a failed flatten: a soft reset with no commit.
     if [[ "$query" == *"--soft"* && "$query" != *"DOLT_COMMIT"* ]]; then
       if [ "$mode" = "commit_failure_after_reset_restore_fails" ]; then
         printf 'restore reset rejected\n' >&2
@@ -1432,44 +1413,17 @@ case "$query" in
       if [ "$mode" = "commit_failure_after_reset_restore_noop" ]; then
         exit 0
       fi
-      set_head headcommit
+      target="${query#*DOLT_RESET(\'--soft\', \'}"
+      target="${target%%\'*}"
+      move_head "$target"
       exit 0
     fi
-    if [ "$mode" = "flatten_failure" ]; then
-      printf 'reset exploded\n' >&2
-      exit 44
-    fi
-    if [ "$mode" = "commit_failure_after_reset" ] || [ "$mode" = "commit_failure_after_reset_restore_fails" ] || [ "$mode" = "commit_failure_after_reset_restore_noop" ]; then
-      set_head rootcommit
-      printf 'commit rejected after reset\n' >&2
-      exit 44
-    fi
-    if [ "$mode" = "commit_failure_after_external_head_advance" ]; then
-      set_head writercommit
-      printf 'commit rejected after external writer advanced HEAD\n' >&2
-      exit 44
-    fi
-    if [ "$mode" = "gc_read_timeout_after_slow_flatten" ]; then
-      sleep 3
-    fi
-    set_head compactcommit
-    if [ "$mode" = "same_row_count_writer" ]; then
-      set_hash hash-after-writer
-    fi
-    if [ "$mode" = "row_count_gain_with_db_hash_drift" ] || [ "$mode" = "same_count_db_hash_drift" ] || [ "$mode" = "row_count_and_hash_diverges" ] || [ "$mode" = "same_table_replacement_with_row_gain" ] || [ "$mode" = "writer_race_db_hash_during_verify" ]; then
-      set_hash hash-after-writer
-    fi
-    exit 0
+    printf 'unexpected DOLT_RESET query: %s\n' "$query" >&2
+    exit 64
     ;;
   *"DOLT_GC"*)
     if [ "$mode" = "remote_gc_failure_once" ]; then
-      calls_file="$state_file.gc-calls"
-      calls=0
-      if [ -f "$calls_file" ]; then
-        calls="$(cat "$calls_file")"
-      fi
-      calls=$((calls + 1))
-      printf '%%s\n' "$calls" > "$calls_file"
+      calls="$(bump "$state_file.gc-calls")"
       if [ "$calls" -eq 1 ]; then
         printf 'gc exploded once\n' >&2
         exit 45
@@ -1525,11 +1479,9 @@ case "$query" in
     exit 0
     ;;
 esac
-printf 'unexpected query: %%s\n' "$query" >&2
+printf 'unexpected query: %s\n' "$query" >&2
 exit 64
-`, shellQuote(logPath)))
-	return logPath
-}
+`
 
 func TestCompactScriptSkipsBelowThresholdWithoutFlattening(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
@@ -1608,6 +1560,27 @@ func TestCompactScriptFlattensAndVerifies(t *testing.T) {
 	for _, want := range []string{"DOLT_RESET", "DOLT_COMMIT", "DOLT_GC"} {
 		if !strings.Contains(log, want) {
 			t.Fatalf("dolt log missing %s:\n%s", want, log)
+		}
+	}
+	// The flatten is certified by its proof (ga-xluyfg.2): the reflog shows
+	// H, K, the base, F; diff(P, F) is empty and the value hashes match.
+	wantProof := "flatten proof: checkpoint=" + compactFakeCheckpointCommit(1) +
+		" pre_reset_head=" + compactFakeCheckpointCommit(1) +
+		" flatten=" + compactFakeFlattenCommit(1) +
+		" sequence=[proven] content=[certified] decision=certified"
+	if !strings.Contains(out, wantProof) {
+		t.Fatalf("output missing the certified flatten proof %q:\n%s", wantProof, out)
+	}
+	for _, want := range []string{
+		"SELECT UNIX_TIMESTAMP(NOW())",
+		"CALL DOLT_COMMIT('-A', '--allow-empty', '-m', 'compaction: checkpoint beads ",
+		"FROM dolt_reflog('main')",
+		"FROM dolt_commit_ancestors WHERE commit_hash IN (",
+		"DOLT_DIFF_SUMMARY('" + compactFakeHeadCommit + "', '" + compactFakeCheckpointCommit(1) + "')",
+		"DOLT_DIFF_STAT('" + compactFakeCheckpointCommit(1) + "', '" + compactFakeFlattenCommit(1) + "')",
+	} {
+		if !strings.Contains(log, want) {
+			t.Fatalf("dolt log missing proof query %q:\n%s", want, log)
 		}
 	}
 }
@@ -1734,22 +1707,30 @@ func TestCompactScriptRefspecOptionShapedOverrideFails(t *testing.T) {
 	}
 }
 
+// An active branch that does not resolve still falls back to main for the
+// remote, with a warning. Since ga-xluyfg.2 the flatten proof reads the
+// branch's reflog by that same name, so an unreadable active branch leaves
+// the sequence unproven: the flatten quarantines and nothing is pushed.
 func TestCompactScriptWarnsWhenActiveBranchFallbacksToMain(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
 	out, err := fixture.run(t, "remote_invalid_active_branch", "GC_DOLT_COMPACT_ALLOW_FEDERATED=1", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if err != nil {
-		t.Fatalf("compact failed after active-branch fallback: %v\n%s", err, out)
-	}
 	if !strings.Contains(out, "WARN: active branch unresolved; falling back to main") {
 		t.Fatalf("output missing active-branch fallback warning:\n%s", out)
 	}
-	data, err := os.ReadFile(fixture.doltLog)
-	if err != nil {
-		t.Fatalf("read dolt log: %v", err)
+	if err == nil {
+		t.Fatalf("an unreadable active branch must leave the flatten unproven:\n%s", out)
 	}
-	log := string(data)
-	if !strings.Contains(log, "CALL DOLT_PUSH('--force', '--set-upstream', 'origin', 'main')") {
-		t.Fatalf("fallback should push main after warning:\n%s", log)
+	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
+	assertCompactMarkerHasEvidence(t, marker,
+		"reason=post-flatten sequence unproven",
+		"flatten_sequence_check=unproven: active branch could not be read",
+	)
+	data, readErr := os.ReadFile(fixture.doltLog)
+	if readErr != nil {
+		t.Fatalf("read dolt log: %v", readErr)
+	}
+	if strings.Contains(string(data), "DOLT_PUSH") {
+		t.Fatalf("an unproven flatten must not be pushed:\n%s", data)
 	}
 }
 
@@ -2173,7 +2154,7 @@ func TestCompactScriptRetriesPendingPushWhenRemoteHeadEqualsCompactedSource(t *t
 	if err != nil {
 		t.Fatalf("read dolt log: %v", err)
 	}
-	if strings.Contains(string(logData), "SELECT COUNT(*) FROM dolt_log WHERE commit_hash = 'headcommit'") {
+	if strings.Contains(string(logData), "SELECT COUNT(*) FROM dolt_log WHERE commit_hash = '"+compactFakeHeadCommit+"'") {
 		t.Fatalf("compacted-source-head retry should not depend on post-flatten local log ancestry:\n%s", logData)
 	}
 	if _, err := os.Stat(pendingPush); !os.IsNotExist(err) {
@@ -2582,7 +2563,7 @@ func TestCompactScriptFailsBeforeFlattenWhenQuarantineMarkerCannotBeWritten(t *t
 		t.Fatalf("write marker-dir blocker: %v", err)
 	}
 
-	out, err := fixture.run(t, "row_count_decreases", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	out, err := fixture.run(t, "content_rows_lost", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
 	if err == nil {
 		t.Fatalf("compact succeeded despite required quarantine marker write failure:\n%s", out)
 	}
@@ -2638,302 +2619,326 @@ func TestCompactScriptFailsOnCommitCountProbeFailure(t *testing.T) {
 	}
 }
 
-func TestCompactScriptAllowsRowCountIncreaseWithStableValueHashes(t *testing.T) {
-	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "row_count_gain_with_stable_hashes", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if err != nil {
-		t.Fatalf("compact should allow row-count increase with stable value hashes: %v\n%s", err, out)
-	}
-	if !strings.Contains(out, "gained rows during flatten") ||
-		!strings.Contains(out, "pending value-hash verification") ||
-		!strings.Contains(out, "row-count increase passed value-hash verification") ||
-		!strings.Contains(out, "full GC allowed") {
-		t.Fatalf("output missing row-count gain verification notices:\n%s", out)
-	}
-	data, err := os.ReadFile(fixture.doltLog)
-	if err != nil {
-		t.Fatalf("read dolt log: %v", err)
-	}
-	if !strings.Contains(string(data), "DOLT_GC") {
-		t.Fatalf("row-count increase with stable value hashes should still run full GC:\n%s", data)
-	}
-}
-
-func TestCompactScriptQuarantinesSameTableRowGainWithValueHashDriftBeforeFullGC(t *testing.T) {
-	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "same_table_replacement_with_row_gain", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if err == nil {
-		t.Fatalf("compact succeeded despite same-table row-count gain with value-hash drift:\n%s", out)
-	}
-	if !strings.Contains(out, "table=beads gained rows during flatten") ||
-		!strings.Contains(out, "value hash changed with row-count increase") ||
-		!strings.Contains(out, "post-flatten INTEGRITY check failed") {
-		t.Fatalf("output missing same-table drift quarantine notices:\n%s", out)
-	}
-	data, err := os.ReadFile(fixture.doltLog)
-	if err != nil {
-		t.Fatalf("read dolt log: %v", err)
-	}
-	log := string(data)
-	if !strings.Contains(log, "DOLT_HASHOF_TABLE('beads')") {
-		t.Fatalf("same-table row-count gain test should probe table value hash:\n%s", log)
-	}
-	if strings.Contains(log, "DOLT_GC") {
-		t.Fatalf("same-table row-count gain with value-hash drift must block full GC:\n%s", log)
-	}
-	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if reason := compactMarkerValue(t, marker, "reason"); reason != "post-flatten table value hash changed with row-count increase" {
-		t.Fatalf("quarantine reason should identify gained-table hash drift, got %q", reason)
-	}
-}
-
-func TestCompactScriptQuarantinesMixedRowGainAndSameCountHashDriftBeforeFullGC(t *testing.T) {
-	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "mixed_row_count_gain_and_same_count_hash_drift", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if err == nil {
-		t.Fatalf("compact succeeded despite mixed row gain and same-count hash drift:\n%s", out)
-	}
-	if !strings.Contains(out, "table=beads gained rows during flatten") {
-		t.Fatalf("output missing row-count gain evidence:\n%s", out)
-	}
-	if !strings.Contains(out, "table=notes value hash changed after flatten without row-count increase") {
-		t.Fatalf("output missing same-count hash drift warning:\n%s", out)
-	}
-	logData, err := os.ReadFile(fixture.doltLog)
-	if err != nil {
-		t.Fatalf("read dolt log: %v", err)
-	}
-	log := string(logData)
-	if !strings.Contains(log, "DOLT_HASHOF_TABLE('beads')") || !strings.Contains(log, "DOLT_HASHOF_TABLE('notes')") {
-		t.Fatalf("mixed drift test should probe table value hashes:\n%s", log)
-	}
-	if strings.Contains(log, "DOLT_GC") {
-		t.Fatalf("mixed row gain and same-count hash drift must block full GC:\n%s", log)
-	}
-	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if reason := compactMarkerValue(t, marker, "reason"); reason != "post-flatten table value hash changed with row-count increase" {
-		t.Fatalf("quarantine reason should identify first table hash drift, got %q", reason)
-	}
-}
-
-func TestCompactScriptQuarantinesMixedSignalsDespiteWriterRace(t *testing.T) {
-	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "writer_race_with_mixed_same_count_hash_drift", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if err == nil {
-		t.Fatalf("compact succeeded despite proven writer plus same-count hash drift:\n%s", out)
-	}
-	if !strings.Contains(out, "writer race detected") {
-		t.Fatalf("output missing proven writer evidence:\n%s", out)
-	}
-	if !strings.Contains(out, "table=beads gained rows during flatten") ||
-		!strings.Contains(out, "table=notes value hash changed after flatten without row-count increase") {
-		t.Fatalf("output missing mixed integrity signals:\n%s", out)
-	}
-	logData, err := os.ReadFile(fixture.doltLog)
-	if err != nil {
-		t.Fatalf("read dolt log: %v", err)
-	}
-	log := string(logData)
-	if strings.Contains(log, "DOLT_GC") {
-		t.Fatalf("mixed hard integrity signals must block full GC despite writer race:\n%s", log)
-	}
-	quarantine := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if _, err := os.Stat(quarantine); err != nil {
-		t.Fatalf("mixed hard integrity signals should write quarantine marker: %v", err)
-	}
-	pendingGC := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-pending-gc", "beads")
-	if _, err := os.Stat(pendingGC); !os.IsNotExist(err) {
-		t.Fatalf("mixed hard integrity signals must not write pending-GC marker; stat=%v", err)
-	}
-}
-
-// assertCompactWriterRaceDeferred encodes the shared expectations for a proven
-// writer-race defer: the gain+drift quarantine is downgraded to a skip, so the
-// run exits 0, logs the defer message, writes NO quarantine marker, and does not
-// run DOLT_GC (GC is left for the next run after the writer settles).
-// assertCompactWriterRaceDeferred checks a writer-race defer and the one
-// decision record it leaves (ga-xluyfg.1).
-func assertCompactWriterRaceDeferred(t *testing.T, fixture compactScriptFixture, out string, err error, expectedDeferMessage, wantPath string) {
+// assertCompactDeferred checks a deferred full GC and the one decision record
+// it leaves (ga-xluyfg.1): exit 0, the defer's own message, no quarantine, a
+// pending-GC marker and no GC this run.
+func assertCompactDeferred(t *testing.T, fixture compactScriptFixture, out string, err error, expectedDeferMessage, wantPath string) {
 	t.Helper()
-	assertCompactWriterRaceDeferredDecisionOnly(t, fixture, out, err, expectedDeferMessage)
+	assertCompactDeferredDecisionOnly(t, fixture, out, err, expectedDeferMessage)
 	assertCompactDeferRecord(t, fixture, out, wantPath)
 }
 
-// assertCompactWriterRaceDeferredDecisionOnly checks the defer itself: exit 0,
-// no quarantine, a pending-GC marker and no GC this run.
-func assertCompactWriterRaceDeferredDecisionOnly(t *testing.T, fixture compactScriptFixture, out string, err error, expectedDeferMessage string) {
+// assertCompactDeferredDecisionOnly checks the defer itself: exit 0, no
+// quarantine, a pending-GC marker and no GC this run.
+func assertCompactDeferredDecisionOnly(t *testing.T, fixture compactScriptFixture, out string, err error, expectedDeferMessage string) {
 	t.Helper()
 	if err != nil {
-		t.Fatalf("writer-race defer must exit 0 (skip, not failure): %v\n%s", err, out)
+		t.Fatalf("a deferred full GC must exit 0 (skip, not failure): %v\n%s", err, out)
 	}
-	if !strings.Contains(out, "writer race detected during flatten") ||
-		!strings.Contains(out, expectedDeferMessage) {
-		t.Fatalf("output missing writer-race defer message:\n%s", out)
+	if !strings.Contains(out, expectedDeferMessage) {
+		t.Fatalf("output missing defer message %q:\n%s", expectedDeferMessage, out)
 	}
 	quarantine := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
 	if _, statErr := os.Stat(quarantine); !os.IsNotExist(statErr) {
-		t.Fatalf("writer-race defer must NOT write a quarantine marker; stat=%v", statErr)
+		t.Fatalf("a deferred full GC must NOT write a quarantine marker; stat=%v\n%s", statErr, out)
 	}
 	pendingGC := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-pending-gc", "beads")
 	if reason := compactMarkerValue(t, pendingGC, "reason"); reason != "writer race during flatten deferred full GC" {
-		t.Fatalf("writer-race defer should record pending-GC retry marker, got reason %q", reason)
+		t.Fatalf("a deferred full GC should record the pending-GC retry marker, got reason %q", reason)
 	}
 	data, readErr := os.ReadFile(fixture.doltLog)
 	if readErr != nil {
 		t.Fatalf("read dolt log: %v", readErr)
 	}
 	if strings.Contains(string(data), "DOLT_GC") {
-		t.Fatalf("writer-race defer must skip GC this run:\n%s", string(data))
+		t.Fatalf("a deferred full GC must skip GC this run:\n%s", string(data))
 	}
 }
 
-// A normal MVCC writer that commits in the residual window between the final
-// stable pre-flight HEAD check and the flatten's reset produces a post-flatten
-// row-count gain + table value-hash drift that is indistinguishable, by value
-// alone, from corruption. Because HEAD captured immediately before the reset
-// differs from the stable pre-flight HEAD, the writer is proven and the run
-// defers instead of writing the blocking quarantine marker.
-func TestCompactScriptDefersWhenWriterCommitsBeforeFlatten(t *testing.T) {
+// compactAddedOnlyDeferMessage is the line the content_added_only defer
+// prints: the flatten commit holds every row of the pre-reset head and only
+// adds rows.
+const compactAddedOnlyDeferMessage = "only adds rows to [beads], written between that head and the reset; deferring full GC, will retry next run"
+
+// A writer commits on top of the checkpoint and writes more rows to the
+// working set before the reset (ga-xluyfg.2). The reflog proves the writer's
+// commit was the head at the reset (P), and DOLT_DIFF_STAT(P, F) shows the
+// flatten commit only adds rows to it: every row P held is in F, so full GC
+// is deferred to a quieter run rather than quarantined.
+func TestCompactScriptDefersWhenWriterAddsRowsBeforeReset(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "writer_race_before_flatten", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if !strings.Contains(out, "table=beads gained rows during flatten") ||
-		!strings.Contains(out, "value hash changed with row-count increase") {
-		t.Fatalf("output missing the ambiguous gain+drift signal that the gate downgrades:\n%s", out)
+	out, err := fixture.run(t, "writer_after_checkpoint", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	if !strings.Contains(out, "pre_reset_head="+compactFakeWriterCommit) ||
+		!strings.Contains(out, "sequence=[proven] content=[added_only: beads] decision=added_only") {
+		t.Fatalf("output missing the proven pre-reset head and the added-only verdict:\n%s", out)
 	}
-	if !strings.Contains(out, "pre_reset_HEAD=writercommit") {
-		t.Fatalf("defer message should report the pre-reset writer HEAD:\n%s", out)
+	assertCompactDeferred(t, fixture, out, err, compactAddedOnlyDeferMessage, "content_added_only")
+	r := readCompactDecisionRecords(t, fixture.cityPath)[0]
+	if r.Checkpoint != compactFakeCheckpointCommit(1) || r.PreResetHeadProven != compactFakeWriterCommit ||
+		r.SequenceCheck != "proven" || r.ContentCheck != "added_only: beads" || r.DriftTables != "beads" {
+		t.Fatalf("defer record should carry the checkpoint, the proven pre-reset head and both proofs: %+v", r)
 	}
-	assertCompactWriterRaceDeferred(t, fixture, out, err, "deferring, will retry next run", "gain_drift_head_proven")
 }
 
-// A writer that commits during/after the post-flatten verify moves HEAD past
-// the flatten's own commit. That difference proves a concurrent writer and the
-// gain+drift quarantine is downgraded to a defer.
-func TestCompactScriptDefersWhenWriterCommitsDuringVerify(t *testing.T) {
+// A writer that commits between preflight and the checkpoint is part of the
+// proven sequence (H, writer, K): the checkpoint holds its rows, so the
+// flatten certifies and full GC runs.
+func TestCompactScriptCertifiesWhenWriterCommitsBeforeCheckpoint(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "writer_race_during_verify", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if !strings.Contains(out, "table=beads gained rows during flatten") ||
-		!strings.Contains(out, "value hash changed with row-count increase") {
-		t.Fatalf("output missing the ambiguous gain+drift signal that the gate downgrades:\n%s", out)
+	out, err := fixture.run(t, "writer_before_checkpoint", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	if err != nil {
+		t.Fatalf("a writer before the checkpoint must not fail compaction: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, "post_verify_HEAD=writercommit") {
-		t.Fatalf("defer message should report HEAD moving past the flatten commit:\n%s", out)
+	if !strings.Contains(out, "pre_reset_head="+compactFakeCheckpointCommit(1)) ||
+		!strings.Contains(out, "decision=certified") {
+		t.Fatalf("output missing the certified verdict against the checkpoint:\n%s", out)
 	}
-	assertCompactWriterRaceDeferred(t, fixture, out, err, "deferring, will retry next run", "gain_drift_head_proven")
+	assertCompactReachedGCWithoutQuarantine(t, fixture)
 }
 
-// The whole-database value hash also drifts when a concurrent writer adds rows.
-// When per-table checks pass but the database hash drifts with a row gain and a
-// writer is proven (HEAD moved past the flatten commit), the database-hash
-// gain+drift quarantine is likewise downgraded to a defer.
-func TestCompactScriptDefersWhenWriterCommitsCausingDatabaseHashDrift(t *testing.T) {
+// The final fence: a certified flatten whose branch has moved on before full
+// GC. The move is a writer's commit on top of the flatten commit, proven a
+// descendant on a fresh reflog read, so full GC is deferred (final_fence).
+func TestCompactScriptFinalFenceDefersWhenWriterCommitsOnTheFlatten(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "writer_race_db_hash_during_verify", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if !strings.Contains(out, "database value hash drift with row-count increase") {
-		t.Fatalf("output missing the database-hash writer-race defer:\n%s", out)
+	out, err := fixture.run(t, "final_fence_descendant", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	if !strings.Contains(out, "decision=certified") ||
+		!strings.Contains(out, "writer race detected during flatten verification") ||
+		!strings.Contains(out, "final_verify_HEAD="+compactFakeDescendantCommit) {
+		t.Fatalf("output missing the final-fence writer race:\n%s", out)
 	}
-	if !strings.Contains(out, "post_verify_HEAD=writercommit") {
-		t.Fatalf("defer message should report HEAD moving past the flatten commit:\n%s", out)
-	}
-	assertCompactWriterRaceDeferred(t, fixture, out, err, "deferring, will retry next run", "db_hash_writer_race")
+	assertCompactDeferred(t, fixture, out, err, "deferring full GC until the next quiet run", "final_fence")
 }
 
-func TestCompactScriptDefersWhenWriterCommitsDuringDatabaseHash(t *testing.T) {
+// The final fence when the HEAD probe itself fails: a failed probe is never
+// counted as quiet, so full GC is deferred.
+func TestCompactScriptFinalFenceDefersWhenHeadProbeFails(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "writer_race_after_postverify_before_db_hash", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if !strings.Contains(out, "database value hash drift") {
-		t.Fatalf("output missing database-hash drift evidence:\n%s", out)
+	out, err := fixture.run(t, "final_fence_probe_failure", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	if !strings.Contains(out, "final_verify_HEAD=<probe failed>") {
+		t.Fatalf("output missing the failed final-fence probe:\n%s", out)
 	}
-	if !strings.Contains(out, "post_db_hash_HEAD=writercommit") {
-		t.Fatalf("defer message should report HEAD moving across the database hash probe:\n%s", out)
-	}
-	assertCompactWriterRaceDeferred(t, fixture, out, err, "deferring, will retry next run", "db_hash_writer_race")
+	assertCompactDeferredDecisionOnly(t, fixture, out, err, "deferring full GC until the next quiet run")
 }
 
-// A writer can commit after the database-hash probes have both completed but
-// immediately before full GC. The final HEAD fence must defer that run when it
-// observes that movement. This is not quiescence — a writer can still commit
-// after the probe — it narrows the window in which full GC starts against a
-// known-active store.
-func TestCompactScriptDefersWhenWriterCommitsAfterDatabaseHashBeforeGC(t *testing.T) {
+// The final fence when the branch has LEFT the flatten commit (reset off it)
+// before full GC: full GC would reclaim the flatten itself, so this
+// quarantines instead of deferring.
+func TestCompactScriptFinalFenceQuarantinesWhenBranchLeavesTheFlatten(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "writer_race_after_db_hash", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if !strings.Contains(out, "writer race detected during flatten verification") ||
-		!strings.Contains(out, "final_verify_HEAD=writercommit") {
-		t.Fatalf("output missing final verification writer-race fence:\n%s", out)
-	}
-	assertCompactWriterRaceDeferred(t, fixture, out, err, "deferring full GC until the next quiet run", "final_fence")
-}
-
-func TestCompactScriptDefersWhenDatabaseHashPreHeadProbeIsEmptyButPostProbeProvesWriter(t *testing.T) {
-	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "writer_race_db_hash_empty_pre_probe", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if !strings.Contains(out, "database value hash drift") {
-		t.Fatalf("output missing database-hash drift evidence:\n%s", out)
-	}
-	if !strings.Contains(out, "pre_db_hash_HEAD=<empty>") ||
-		!strings.Contains(out, "post_db_hash_HEAD=writercommit") {
-		t.Fatalf("defer message should report empty pre-probe HEAD and writer post-probe HEAD:\n%s", out)
-	}
-	assertCompactWriterRaceDeferred(t, fixture, out, err, "deferring, will retry next run", "db_hash_writer_race")
-}
-
-// A concurrent UPDATE that lands during the post-flatten verify leaves the
-// row count unchanged but drifts the table's value hash — the same signal as
-// corruption. HEAD moving past the flatten's own commit proves a writer, and
-// diffing the pre-flight snapshot against the flatten commit shows the
-// flatten itself never touched the table's rows (zero non-added rows), so
-// the drift is entirely the writer's UPDATE. That combination downgrades the
-// same-count-hash-drift quarantine to a defer.
-func TestCompactScriptDefersProvenWriterRaceSameCountHashDrift(t *testing.T) {
-	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "writer_race_same_count_hash_drift_only", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if !strings.Contains(out, "table=beads value hash changed after flatten without row-count increase") {
-		t.Fatalf("output missing the same-count hash-drift signal that the gate downgrades:\n%s", out)
-	}
-	if !strings.Contains(out, "post_verify_HEAD=writercommit") {
-		t.Fatalf("defer message should report HEAD moving past the flatten commit:\n%s", out)
-	}
-	assertCompactWriterRaceDeferred(t, fixture, out, err, "deferring, will retry next run", "same_count_additive")
-}
-
-// Same proven writer race (HEAD moves past the flatten commit) but the
-// preflight-to-flatten diff proof itself fails — the flatten commit shows a
-// removed/modified row for the drifted table, so the drift cannot be
-// attributed entirely to the writer. The defer downgrade must not apply and
-// the run quarantines exactly as an unproven same-count drift would.
-func TestCompactScriptQuarantinesSameCountDriftWhenDiffProofFails(t *testing.T) {
-	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "writer_race_same_count_hash_drift_diff_fails", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	out, err := fixture.run(t, "final_fence_left", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
 	if err == nil {
-		t.Fatalf("compact succeeded despite a failed additive-only diff proof:\n%s", out)
+		t.Fatalf("a branch that left the flatten commit must not succeed:\n%s", out)
 	}
-	if !strings.Contains(out, "table=beads value hash changed after flatten without row-count increase") {
-		t.Fatalf("output missing value-hash drift warning:\n%s", out)
-	}
-	logData, readErr := os.ReadFile(fixture.doltLog)
-	if readErr != nil {
-		t.Fatalf("read dolt log: %v", readErr)
-	}
-	if strings.Contains(string(logData), "DOLT_GC") {
-		t.Fatalf("same-count value-hash drift with a failed diff proof must block full GC:\n%s", logData)
+	if !strings.Contains(out, "decision=certified") ||
+		!strings.Contains(out, "branch moved off the flatten commit") ||
+		!strings.Contains(out, "after the flatten is not a descendant of it") {
+		t.Fatalf("output missing the final-fence quarantine:\n%s", out)
 	}
 	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if _, statErr := os.Stat(marker); statErr != nil {
-		t.Fatalf("failed diff proof should still write quarantine marker: %v", statErr)
+	if reason := compactMarkerValue(t, marker, "reason"); reason != "branch left the flatten commit before full GC" {
+		t.Fatalf("quarantine reason should name the branch leaving the flatten, got %q", reason)
 	}
 	assertCompactMarkerHasEvidence(t, marker,
-		"reason=post-flatten table value hash changed without row-count increase",
-		"integrity_table_drift=table=beads,before_rows=10,after_rows=10,before_hash=hash-beads-before,after_hash=hash-beads-after-writer,category=same_row_count_hash_drift",
-		"flatten_pre_reset_head=headcommit",
-		"flatten_head=compactcommit",
-		"flatten_post_verify_head=writercommit",
-		"decision=preserve_marker_manual_review_required",
+		"flatten_checkpoint="+compactFakeCheckpointCommit(1),
+		"flatten_sequence_check=unproven: reflog entry "+compactFakeStrandCommit+" after the flatten is not a descendant of it",
 	)
+	assertCompactNoGCNoPendingGC(t, fixture)
+}
+
+// assertCompactNoGCNoPendingGC pins the shared tail of every quarantine
+// after a flatten: no full GC ran and no pending-GC marker authorizes one.
+func assertCompactNoGCNoPendingGC(t *testing.T, fixture compactScriptFixture) {
+	t.Helper()
+	data, err := os.ReadFile(fixture.doltLog)
+	if err != nil {
+		t.Fatalf("read dolt log: %v", err)
+	}
+	if strings.Contains(string(data), "DOLT_GC") {
+		t.Fatalf("a quarantined flatten must not run full GC:\n%s", data)
+	}
 	pendingGC := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-pending-gc", "beads")
 	if _, statErr := os.Stat(pendingGC); !os.IsNotExist(statErr) {
-		t.Fatalf("failed diff proof must not write a pending-GC retry marker; stat=%v", statErr)
+		t.Fatalf("a quarantined flatten must not write a pending-GC marker; stat=%v", statErr)
 	}
+}
+
+// Every flatten the proof cannot certify or explain quarantines on its first
+// occurrence (ga-xluyfg.2): a defer would authorize a later full GC without
+// replaying the proof. Each case bends one answer the proof reads.
+func TestCompactScriptFlattenProofQuarantines(t *testing.T) {
+	cases := []struct {
+		name     string
+		mode     string
+		env      []string
+		reason   string
+		sequence string
+		content  string
+	}{
+		{
+			name:     "hashes_unparseable",
+			mode:     "flatten_hashes_unparseable",
+			reason:   "post-flatten sequence unproven",
+			sequence: "flatten_sequence_check=unproven: the checkpoint or flatten commit hash could not be parsed from the flatten invocation (hashes read: 0)",
+		},
+		{
+			name:     "reflog_without_preflight_head",
+			mode:     "reflog_missing_head",
+			reason:   "post-flatten sequence unproven",
+			sequence: "flatten_sequence_check=unproven: pre-flight head " + compactFakeHeadCommit + " is not in the reflog",
+		},
+		{
+			name:     "rewind_to_preflight_head",
+			mode:     "reflog_rewind",
+			reason:   "post-flatten sequence unproven",
+			sequence: "flatten_sequence_check=unproven: the branch returned to the pre-flight head after preflight read it",
+		},
+		{
+			name:     "non_child_before_reset",
+			mode:     "reflog_non_child",
+			reason:   "post-flatten sequence unproven",
+			sequence: "flatten_sequence_check=unproven: reflog entry " + compactFakeStrandCommit + " is not a child of " + compactFakeHeadCommit + " before the reset",
+		},
+		{
+			name:     "no_server_clock",
+			mode:     "clock_failure",
+			reason:   "post-flatten sequence unproven",
+			sequence: "flatten_sequence_check=unproven: no server clock reading from preflight",
+		},
+		{
+			name:     "reflog_read_failure",
+			mode:     "reflog_failure",
+			reason:   "post-flatten sequence unproven",
+			sequence: "flatten_sequence_check=unproven: dolt_reflog read failed",
+		},
+		{
+			name:     "rows_lost",
+			mode:     "content_rows_lost",
+			reason:   "post-flatten content differs from the pre-reset head",
+			sequence: "flatten_sequence_check=proven",
+			content:  "flatten_content_check=unexplained: beads (rows deleted=1 modified=0)",
+		},
+		{
+			name:     "table_missing_from_flatten",
+			mode:     "content_table_lost",
+			reason:   "post-flatten content differs from the pre-reset head",
+			sequence: "flatten_sequence_check=proven",
+			content:  "flatten_content_check=unexplained: notes (missing from the flatten commit)",
+		},
+		{
+			name:     "table_gone_before_reset",
+			mode:     "dropped_before_reset",
+			reason:   "post-flatten content differs from the pre-reset head",
+			sequence: "flatten_sequence_check=proven",
+			content:  "flatten_content_check=unexplained: table(s) committed at the pre-flight head are gone at the pre-reset head: notes",
+		},
+		{
+			name:     "invalid_table_name_in_diff",
+			mode:     "success",
+			env:      []string{"GC_FAKE_DOLT_DIFF_STAT_TABLES=bad/name"},
+			reason:   "post-flatten content differs from the pre-reset head",
+			sequence: "flatten_sequence_check=proven",
+			content:  "flatten_content_check=unexplained: bad%name (invalid name)",
+		},
+		{
+			name:     "content_probe_failure",
+			mode:     "content_diff_failure",
+			reason:   "post-flatten content proof failed",
+			sequence: "flatten_sequence_check=proven",
+			content:  "flatten_content_check=failed: DOLT_DIFF_STAT probe failed",
+		},
+		{
+			name:     "empty_diff_unequal_value_hashes",
+			mode:     "content_db_hash_mismatch",
+			reason:   "post-flatten content proof failed",
+			sequence: "flatten_sequence_check=proven",
+			content:  "flatten_content_check=failed: empty diff but the value hashes of P and F do not read equal",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newCompactScriptFixture(t)
+			out, err := fixture.run(t, tc.mode, append([]string{"GC_DOLT_COMPACT_THRESHOLD_COMMITS=500"}, tc.env...)...)
+			if err == nil {
+				t.Fatalf("compact succeeded despite an unproven or unexplained flatten:\n%s", out)
+			}
+			if !strings.Contains(out, tc.reason+" — quarantine and investigate before GC") {
+				t.Fatalf("output missing the quarantine line for %q:\n%s", tc.reason, out)
+			}
+			marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
+			if reason := compactMarkerValue(t, marker, "reason"); reason != tc.reason {
+				t.Fatalf("quarantine reason = %q, want %q", reason, tc.reason)
+			}
+			want := []string{tc.sequence, "flatten_preflight_head=" + compactFakeHeadCommit, "reset_snapshot_present="}
+			if tc.content != "" {
+				want = append(want, tc.content)
+			}
+			assertCompactMarkerHasEvidence(t, marker, want...)
+			assertCompactNoGCNoPendingGC(t, fixture)
+		})
+	}
+}
+
+// A flatten that rewrites rows of the pre-reset head quarantines, and the
+// marker carries the whole proof: the checkpoint, the pre-reset head the
+// reflog proved, both checks' results and the flatten head.
+func TestCompactScriptQuarantinesFlattenThatModifiesRows(t *testing.T) {
+	fixture := newCompactScriptFixture(t)
+	out, err := fixture.run(t, "content_rows_modified", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	if err == nil {
+		t.Fatalf("compact succeeded despite a flatten that modified rows:\n%s", out)
+	}
+	if strings.Contains(out, "writer race detected") {
+		t.Fatalf("a content difference must not be read as a writer race:\n%s", out)
+	}
+	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
+	assertCompactMarkerHasEvidence(t, marker,
+		"reason=post-flatten content differs from the pre-reset head",
+		"flatten_preflight_head="+compactFakeHeadCommit,
+		"flatten_head="+compactFakeFlattenCommit(1),
+		"flatten_checkpoint="+compactFakeCheckpointCommit(1),
+		"flatten_pre_reset_head_proven="+compactFakeCheckpointCommit(1),
+		"flatten_sequence_check=proven",
+		"flatten_content_check=unexplained: beads (rows deleted=0 modified=1)",
+		"reset_snapshot_present=no",
+		"decision=preserve_marker_manual_review_required",
+	)
+	assertCompactNoGCNoPendingGC(t, fixture)
+}
+
+// E3 on ga-xluyfg: a writer's -Am lands between the flatten's reset and its
+// own commit and commits the reset working set itself, so the flatten's
+// commit finds nothing to commit. The writer's commit, a child of the base,
+// is proven as the flatten and never restored over.
+func TestCompactScriptProvesWriterCommitAsFlattenWhenFlattenCommitFindsNothing(t *testing.T) {
+	fixture := newCompactScriptFixture(t)
+	out, err := fixture.run(t, "flatten_by_writer", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	if err != nil {
+		t.Fatalf("a writer that committed the reset working set must not fail compaction: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "a writer committed the reset working set first") ||
+		!strings.Contains(out, "flatten="+compactFakeWriterCommit) ||
+		!strings.Contains(out, "decision=certified") {
+		t.Fatalf("output missing the writer's commit proven as the flatten:\n%s", out)
+	}
+	if strings.Contains(out, "restoring pre-flatten HEAD") {
+		t.Fatalf("the writer's flatten must never be restored over:\n%s", out)
+	}
+	assertCompactReachedGCWithoutQuarantine(t, fixture)
+}
+
+// A checkpoint at HEAD was left by a run that stopped between its checkpoint
+// and its reset. The flatten absorbs it like any commit, and says so once.
+func TestCompactScriptNamesLeftoverCheckpointAtHead(t *testing.T) {
+	fixture := newCompactScriptFixture(t)
+	out, err := fixture.run(t, "leftover_checkpoint", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	if err != nil {
+		t.Fatalf("a leftover checkpoint must not fail compaction: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "is a checkpoint left by an interrupted compaction run; this flatten absorbs it") {
+		t.Fatalf("output missing the leftover-checkpoint notice:\n%s", out)
+	}
+	assertCompactReachedGCWithoutQuarantine(t, fixture)
 }
 
 func TestCompactScriptRetriesPendingGCAfterWriterRaceDefer(t *testing.T) {
@@ -2946,11 +2951,13 @@ func TestCompactScriptRetriesPendingGCAfterWriterRaceDefer(t *testing.T) {
 		t.Fatalf("write oldgen fixture: %v", err)
 	}
 
-	firstOut, err := fixture.run(t, "writer_race_during_verify", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	assertCompactWriterRaceDeferred(t, fixture, firstOut, err, "deferring, will retry next run", "gain_drift_head_proven")
+	firstOut, err := fixture.run(t, "writer_after_checkpoint", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	assertCompactDeferred(t, fixture, firstOut, err, compactAddedOnlyDeferMessage, "content_added_only")
 	pendingGC := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-pending-gc", "beads")
-	if compactedFrom := compactMarkerValue(t, pendingGC, "compacted_from_head"); compactedFrom != "headcommit" {
-		t.Fatalf("pending-GC marker should preserve compaction source HEAD, got %q", compactedFrom)
+	// The compaction source is the checkpoint's parent from the proven
+	// sequence: K and the writer's commit on top of it exist only locally.
+	if compactedFrom := compactMarkerValue(t, pendingGC, "compacted_from_head"); compactedFrom != compactFakeHeadCommit {
+		t.Fatalf("pending-GC marker should preserve the checkpoint's parent, got %q", compactedFrom)
 	}
 
 	secondOut, err := fixture.run(t, "below_threshold")
@@ -2966,7 +2973,7 @@ func TestCompactScriptRetriesPendingGCAfterWriterRaceDefer(t *testing.T) {
 	}
 	log := string(logData)
 	if strings.Count(log, "DOLT_GC") != 1 {
-		t.Fatalf("writer-race defer should skip GC once, then run full GC on retry:\n%s", log)
+		t.Fatalf("a deferred flatten should skip GC once, then run full GC on retry:\n%s", log)
 	}
 	if strings.Count(log, "DOLT_RESET") != 1 {
 		t.Fatalf("pending-GC retry must not flatten again:\n%s", log)
@@ -2979,33 +2986,38 @@ func TestCompactScriptRetriesPendingGCAfterWriterRaceDefer(t *testing.T) {
 	}
 }
 
+// A writer commits after preflight and before the checkpoint (so it is K's
+// parent, a commit a remote can hold), and more rows land after K: the
+// flatten only adds rows, so full GC is deferred. The remote then advances to
+// that writer commit; the pending-GC retry accepts it as the compacted source
+// and pushes.
 func TestCompactScriptRetriesRemotePendingGCAfterBeforeFlattenWriterRace(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
 
-	firstOut, err := fixture.run(t, "remote_writer_race_before_flatten", "GC_DOLT_COMPACT_ALLOW_FEDERATED=1", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	assertCompactWriterRaceDeferred(t, fixture, firstOut, err, "deferring, will retry next run", "gain_drift_head_proven")
+	firstOut, err := fixture.run(t, "remote_writer_after_checkpoint", "GC_DOLT_COMPACT_ALLOW_FEDERATED=1", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	assertCompactDeferred(t, fixture, firstOut, err, compactAddedOnlyDeferMessage, "content_added_only")
 	pendingGC := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-pending-gc", "beads")
 	marker, err := os.ReadFile(pendingGC)
 	if err != nil {
-		t.Fatalf("writer-race defer should write pending-GC marker: %v", err)
+		t.Fatalf("an added-only defer should write pending-GC marker: %v", err)
 	}
 	for _, want := range []string{
 		"remote=origin",
-		"expected_remote_head=headcommit",
+		"expected_remote_head=" + compactFakeHeadCommit,
 		"expected_remote_head_verified=1",
-		"compacted_from_head=writercommit",
+		"compacted_from_head=" + compactFakeWriterCommit,
 	} {
 		if !strings.Contains(string(marker), want) {
 			t.Fatalf("pending-GC marker missing %q:\n%s", want, marker)
 		}
 	}
 
-	secondOut, err := fixture.run(t, "remote_writer_race_before_flatten", "GC_DOLT_COMPACT_ALLOW_FEDERATED=1", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	secondOut, err := fixture.run(t, "remote_writer_after_checkpoint", "GC_DOLT_COMPACT_ALLOW_FEDERATED=1", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
 	if err != nil {
 		t.Fatalf("pending-GC retry should accept remote writer HEAD as compacted source and push: %v\n%s", err, secondOut)
 	}
 	if !strings.Contains(secondOut, "pending_gc=present") ||
-		!strings.Contains(secondOut, "HEAD=writercommit matches compacted source head") ||
+		!strings.Contains(secondOut, "HEAD="+compactFakeWriterCommit+" matches compacted source head") ||
 		!strings.Contains(secondOut, "pushed compacted main") {
 		t.Fatalf("pending-GC retry missing remote writer-head success evidence:\n%s", secondOut)
 	}
@@ -3026,49 +3038,6 @@ func TestCompactScriptRetriesRemotePendingGCAfterBeforeFlattenWriterRace(t *test
 	pendingPush := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-pending-push", "beads")
 	if _, err := os.Stat(pendingPush); !os.IsNotExist(err) {
 		t.Fatalf("successful pending-GC retry should not leave pending-push marker, stat err=%v", err)
-	}
-}
-
-func TestCompactScriptWriterRaceGateUsesFlagNotReasonText(t *testing.T) {
-	sourcePath := filepath.Join(repoRoot(t), "commands", "compact", "run.sh")
-	data, err := os.ReadFile(sourcePath)
-	if err != nil {
-		t.Fatalf("read compact script: %v", err)
-	}
-	source := string(data)
-	if !strings.Contains(source, "verify_counts_saw_gain_hash_drift=1") {
-		t.Fatalf("writer-race gate needs a dedicated gain+hash-drift flag")
-	}
-	if strings.Contains(source, `verify_counts_failure_reason" = "post-flatten table value hash changed with row-count increase"`) {
-		t.Fatalf("writer-race gate must not depend on the human-readable failure reason")
-	}
-}
-
-// Control: the same gain+drift signal with a STABLE HEAD (no writer proven) is a
-// genuine anomaly and must still write the blocking quarantine marker and fail.
-// This guards against the writer-race gate weakening real-corruption detection.
-func TestCompactScriptStillQuarantinesGainAndHashDriftWithStableHead(t *testing.T) {
-	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "same_table_replacement_with_row_gain", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if err == nil {
-		t.Fatalf("stable-HEAD gain+drift must remain a blocking failure:\n%s", out)
-	}
-	if strings.Contains(out, "writer race detected") {
-		t.Fatalf("stable HEAD must not be misclassified as a writer race:\n%s", out)
-	}
-	if !strings.Contains(out, "post-flatten INTEGRITY check failed") {
-		t.Fatalf("stable-HEAD gain+drift should escalate as an integrity failure:\n%s", out)
-	}
-	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if reason := compactMarkerValue(t, marker, "reason"); reason != "post-flatten table value hash changed with row-count increase" {
-		t.Fatalf("stable-HEAD gain+drift must quarantine with the gain+drift reason, got %q", reason)
-	}
-	data, readErr := os.ReadFile(fixture.doltLog)
-	if readErr != nil {
-		t.Fatalf("read dolt log: %v", readErr)
-	}
-	if strings.Contains(string(data), "DOLT_GC") {
-		t.Fatalf("stable-HEAD gain+drift must block full GC:\n%s", string(data))
 	}
 }
 
@@ -3123,6 +3092,12 @@ func TestCompactScriptExcludesDoltIgnoredCommittedTableFromVerification(t *testi
 		!strings.Contains(out, "wisps") {
 		t.Fatalf("output missing dolt_ignored committed table exclusion notice:\n%s", out)
 	}
+	// -Am cannot stage a dolt_ignore'd table, so the flatten commit drops it
+	// from the committed root (its rows stay in the working set). The content
+	// proof admits that drop on preflight's identification and certifies.
+	if !strings.Contains(out, "content=[certified; dropped dolt_ignore'd: wisps] decision=certified") {
+		t.Fatalf("output missing the certified verdict with the dropped dolt_ignore'd table:\n%s", out)
+	}
 	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
 	if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
 		t.Fatalf("dolt_ignored committed table churn must NOT write a quarantine marker; stat=%v", statErr)
@@ -3148,13 +3123,13 @@ func TestCompactScriptExcludesDoltIgnoredCommittedTableFromVerification(t *testi
 // no HEAD movement and quarantines via the same-count db-hash path.
 func TestCompactScriptPinsDatabaseHashToCommittedRoot(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "ignored_table_db_hash_drift", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	out, err := fixture.run(t, "ignored_table_drift", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
 	if err != nil {
-		t.Fatalf("working-set db hash drift must not fail compaction: %v\n%s", err, out)
+		t.Fatalf("working-set churn must not fail compaction: %v\n%s", err, out)
 	}
 	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
 	if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
-		t.Fatalf("working-set db hash drift must NOT write a quarantine marker; stat=%v", statErr)
+		t.Fatalf("working-set churn must NOT write a quarantine marker; stat=%v", statErr)
 	}
 	data, readErr := os.ReadFile(fixture.doltLog)
 	if readErr != nil {
@@ -3163,230 +3138,11 @@ func TestCompactScriptPinsDatabaseHashToCommittedRoot(t *testing.T) {
 	if !strings.Contains(string(data), "DOLT_HASHOF_DB('HEAD')") {
 		t.Fatalf("database value hash must be pinned to the committed root:\n%s", string(data))
 	}
+	if strings.Contains(string(data), "DOLT_HASHOF_DB()") {
+		t.Fatalf("database value hash must never read the bare working set:\n%s", string(data))
+	}
 	if !strings.Contains(string(data), "DOLT_GC") {
 		t.Fatalf("compact must reach full GC when the committed root is stable:\n%s", string(data))
-	}
-}
-
-// Production incident (hq, 2026-06-12, second mode): a bd writer left one
-// uncommitted cell in a tracked table's working set before the compact ran.
-// Per-table verification compares working-set values, so it passed; but the
-// flatten's -Am committed that standing state, so the committed root at the
-// flatten head differs from the pre-flight HEAD root with no HEAD movement —
-// the database-hash check quarantined a by-design absorption. When per-table
-// verification passed and DOLT_DIFF_STAT(pre-flight head, flatten head) is
-// confined to verified tables, the drift is proven to be absorbed working-set
-// state: defer and retry, exactly like the proven writer-race paths.
-func TestCompactScriptDefersAbsorbedWorkingSetDbHashDrift(t *testing.T) {
-	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "absorbed_ws_db_hash_drift", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if err != nil {
-		t.Fatalf("absorbed working-set drift must defer, not fail: %v\n%s", err, out)
-	}
-	if !strings.Contains(out, "absorbed working-set state") ||
-		!strings.Contains(out, "deferring, will retry next run") {
-		t.Fatalf("output missing absorbed working-set defer message:\n%s", out)
-	}
-	quarantine := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if _, statErr := os.Stat(quarantine); !os.IsNotExist(statErr) {
-		t.Fatalf("absorbed working-set drift must NOT write a quarantine marker; stat=%v", statErr)
-	}
-	pendingGC := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-pending-gc", "beads")
-	if reason := compactMarkerValue(t, pendingGC, "reason"); reason != "writer race during flatten deferred full GC" {
-		t.Fatalf("absorbed working-set defer should record pending-GC retry marker, got reason %q", reason)
-	}
-	data, readErr := os.ReadFile(fixture.doltLog)
-	if readErr != nil {
-		t.Fatalf("read fake dolt log: %v", readErr)
-	}
-	if strings.Contains(string(data), "DOLT_GC") {
-		t.Fatalf("absorbed working-set defer must skip GC this run:\n%s", string(data))
-	}
-}
-
-// The absorbed-working-set proof must stay narrow: a committed-root drift that
-// touches anything OUTSIDE the verified table set (system tables such as
-// dolt_schemas, or a table the preflight never verified) is unexplained and
-// keeps the fail-closed quarantine.
-func TestCompactScriptStillQuarantinesDbHashDriftBeyondVerifiedTables(t *testing.T) {
-	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "absorbed_ws_db_hash_drift_system_table", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if err == nil {
-		t.Fatalf("root drift beyond verified tables must remain a blocking failure:\n%s", out)
-	}
-	if !strings.Contains(out, "value hash changed without row-count increase") {
-		t.Fatalf("output missing same-count db hash drift quarantine notice:\n%s", out)
-	}
-	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if reason := compactMarkerValue(t, marker, "reason"); reason != "post-flatten value hash changed without row-count increase" {
-		t.Fatalf("quarantine reason should identify db hash drift, got %q", reason)
-	}
-	data, readErr := os.ReadFile(fixture.doltLog)
-	if readErr != nil {
-		t.Fatalf("read fake dolt log: %v", readErr)
-	}
-	if strings.Contains(string(data), "DOLT_GC") {
-		t.Fatalf("unexplained db root drift must block full GC:\n%s", string(data))
-	}
-}
-
-// Production incident (hq 2026-08-03, sysadmin 2026-08-04): a store force-healed
-// per #3541/dolt#11131 has dolt_ignore'd tables inlined into the committed root
-// via DOLT_ADD('--force')+commit. preflight_counts correctly drops them from
-// per-table verification, but DOLT_HASHOF_DB('HEAD') still counts them -- and
-// the flatten's DOLT_RESET('--soft', root) un-tracks them while -Am cannot
-// re-stage a dolt_ignore'd table, so the flatten commit DROPS them. The
-// committed root drifts with a stable HEAD, every verified table stays
-// byte-identical, and DOLT_DIFF_STAT names a table whose diff is a deletion --
-// so #5049's added-only proof can never admit it and the database hard-
-// quarantines, blocking compaction and GC indefinitely.
-//
-// The drop is by construction rather than evidence of loss: the rows stay in
-// the working set, which DOLT_GC keeps reachable. Admit it on preflight's own
-// positive identification and take the existing defer path. That converges --
-// the defer leaves the flatten HEAD in place, and that HEAD no longer carries
-// the table, so the next run sees an ordinary never-committed table.
-func TestCompactScriptDefersDroppedDoltIgnoredTableDbHashDrift(t *testing.T) {
-	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "dropped_ignored_table_db_hash_drift", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if err != nil {
-		t.Fatalf("dropped dolt_ignore'd table drift must defer, not fail: %v\n%s", err, out)
-	}
-	if !strings.Contains(out, "dropped dolt_ignore'd table(s) [wisps]") ||
-		!strings.Contains(out, "deferring, will retry next run") {
-		t.Fatalf("output missing dropped dolt_ignore'd table defer message:\n%s", out)
-	}
-	quarantine := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if _, statErr := os.Stat(quarantine); !os.IsNotExist(statErr) {
-		t.Fatalf("dropped dolt_ignore'd table drift must NOT write a quarantine marker; stat=%v", statErr)
-	}
-	pendingGC := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-pending-gc", "beads")
-	if reason := compactMarkerValue(t, pendingGC, "reason"); reason != "writer race during flatten deferred full GC" {
-		t.Fatalf("dropped dolt_ignore'd table defer should record pending-GC retry marker, got reason %q", reason)
-	}
-	data, readErr := os.ReadFile(fixture.doltLog)
-	if readErr != nil {
-		t.Fatalf("read fake dolt log: %v", readErr)
-	}
-	if strings.Contains(string(data), "DOLT_HASHOF_TABLE('wisps')") {
-		t.Fatalf("dolt_ignore'd committed table must not be hash-verified:\n%s", string(data))
-	}
-}
-
-// Production incident (daa, 2026-08-04; hq, 2026-06): gc's read-only health
-// probe creates __gc_read_only_probe in every managed database and never
-// commits it. The flatten's -Am first-commits that table, so the committed
-// root drifts with a stable HEAD and DOLT_DIFF_STAT names a table the
-// preflight deliberately excluded — a systematic one-shot quarantine on the
-// first threshold-crossing flatten of every gc-managed database. A table
-// absent from the pre-flatten committed root cannot lose committed data by
-// being first-committed, so an added-only content diff proves the drift
-// benign: defer, exactly like the other absorbed-state paths.
-func TestCompactScriptDefersFirstCommittedProbeTableDbHashDrift(t *testing.T) {
-	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "first_commit_probe_table_db_hash_drift", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if err != nil {
-		t.Fatalf("first-committed probe table drift must defer, not fail: %v\n%s", err, out)
-	}
-	if !strings.Contains(out, "first-committed unversioned table(s) [__gc_read_only_probe]") ||
-		!strings.Contains(out, "absorbed working-set state") ||
-		!strings.Contains(out, "deferring, will retry next run") {
-		t.Fatalf("output missing first-committed table defer message:\n%s", out)
-	}
-	quarantine := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if _, statErr := os.Stat(quarantine); !os.IsNotExist(statErr) {
-		t.Fatalf("first-committed probe table drift must NOT write a quarantine marker; stat=%v", statErr)
-	}
-	pendingGC := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-pending-gc", "beads")
-	if reason := compactMarkerValue(t, pendingGC, "reason"); reason != "writer race during flatten deferred full GC" {
-		t.Fatalf("first-committed table defer should record pending-GC retry marker, got reason %q", reason)
-	}
-	data, readErr := os.ReadFile(fixture.doltLog)
-	if readErr != nil {
-		t.Fatalf("read fake dolt log: %v", readErr)
-	}
-	if strings.Contains(string(data), "DOLT_GC") {
-		t.Fatalf("first-committed table defer must skip GC this run:\n%s", string(data))
-	}
-}
-
-// The first-committed exemption is only as strong as its added-only proof: a
-// first-committed table whose content diff reports removed/modified rows is
-// unexplained and keeps the fail-closed quarantine.
-func TestCompactScriptQuarantinesFirstCommittedTableWithNonAdditiveDiff(t *testing.T) {
-	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "first_commit_table_nonadditive_diff", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if err == nil {
-		t.Fatalf("non-additive first-commit diff must remain a blocking failure:\n%s", out)
-	}
-	if !strings.Contains(out, "committed-root drift includes unproven table(s)") ||
-		!strings.Contains(out, "__gc_read_only_probe") {
-		t.Fatalf("output must name the unproven first-committed table:\n%s", out)
-	}
-	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if reason := compactMarkerValue(t, marker, "reason"); reason != "post-flatten value hash changed without row-count increase" {
-		t.Fatalf("quarantine reason should identify db hash drift, got %q", reason)
-	}
-	if tables := compactMarkerValue(t, marker, "db_root_drift_stat_tables"); tables != "__gc_read_only_probe" {
-		t.Fatalf("quarantine marker should record the drift table list, got %q", tables)
-	}
-	data, readErr := os.ReadFile(fixture.doltLog)
-	if readErr != nil {
-		t.Fatalf("read fake dolt log: %v", readErr)
-	}
-	if strings.Contains(string(data), "DOLT_GC") {
-		t.Fatalf("unproven first-commit drift must block full GC:\n%s", string(data))
-	}
-}
-
-// A failed content-diff probe proves nothing, so it quarantines — and the
-// probe's own stderr must reach the operator, or the next incident of this
-// class is undiagnosable from the run log alone.
-func TestCompactScriptQuarantinesFirstCommittedTableWhenDiffProbeFails(t *testing.T) {
-	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "first_commit_table_diff_probe_failure", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if err == nil {
-		t.Fatalf("first-commit diff probe failure must remain a blocking failure:\n%s", out)
-	}
-	if !strings.Contains(out, "probe table diff unavailable") {
-		t.Fatalf("output missing the diff probe's stderr:\n%s", out)
-	}
-	if !strings.Contains(out, "committed-root drift includes unproven table(s)") {
-		t.Fatalf("output missing unproven-table diagnosis:\n%s", out)
-	}
-	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if reason := compactMarkerValue(t, marker, "reason"); reason != "post-flatten value hash changed without row-count increase" {
-		t.Fatalf("quarantine reason should identify db hash drift, got %q", reason)
-	}
-	data, readErr := os.ReadFile(fixture.doltLog)
-	if readErr != nil {
-		t.Fatalf("read fake dolt log: %v", readErr)
-	}
-	if strings.Contains(string(data), "DOLT_GC") {
-		t.Fatalf("unprovable first-commit drift must block full GC:\n%s", string(data))
-	}
-}
-
-// The daa incident shape exactly: the committed-root drift covers both tables
-// whose working-set values the preflight verified AND the first-committed
-// probe table. Each table is proven independently, so the run defers.
-func TestCompactScriptDefersMixedVerifiedAndFirstCommittedDrift(t *testing.T) {
-	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "absorbed_ws_plus_first_commit_drift", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if err != nil {
-		t.Fatalf("mixed verified + first-committed drift must defer, not fail: %v\n%s", err, out)
-	}
-	if !strings.Contains(out, "verified table(s) [beads]") ||
-		!strings.Contains(out, "first-committed unversioned table(s) [__gc_read_only_probe]") {
-		t.Fatalf("defer message must distinguish verified from first-committed tables:\n%s", out)
-	}
-	quarantine := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if _, statErr := os.Stat(quarantine); !os.IsNotExist(statErr) {
-		t.Fatalf("mixed proven drift must NOT write a quarantine marker; stat=%v", statErr)
-	}
-	pendingGC := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-pending-gc", "beads")
-	if reason := compactMarkerValue(t, pendingGC, "reason"); reason != "writer race during flatten deferred full GC" {
-		t.Fatalf("mixed proven drift should record pending-GC retry marker, got reason %q", reason)
 	}
 }
 
@@ -3499,233 +3255,24 @@ func TestCompactScriptDryRunSkipsDoltIgnoreVersioning(t *testing.T) {
 	}
 }
 
+// A flatten commit that lost rows the pre-reset head held quarantines before
+// full GC: no writer explains a deleted row (ga-xluyfg.2).
 func TestCompactScriptFailsOnRowCountDecreaseBeforeGC(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "row_count_decreases", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	out, err := fixture.run(t, "content_rows_lost", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
 	if err == nil {
-		t.Fatalf("compact succeeded despite row-count decrease:\n%s", out)
+		t.Fatalf("compact succeeded despite a flatten that lost rows:\n%s", out)
 	}
-	if !strings.Contains(out, "post-flatten INTEGRITY check failed") {
-		t.Fatalf("output missing integrity failure:\n%s", out)
+	if !strings.Contains(out, "post-flatten content differs from the pre-reset head — quarantine and investigate before GC") ||
+		!strings.Contains(out, "content=[unexplained: beads (rows deleted=1 modified=0)]") {
+		t.Fatalf("output missing the lost-rows quarantine:\n%s", out)
 	}
-	if !strings.Contains(out, "row counts decreased; investigate before re-running") {
-		t.Fatalf("integrity failure missing investigation guidance:\n%s", out)
-	}
-	data, err := os.ReadFile(fixture.doltLog)
-	if err != nil {
-		t.Fatalf("read dolt log: %v", err)
-	}
-	if strings.Contains(string(data), "DOLT_GC") {
-		t.Fatalf("row-count decrease must not run full GC:\n%s", data)
-	}
+	assertCompactNoGCNoPendingGC(t, fixture)
 	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if _, err := os.Stat(marker); err != nil {
-		t.Fatalf("row-count decrease should write quarantine marker: %v", err)
+	if reason := compactMarkerValue(t, marker, "reason"); reason != "post-flatten content differs from the pre-reset head" {
+		t.Fatalf("quarantine reason should identify the content difference, got %q", reason)
 	}
-}
-
-func TestCompactScriptReportsPostFlattenRowCountProbeFailureSeparately(t *testing.T) {
-	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "row_count_failure_after_flatten", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if err == nil {
-		t.Fatalf("compact succeeded despite post-flatten row count probe failure:\n%s", out)
-	}
-	if !strings.Contains(out, "post-flatten row count probe failed") {
-		t.Fatalf("output missing post-flatten row-count probe failure:\n%s", out)
-	}
-	if strings.Contains(out, "row counts decreased; investigate before re-running") {
-		t.Fatalf("probe failure must not be reported as a row-count decrease:\n%s", out)
-	}
-	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if reason := compactMarkerValue(t, marker, "reason"); reason != "post-flatten row count probe failed" {
-		t.Fatalf("quarantine reason should identify probe failure, got %q", reason)
-	}
-}
-
-func TestCompactScriptQuarantinesPostFlattenTableListDriftBeforeFullGC(t *testing.T) {
-	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "post_flatten_table_appears", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if err == nil {
-		t.Fatalf("compact succeeded despite a new table appearing after preflight:\n%s", out)
-	}
-	if !strings.Contains(out, "table=notes appeared after pre-flight snapshot") ||
-		!strings.Contains(out, "post-flatten table list changed") {
-		t.Fatalf("output missing post-flatten table-list drift quarantine:\n%s", out)
-	}
-	logData, err := os.ReadFile(fixture.doltLog)
-	if err != nil {
-		t.Fatalf("read dolt log: %v", err)
-	}
-	if strings.Contains(string(logData), "DOLT_GC") {
-		t.Fatalf("post-flatten table-list drift must block full GC:\n%s", logData)
-	}
-	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if reason := compactMarkerValue(t, marker, "reason"); reason != "post-flatten table list changed" {
-		t.Fatalf("quarantine reason should identify table-list drift, got %q", reason)
-	}
-}
-
-func TestCompactScriptReportsPostFlattenTableListProbeFailureSeparately(t *testing.T) {
-	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "post_flatten_table_list_failure", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if err == nil {
-		t.Fatalf("compact succeeded despite post-flatten table-list probe failure:\n%s", out)
-	}
-	if !strings.Contains(out, "post-flatten table list probe failed") ||
-		!strings.Contains(out, "information_schema unavailable after flatten") {
-		t.Fatalf("output missing post-flatten table-list probe failure:\n%s", out)
-	}
-	logData, err := os.ReadFile(fixture.doltLog)
-	if err != nil {
-		t.Fatalf("read dolt log: %v", err)
-	}
-	if strings.Contains(string(logData), "DOLT_GC") {
-		t.Fatalf("post-flatten table-list probe failure must block full GC:\n%s", logData)
-	}
-	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if reason := compactMarkerValue(t, marker, "reason"); reason != "post-flatten table list probe failed" {
-		t.Fatalf("quarantine reason should identify table-list probe failure, got %q", reason)
-	}
-}
-
-func TestCompactScriptQuarantinesPostFlattenInvalidTableNameBeforeFullGC(t *testing.T) {
-	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "post_flatten_invalid_table_name", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if err == nil {
-		t.Fatalf("compact succeeded despite an invalid table name after preflight:\n%s", out)
-	}
-	if !strings.Contains(out, "invalid table name after flatten table=bad/name") ||
-		!strings.Contains(out, "post-flatten table list changed") {
-		t.Fatalf("output missing post-flatten invalid-table-name quarantine:\n%s", out)
-	}
-	logData, err := os.ReadFile(fixture.doltLog)
-	if err != nil {
-		t.Fatalf("read dolt log: %v", err)
-	}
-	if strings.Contains(string(logData), "DOLT_GC") {
-		t.Fatalf("post-flatten invalid table name must block full GC:\n%s", logData)
-	}
-	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if reason := compactMarkerValue(t, marker, "reason"); reason != "post-flatten table list changed" {
-		t.Fatalf("quarantine reason should identify table-list drift, got %q", reason)
-	}
-}
-
-func TestCompactScriptPreservesRowGainReasonForDatabaseHashDrift(t *testing.T) {
-	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "row_count_gain_with_db_hash_drift", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if err == nil {
-		t.Fatalf("compact succeeded despite database value-hash drift after row-count gain:\n%s", out)
-	}
-	if !strings.Contains(out, "gained rows during flatten") ||
-		!strings.Contains(out, "value hash changed with row-count increase") {
-		t.Fatalf("output missing row-count-gain database hash drift reason:\n%s", out)
-	}
-	logData, err := os.ReadFile(fixture.doltLog)
-	if err != nil {
-		t.Fatalf("read dolt log: %v", err)
-	}
-	if strings.Contains(string(logData), "DOLT_GC") {
-		t.Fatalf("database hash drift after row-count gain must block full GC:\n%s", logData)
-	}
-	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if reason := compactMarkerValue(t, marker, "reason"); reason != "post-flatten value hash changed with row-count increase" {
-		t.Fatalf("quarantine reason should identify DB hash drift after row-count gain, got %q", reason)
-	}
-}
-
-func TestCompactScriptPreservesNoGainReasonForDatabaseHashDrift(t *testing.T) {
-	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "same_count_db_hash_drift", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if err == nil {
-		t.Fatalf("compact succeeded despite database value-hash drift without row-count gain:\n%s", out)
-	}
-	if !strings.Contains(out, "value hash changed without row-count increase") {
-		t.Fatalf("output missing no-gain database hash drift reason:\n%s", out)
-	}
-	logData, err := os.ReadFile(fixture.doltLog)
-	if err != nil {
-		t.Fatalf("read dolt log: %v", err)
-	}
-	if strings.Contains(string(logData), "DOLT_GC") {
-		t.Fatalf("database hash drift without row-count gain must block full GC:\n%s", logData)
-	}
-	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if reason := compactMarkerValue(t, marker, "reason"); reason != "post-flatten value hash changed without row-count increase" {
-		t.Fatalf("quarantine reason should identify DB hash drift without row-count gain, got %q", reason)
-	}
-}
-
-func TestCompactScriptPreservesPrimaryIntegrityReasonBeforeLaterProbeFailure(t *testing.T) {
-	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "same_count_hash_drift_then_probe_failure", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if err == nil {
-		t.Fatalf("compact succeeded despite same-count hash drift and later probe failure:\n%s", out)
-	}
-	if !strings.Contains(out, "table=notes value hash changed after flatten without row-count increase") {
-		t.Fatalf("output missing primary hash-drift warning:\n%s", out)
-	}
-	if !strings.Contains(out, "post-flatten row count failed for table=beads") {
-		t.Fatalf("output missing later probe failure:\n%s", out)
-	}
-	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if reason := compactMarkerValue(t, marker, "reason"); reason != "post-flatten table value hash changed without row-count increase" {
-		t.Fatalf("quarantine reason should preserve primary integrity failure, got %q", reason)
-	}
-}
-
-func TestCompactScriptIntegrityReasonOutranksEarlierProbeFailure(t *testing.T) {
-	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "probe_failure_then_same_count_hash_drift", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if err == nil {
-		t.Fatalf("compact succeeded despite probe failure and later hash drift:\n%s", out)
-	}
-	if !strings.Contains(out, "post-flatten row count failed for table=beads") {
-		t.Fatalf("output missing initial probe failure:\n%s", out)
-	}
-	if !strings.Contains(out, "table=notes value hash changed after flatten without row-count increase") {
-		t.Fatalf("output missing later hash-drift warning:\n%s", out)
-	}
-	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if reason := compactMarkerValue(t, marker, "reason"); reason != "post-flatten table value hash changed without row-count increase" {
-		t.Fatalf("quarantine reason should prefer integrity failure over earlier probe failure, got %q", reason)
-	}
-}
-
-func TestCompactScriptQuarantinesSameRowCountWriterBeforeFullGC(t *testing.T) {
-	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "same_row_count_writer", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if err == nil {
-		t.Fatalf("compact succeeded despite same-row-count value-hash drift:\n%s", out)
-	}
-	if !strings.Contains(out, "value hash changed after flatten") {
-		t.Fatalf("output missing value-hash drift warning:\n%s", out)
-	}
-	logData, err := os.ReadFile(fixture.doltLog)
-	if err != nil {
-		t.Fatalf("read dolt log: %v", err)
-	}
-	log := string(logData)
-	if !strings.Contains(log, "DOLT_HASHOF_DB") {
-		t.Fatalf("same-row-count writer test should probe database value hash:\n%s", log)
-	}
-	if strings.Contains(log, "DOLT_GC") {
-		t.Fatalf("same-row-count value-hash drift must block full GC:\n%s", log)
-	}
-	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if _, err := os.Stat(marker); err != nil {
-		t.Fatalf("same-row-count value-hash drift should write quarantine marker: %v", err)
-	}
-	assertCompactMarkerHasEvidence(t, marker,
-		"reason=post-flatten table value hash changed without row-count increase",
-		"integrity_table_drift=table=beads,before_rows=10,after_rows=10,before_hash=hash-beads-before,after_hash=hash-beads-after-writer,category=same_row_count_hash_drift",
-		"flatten_preflight_head=headcommit",
-		"flatten_pre_reset_head=headcommit",
-		"flatten_head=compactcommit",
-		"preflight_db_value_hash=hash-before",
-		"decision=preserve_marker_manual_review_required",
-		"clear_decision=clear_only_after_clean_worktree_reachable_server_healthy_bead_queries_and_diff_hash_evidence_proves_no_loss",
-	)
+	assertCompactBeadsQuarantineAlert(t, fixture, "mayor", marker, "compact-quarantine", "post-flatten content differs from the pre-reset head")
 }
 
 func TestCompactScriptFailsOnEmptyPreflightValueHash(t *testing.T) {
@@ -3770,79 +3317,34 @@ func TestCompactScriptFailsOnEmptyPreflightTableValueHash(t *testing.T) {
 	}
 }
 
-func TestCompactScriptQuarantinesEmptyPostflightValueHashBeforeFullGC(t *testing.T) {
-	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "db_hash_empty_after_flatten", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if err == nil {
-		t.Fatalf("compact succeeded despite empty postflight value hash:\n%s", out)
-	}
-	if !strings.Contains(out, "post-flatten value hash probe returned empty value") {
-		t.Fatalf("output missing empty postflight hash failure:\n%s", out)
-	}
-	logData, err := os.ReadFile(fixture.doltLog)
-	if err != nil {
-		t.Fatalf("read dolt log: %v", err)
-	}
-	log := string(logData)
-	if !strings.Contains(log, "DOLT_RESET") {
-		t.Fatalf("postflight hash test should flatten before detecting empty hash:\n%s", log)
-	}
-	if strings.Contains(log, "DOLT_GC") {
-		t.Fatalf("empty postflight hash must block full GC:\n%s", log)
-	}
-	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if _, err := os.Stat(marker); err != nil {
-		t.Fatalf("empty postflight hash should write quarantine marker: %v", err)
-	}
-	assertCompactMarkerHasEvidence(t, marker,
-		"reason=post-flatten value hash probe returned empty value",
-		"flatten_preflight_head=headcommit",
-		"flatten_head=compactcommit",
-		"preflight_db_value_hash=hash-before",
-		"postflight_db_value_hash=",
-		"decision=preserve_marker_manual_review_required",
-	)
-}
-
 func TestCompactScriptDoesNotCarryQuarantineEvidenceAcrossDatabases(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
 	if err := os.MkdirAll(filepath.Join(fixture.dataDir, "zed", ".dolt"), 0o755); err != nil {
 		t.Fatalf("mkdir second dolt db: %v", err)
 	}
 
-	out, err := fixture.run(t, "second_db_post_flatten_head_empty", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	// beads certifies; zed's reflog then reads empty (a restarted server), so
+	// its sequence is unproven. zed's marker must carry zed's own proof, not
+	// beads' proven pre-reset head or content check.
+	out, err := fixture.run(t, "second_db_unproven", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
 	if err == nil {
-		t.Fatalf("compact succeeded despite second database HEAD probe failure:\n%s", out)
+		t.Fatalf("compact succeeded despite the second database's unproven sequence:\n%s", out)
+	}
+	if !strings.Contains(out, "db=beads flatten proof:") || !strings.Contains(out, "decision=certified") {
+		t.Fatalf("the first database should certify:\n%s", out)
 	}
 	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "zed")
-	if got := compactMarkerValue(t, marker, "postflight_db_value_hash"); got != "" {
-		t.Fatalf("second database marker inherited postflight hash %q from the first database", got)
+	if got := compactMarkerValue(t, marker, "flatten_pre_reset_head_proven"); got != "" {
+		t.Fatalf("second database marker inherited a proven pre-reset head %q from the first database", got)
 	}
-}
-
-func TestCompactScriptQuarantinesEmptyPostflightTableValueHashBeforeFullGC(t *testing.T) {
-	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "table_hash_empty_after_flatten", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if err == nil {
-		t.Fatalf("compact succeeded despite empty postflight table value hash:\n%s", out)
+	if got := compactMarkerValue(t, marker, "flatten_content_check"); got != "not run" {
+		t.Fatalf("second database marker content check = %q, want \"not run\" (its own)", got)
 	}
-	if !strings.Contains(out, "post-flatten table value hash returned empty value") {
-		t.Fatalf("output missing empty postflight table hash failure:\n%s", out)
+	if got := compactMarkerValue(t, marker, "flatten_checkpoint"); got != compactFakeCheckpointCommit(2) {
+		t.Fatalf("second database marker checkpoint = %q, want its own %q", got, compactFakeCheckpointCommit(2))
 	}
-	logData, err := os.ReadFile(fixture.doltLog)
-	if err != nil {
-		t.Fatalf("read dolt log: %v", err)
-	}
-	log := string(logData)
-	if !strings.Contains(log, "DOLT_RESET") {
-		t.Fatalf("postflight table hash test should flatten before detecting empty hash:\n%s", log)
-	}
-	if strings.Contains(log, "DOLT_GC") {
-		t.Fatalf("empty postflight table hash must block full GC:\n%s", log)
-	}
-	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if reason := compactMarkerValue(t, marker, "reason"); reason != "post-flatten table value hash probe failed" {
-		t.Fatalf("quarantine reason should identify table hash probe failure, got %q", reason)
+	if got := compactMarkerValue(t, marker, "flatten_sequence_check"); got != "unproven: dolt_reflog is empty" {
+		t.Fatalf("second database marker sequence check = %q", got)
 	}
 }
 
@@ -3919,7 +3421,7 @@ func TestCompactScriptRestoresHeadWhenFlattenCommitFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read fake dolt state: %v", err)
 	}
-	if strings.TrimSpace(string(state)) != "headcommit" {
+	if strings.TrimSpace(string(state)) != compactFakeHeadCommit {
 		t.Fatalf("HEAD not restored, state=%q", state)
 	}
 	logData, err := os.ReadFile(fixture.doltLog)
@@ -3927,7 +3429,7 @@ func TestCompactScriptRestoresHeadWhenFlattenCommitFails(t *testing.T) {
 		t.Fatalf("read dolt log: %v", err)
 	}
 	log := string(logData)
-	if !strings.Contains(log, "DOLT_RESET('--soft', 'headcommit')") {
+	if !strings.Contains(log, "DOLT_RESET('--soft', '"+compactFakeHeadCommit+"')") {
 		t.Fatalf("flatten failure did not restore original HEAD with a soft reset:\n%s", log)
 	}
 	if strings.Contains(log, "DOLT_RESET('--hard'") {
@@ -3954,7 +3456,7 @@ func TestCompactScriptRefusesToRestoreOverExternalHeadAdvance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read fake dolt state: %v", err)
 	}
-	if strings.TrimSpace(string(state)) != "writercommit" {
+	if strings.TrimSpace(string(state)) != compactFakeWriterCommit {
 		t.Fatalf("external writer HEAD was overwritten, state=%q", state)
 	}
 	logData, err := os.ReadFile(fixture.doltLog)
@@ -3962,7 +3464,7 @@ func TestCompactScriptRefusesToRestoreOverExternalHeadAdvance(t *testing.T) {
 		t.Fatalf("read dolt log: %v", err)
 	}
 	log := string(logData)
-	if strings.Contains(log, "DOLT_RESET('--hard'") || strings.Contains(log, "DOLT_RESET('--soft', 'headcommit')") {
+	if strings.Contains(log, "DOLT_RESET('--hard'") || strings.Contains(log, "DOLT_RESET('--soft', '"+compactFakeHeadCommit+"')") {
 		t.Fatalf("flatten failure must not move the branch over external writer HEAD:\n%s", log)
 	}
 	if strings.Contains(log, "DOLT_GC") {
@@ -4345,7 +3847,7 @@ func TestCompactScriptSkipsHealthyBelowThresholdOldgenWithoutPendingMarker(t *te
 
 func TestCompactScriptQuarantineBlocksSecondCycleAfterRowCountDecrease(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
-	firstOut, err := fixture.run(t, "row_count_decreases", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	firstOut, err := fixture.run(t, "content_rows_lost", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
 	if err == nil {
 		t.Fatalf("first compact succeeded despite row-count decrease:\n%s", firstOut)
 	}
@@ -4358,7 +3860,7 @@ func TestCompactScriptQuarantineBlocksSecondCycleAfterRowCountDecrease(t *testin
 	}
 	quarantine := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
 	if !strings.Contains(secondOut, quarantine) ||
-		!strings.Contains(secondOut, "reason=post-flatten row count decreased") {
+		!strings.Contains(secondOut, "reason=post-flatten content differs from the pre-reset head") {
 		t.Fatalf("second compact missing quarantine marker details:\n%s", secondOut)
 	}
 	if !strings.Contains(secondOut, "quarantine recovery: keep marker unless git status is clean") ||
@@ -4376,7 +3878,7 @@ func TestCompactScriptQuarantineBlocksSecondCycleAfterRowCountDecrease(t *testin
 
 func TestCompactScriptQuarantineAlertSuccessConfirmationIsVisible(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
-	firstOut, err := fixture.run(t, "row_count_decreases", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	firstOut, err := fixture.run(t, "content_rows_lost", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
 	if err == nil {
 		t.Fatalf("first compact succeeded despite row-count decrease:\n%s", firstOut)
 	}
@@ -4390,7 +3892,7 @@ func TestCompactScriptQuarantineAlertSuccessConfirmationIsVisible(t *testing.T) 
 
 func TestCompactScriptExistingQuarantineMarkerAlertsOnceAcrossRepeatedCycles(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
-	firstOut, err := fixture.run(t, "row_count_decreases", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	firstOut, err := fixture.run(t, "content_rows_lost", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
 	if err == nil {
 		t.Fatalf("first compact succeeded despite row-count decrease:\n%s", firstOut)
 	}
@@ -4421,47 +3923,60 @@ func TestCompactScriptExistingQuarantineMarkerAlertsOnceAcrossRepeatedCycles(t *
 	}
 }
 
+// seedCompactLegacyRaceClassQuarantine writes the quarantine marker the
+// compactor wrote before ga-xluyfg.2 for one of its four race-class reasons,
+// with the flatten_preflight_head the auto-clear proof reads, and moves the
+// fake branch to that old flatten's commit. No flatten writes these reasons
+// any more; the auto-clear still reads markers left by an older run.
+func seedCompactLegacyRaceClassQuarantine(t *testing.T, fixture compactScriptFixture, reason string) string {
+	t.Helper()
+	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
+	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
+		t.Fatalf("mkdir quarantine dir: %v", err)
+	}
+	oldFlatten := compactFakeFlattenCommit(99)
+	body := "db=beads\n" +
+		"reason=" + reason + "\n" +
+		"created_at=" + time.Now().UTC().Format("2006-01-02T15:04:05Z") + "\n" +
+		"flatten_preflight_head=" + compactFakeHeadCommit + "\n" +
+		"flatten_head=" + oldFlatten + "\n" +
+		"decision=preserve_marker_manual_review_required\n"
+	if err := os.WriteFile(marker, []byte(body), 0o600); err != nil {
+		t.Fatalf("write legacy quarantine marker: %v", err)
+	}
+	if err := os.WriteFile(fixture.stateFile, []byte(oldFlatten+"\n"), 0o644); err != nil {
+		t.Fatalf("move fake branch to the old flatten: %v", err)
+	}
+	return marker
+}
+
 // TestCompactScriptAutoClearsRaceClassQuarantineWhenDriftConfinedToKnownTables
 // covers all four known-false-positive race-class reasons (table/database x
-// gain/no-gain). Cycle 1 runs a genuine fake-dolt scenario that reaches
-// verify_counts and writes a real quarantine marker with authentic
-// flatten_preflight_head/flatten_head fields. Cycle 2 drives the auto-clear
-// gate's DOLT_DIFF_STAT proof to a confined, known-table result: the drift
-// is proven to touch only tables verify_counts already checked, so the
-// marker must be auto-cleared and the same cycle must proceed through a
-// full flatten+GC.
+// gain/no-gain), which only a compactor from before ga-xluyfg.2 wrote: the
+// marker is seeded as it left it. The auto-clear gate's DOLT_DIFF_STAT proof
+// then reads a confined, known-table result: the drift is proven to touch
+// only content-preserved tables, so the marker must be auto-cleared and the
+// same cycle must proceed through a full flatten+GC.
 func TestCompactScriptAutoClearsRaceClassQuarantineWhenDriftConfinedToKnownTables(t *testing.T) {
-	cases := []struct {
-		name       string
-		createMode string
-	}{
-		{"database_no_gain", "same_count_db_hash_drift"},
-		{"database_gain", "row_count_gain_with_db_hash_drift"},
-		{"table_gain", "same_table_replacement_with_row_gain"},
-		{"table_no_gain", "same_count_hash_drift_then_probe_failure"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, reason := range []string{
+		"post-flatten value hash changed without row-count increase",
+		"post-flatten value hash changed with row-count increase",
+		"post-flatten table value hash changed with row-count increase",
+		"post-flatten table value hash changed without row-count increase",
+	} {
+		t.Run(reason, func(t *testing.T) {
 			fixture := newCompactScriptFixture(t)
-			firstOut, err := fixture.run(t, tc.createMode, "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-			if err == nil {
-				t.Fatalf("cycle 1 (%s) should have quarantined, but compact succeeded:\n%s", tc.createMode, firstOut)
-			}
-			marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-			if _, statErr := os.Stat(marker); statErr != nil {
-				t.Fatalf("cycle 1 should have written quarantine marker: %v", statErr)
-			}
-			reasonBefore := compactMarkerValue(t, marker, "reason")
+			marker := seedCompactLegacyRaceClassQuarantine(t, fixture, reason)
 
-			secondOut, err := fixture.run(t, "quarantine_autoclear_confined", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+			out, err := fixture.run(t, "quarantine_autoclear_confined", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
 			if err != nil {
-				t.Fatalf("cycle 2 should auto-clear a quarantine proven confined to known tables (reason=%q): %v\n%s", reasonBefore, err, secondOut)
+				t.Fatalf("auto-clear a quarantine proven confined to known tables (reason=%q): %v\n%s", reason, err, out)
 			}
-			if !strings.Contains(secondOut, "quarantine marker auto-cleared") {
-				t.Fatalf("output missing auto-clear notice:\n%s", secondOut)
+			if !strings.Contains(out, "quarantine marker auto-cleared") {
+				t.Fatalf("output missing auto-clear notice:\n%s", out)
 			}
-			if strings.Contains(secondOut, "integrity quarantine marker exists") {
-				t.Fatalf("auto-clear success must not also print the hard-block existing-quarantine notice:\n%s", secondOut)
+			if strings.Contains(out, "integrity quarantine marker exists") {
+				t.Fatalf("auto-clear success must not also print the hard-block existing-quarantine notice:\n%s", out)
 			}
 			if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
 				t.Fatalf("auto-clear should remove the quarantine marker; stat err=%v", statErr)
@@ -4474,18 +3989,15 @@ func TestCompactScriptAutoClearsRaceClassQuarantineWhenDriftConfinedToKnownTable
 				t.Fatalf("auto-cleared quarantine should let flatten+GC proceed in the same cycle:\n%s", doltLogData)
 			}
 
-			// Creation (cycle 1) and auto-clear (cycle 2) each send exactly
-			// one alert: neither is deduped against the other because the
-			// marker's dedup state is fresh at creation and the marker is
-			// deleted (not re-checked) on auto-clear.
+			// The auto-clear sends exactly one alert and one event.
 			gcLog := readCompactGCLog(t, fixture)
 			mailLines := compactGCLogLinesWithPrefix(gcLog, "gc mail send ")
-			if len(mailLines) != 2 {
-				t.Fatalf("expected 2 cumulative quarantine mail alerts (create + auto-clear), got %d\nlog:\n%s", len(mailLines), gcLog)
+			if len(mailLines) != 1 || !strings.Contains(mailLines[0], "compact-quarantine-autoclear") {
+				t.Fatalf("expected exactly one auto-clear mail alert, got %d\nlog:\n%s", len(mailLines), gcLog)
 			}
 			eventLines := compactGCLogLinesWithPrefix(gcLog, "gc event emit dolt.compact.quarantine")
-			if len(eventLines) != 2 {
-				t.Fatalf("expected 2 cumulative quarantine events (create + auto-clear), got %d\nlog:\n%s", len(eventLines), gcLog)
+			if len(eventLines) != 1 {
+				t.Fatalf("expected exactly one auto-clear quarantine event, got %d\nlog:\n%s", len(eventLines), gcLog)
 			}
 		})
 	}
@@ -4498,14 +4010,7 @@ func TestCompactScriptAutoClearsRaceClassQuarantineWhenDriftConfinedToKnownTable
 // must still be reported.
 func TestCompactScriptQuarantineProbeFailureHardBlocksAutoClear(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
-	firstOut, err := fixture.run(t, "same_count_db_hash_drift", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if err == nil {
-		t.Fatalf("cycle 1 should have quarantined, but compact succeeded:\n%s", firstOut)
-	}
-	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if _, statErr := os.Stat(marker); statErr != nil {
-		t.Fatalf("cycle 1 should have written quarantine marker: %v", statErr)
-	}
+	marker := seedCompactLegacyRaceClassQuarantine(t, fixture, "post-flatten value hash changed without row-count increase")
 	reasonBefore := compactMarkerValue(t, marker, "reason")
 
 	secondOut, err := fixture.run(t, "table_discovery_failure", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
@@ -4544,14 +4049,7 @@ func TestCompactScriptQuarantineProbeFailureHardBlocksAutoClear(t *testing.T) {
 // probe that fails to run.
 func TestCompactScriptQuarantineDriftOutsideKnownTablesHardBlocksAutoClear(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
-	firstOut, err := fixture.run(t, "same_count_db_hash_drift", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if err == nil {
-		t.Fatalf("cycle 1 should have quarantined, but compact succeeded:\n%s", firstOut)
-	}
-	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if _, statErr := os.Stat(marker); statErr != nil {
-		t.Fatalf("cycle 1 should have written quarantine marker: %v", statErr)
-	}
+	marker := seedCompactLegacyRaceClassQuarantine(t, fixture, "post-flatten value hash changed without row-count increase")
 
 	secondOut, err := fixture.run(t, "quarantine_autoclear_outside_known_tables", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
 	if err == nil {
@@ -4587,14 +4085,7 @@ func TestCompactScriptQuarantineDriftOutsideKnownTablesHardBlocksAutoClear(t *te
 // old mechanism.
 func TestCompactScriptHardBlockQuarantineReasonsDoNotAutoClearAndAlert(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
-	firstOut, err := fixture.run(t, "same_count_db_hash_drift", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if err == nil {
-		t.Fatalf("cycle 1 should have quarantined, but compact succeeded:\n%s", firstOut)
-	}
-	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if _, statErr := os.Stat(marker); statErr != nil {
-		t.Fatalf("cycle 1 should have written quarantine marker: %v", statErr)
-	}
+	marker := seedCompactLegacyRaceClassQuarantine(t, fixture, "post-flatten value hash changed without row-count increase")
 	reasonBefore := compactMarkerValue(t, marker, "reason")
 
 	secondOut, err := fixture.run(t, "quarantine_autoclear_content_not_preserved", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
@@ -4634,13 +4125,13 @@ func TestCompactScriptHardBlockQuarantineReasonsDoNotAutoClearAndAlert(t *testin
 // is what keeps these quarantines blocked.
 func TestCompactScriptNonRaceClassQuarantineReasonsNeverAutoClear(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
-	firstOut, err := fixture.run(t, "row_count_decreases", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	firstOut, err := fixture.run(t, "content_rows_lost", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
 	if err == nil {
 		t.Fatalf("cycle 1 should have quarantined, but compact succeeded:\n%s", firstOut)
 	}
 	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
 	reasonBefore := compactMarkerValue(t, marker, "reason")
-	if reasonBefore != "post-flatten row count decreased" {
+	if reasonBefore != "post-flatten content differs from the pre-reset head" {
 		t.Fatalf("expected a non-race-class reason, got %q", reasonBefore)
 	}
 
@@ -4766,7 +4257,7 @@ func TestCompactScriptQuarantineMailFailureIsRetriedNextCycle(t *testing.T) {
 		t.Fatalf("arm mail-failure sentinel: %v", err)
 	}
 
-	firstOut, err := fixture.run(t, "row_count_decreases", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	firstOut, err := fixture.run(t, "content_rows_lost", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
 	if err == nil {
 		t.Fatalf("first compact succeeded despite row-count decrease:\n%s", firstOut)
 	}
@@ -4803,7 +4294,7 @@ func TestCompactScriptUndeliverableQuarantineAlertRecordsWhyInNotifyState(t *tes
 		t.Fatalf("arm mail-failure sentinel: %v", err)
 	}
 
-	firstOut, err := fixture.run(t, "row_count_decreases", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500", "GC_DOLT_COMPACT_ALERT_TO=nobody")
+	firstOut, err := fixture.run(t, "content_rows_lost", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500", "GC_DOLT_COMPACT_ALERT_TO=nobody")
 	if err == nil {
 		t.Fatalf("first compact succeeded despite row-count decrease:\n%s", firstOut)
 	}
@@ -4837,7 +4328,7 @@ func TestCompactScriptUndeliverableQuarantineAlertRecordsWhyInNotifyState(t *tes
 
 func TestCompactScriptQuarantineReasonChangeReMails(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
-	firstOut, err := fixture.run(t, "row_count_decreases", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	firstOut, err := fixture.run(t, "content_rows_lost", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
 	if err == nil {
 		t.Fatalf("first compact succeeded despite row-count decrease:\n%s", firstOut)
 	}
@@ -4873,7 +4364,7 @@ func TestCompactScriptQuarantineReasonChangeReMails(t *testing.T) {
 
 func TestCompactScriptReplacementMarkerWithSameReasonReMails(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
-	firstOut, err := fixture.run(t, "row_count_decreases", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	firstOut, err := fixture.run(t, "content_rows_lost", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
 	if err == nil {
 		t.Fatalf("first compact succeeded despite row-count decrease:\n%s", firstOut)
 	}
@@ -4897,7 +4388,7 @@ func TestCompactScriptUnreadableQuarantineMarkerIsNotClobbered(t *testing.T) {
 		t.Skip("root ignores file mode")
 	}
 	fixture := newCompactScriptFixture(t)
-	firstOut, err := fixture.run(t, "row_count_decreases", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	firstOut, err := fixture.run(t, "content_rows_lost", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
 	if err == nil {
 		t.Fatalf("first compact succeeded despite row-count decrease:\n%s", firstOut)
 	}
@@ -4918,7 +4409,7 @@ func TestCompactScriptUnreadableQuarantineMarkerIsNotClobbered(t *testing.T) {
 		t.Fatalf("restore quarantine marker mode: %v", err)
 	}
 
-	if reason := compactMarkerValue(t, marker, "reason"); reason != "post-flatten row count decreased" {
+	if reason := compactMarkerValue(t, marker, "reason"); reason != "post-flatten content differs from the pre-reset head" {
 		t.Fatalf("unreadable quarantine marker lost its reason: %q", reason)
 	}
 	if createdAt := compactMarkerValue(t, marker, "created_at"); createdAt == "" {
@@ -4928,15 +4419,15 @@ func TestCompactScriptUnreadableQuarantineMarkerIsNotClobbered(t *testing.T) {
 
 func TestCompactScriptFreshQuarantineMarkerAlertsDefaultMayor(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "row_count_decreases", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	out, err := fixture.run(t, "content_rows_lost", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
 	if err == nil {
 		t.Fatalf("compact succeeded despite row-count decrease:\n%s", out)
 	}
 	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if reason := compactMarkerValue(t, marker, "reason"); reason != "post-flatten row count decreased" {
+	if reason := compactMarkerValue(t, marker, "reason"); reason != "post-flatten content differs from the pre-reset head" {
 		t.Fatalf("fresh quarantine marker reason = %q, want row-count decrease", reason)
 	}
-	assertCompactBeadsQuarantineAlert(t, fixture, "mayor", marker, "compact-quarantine", "post-flatten row count decreased")
+	assertCompactBeadsQuarantineAlert(t, fixture, "mayor", marker, "compact-quarantine", "post-flatten content differs from the pre-reset head")
 }
 
 func TestCompactScriptExistingQuarantineMarkerAlertsDefaultMayorBeforeFlattenAndBareGC(t *testing.T) {
@@ -5427,7 +4918,7 @@ func TestCompactScriptGCOnlyFlagReclaimsBelowThresholdWithFullGC(t *testing.T) {
 
 func TestCompactScriptGCOnlyQuarantineRefusalStillReports(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
-	firstOut, err := fixture.run(t, "row_count_decreases", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	firstOut, err := fixture.run(t, "content_rows_lost", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
 	if err == nil {
 		t.Fatalf("first compact succeeded despite row-count decrease:\n%s", firstOut)
 	}
@@ -6743,155 +6234,6 @@ exit 1
 	}
 	if strings.Contains(out, "server unreachable on port 3307 (escalated)") {
 		t.Fatalf("doctor claimed escalation success after escalation failure, output:\n%s", out)
-	}
-}
-
-// A concurrent DELETE proven via HEAD movement produces a row-count decrease
-// plus table-value-hash change. The new verify_counts_saw_decrease_hash_drift
-// flag ensures these are NOT classified as same-count hash drift, so the
-// writer-race defer path fires: exit 0, no quarantine, pending-GC marker written.
-func TestCompactScriptDefersWhenWriterDeletesRows(t *testing.T) {
-	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "row_count_decreases_with_writer_race", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if err != nil {
-		t.Fatalf("concurrent-DELETE defer must exit 0 (skip, not failure): %v\n%s", err, out)
-	}
-	if !strings.Contains(out, "row-count decrease is concurrent-writer DELETE, not corruption") {
-		t.Fatalf("output missing concurrent-DELETE defer message:\n%s", out)
-	}
-	if !strings.Contains(out, "deferring, will retry next run") {
-		t.Fatalf("output missing defer confirmation:\n%s", out)
-	}
-	quarantine := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if _, statErr := os.Stat(quarantine); !os.IsNotExist(statErr) {
-		t.Fatalf("concurrent-DELETE defer must NOT write a quarantine marker; stat=%v", statErr)
-	}
-	pendingGC := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-pending-gc", "beads")
-	if reason := compactMarkerValue(t, pendingGC, "reason"); reason != "writer race during flatten deferred full GC" {
-		t.Fatalf("concurrent-DELETE defer should record pending-GC retry marker, got reason %q", reason)
-	}
-	data, readErr := os.ReadFile(fixture.doltLog)
-	if readErr != nil {
-		t.Fatalf("read dolt log: %v", readErr)
-	}
-	if strings.Contains(string(data), "DOLT_GC") {
-		t.Fatalf("concurrent-DELETE defer must skip GC this run:\n%s", string(data))
-	}
-	assertCompactDeferRecord(t, fixture, out, "decrease_head_proven")
-}
-
-// Every HEAD-proven writer-race defer also needs the committed-root proof: a
-// writer explains values in the verified tables, never a committed table
-// outside them that the flatten commit lost (ga-1b7c5u). With the drift
-// naming such a table, each of these runs must quarantine and skip GC where it
-// used to defer.
-func TestCompactScriptWriterRaceDefersRequireCommittedRootProof(t *testing.T) {
-	for _, mode := range []string{
-		"writer_race_before_flatten",
-		"writer_race_during_verify",
-		"row_count_decreases_with_writer_race",
-		"same_count_hash_drift_with_writer_race",
-		"writer_race_same_count_hash_drift_only",
-		"writer_race_db_hash_during_verify",
-		"writer_race_after_postverify_before_db_hash",
-		"writer_race_db_hash_empty_pre_probe",
-	} {
-		t.Run(mode, func(t *testing.T) {
-			fixture := newCompactScriptFixture(t)
-			out, err := fixture.run(t, mode, "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500",
-				"GC_FAKE_DOLT_DIFF_STAT_TABLES=beads ghost_table")
-			if err == nil {
-				t.Fatalf("a writer-race run whose committed root lost a table outside the verified set must not succeed:\n%s", out)
-			}
-			if !strings.Contains(out, "ghost_table (outside verified set)") {
-				t.Fatalf("output should name the unproven table:\n%s", out)
-			}
-			quarantine := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-			if _, statErr := os.Stat(quarantine); statErr != nil {
-				t.Fatalf("expected a quarantine marker: %v\n%s", statErr, out)
-			}
-			if got := compactMarkerValue(t, quarantine, "committed_root_check"); !strings.Contains(got, "ghost_table (outside verified set)") {
-				t.Fatalf("the quarantine marker must record the unproven table, got committed_root_check=%q\n%s", got, out)
-			}
-			pendingGC := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-pending-gc", "beads")
-			if _, statErr := os.Stat(pendingGC); !os.IsNotExist(statErr) {
-				t.Fatalf("no defer may record a pending-GC retry after a lost table; stat=%v\n%s", statErr, out)
-			}
-			data, readErr := os.ReadFile(fixture.doltLog)
-			if readErr != nil {
-				t.Fatalf("read dolt log: %v", readErr)
-			}
-			if strings.Contains(string(data), "DOLT_GC") {
-				t.Fatalf("GC must not run after a lost table:\n%s", string(data))
-			}
-		})
-	}
-}
-
-// A concurrent UPDATE during the flatten window changes a committed table's
-// value hash while leaving its row count unchanged — the net-zero-row-count
-// churn that dominates the busiest db's workload (ephemeral wisp pour/burn and
-// bead/mail row updates). With a HEAD-proven concurrent writer this is benign
-// writer data, not corruption, and must defer-and-retry rather than quarantine.
-// The stable-HEAD control for the same signature is
-// TestCompactScriptQuarantinesSameRowCountWriterBeforeFullGC.
-func TestCompactScriptDefersWhenWriterCommitsCausingSameCountHashDrift(t *testing.T) {
-	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "same_count_hash_drift_with_writer_race", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if err != nil {
-		t.Fatalf("concurrent-UPDATE same-count defer must exit 0 (skip, not failure): %v\n%s", err, out)
-	}
-	if !strings.Contains(out, "same-count table value hash drift proven additive-only via DOLT_DIFF") {
-		t.Fatalf("output missing concurrent-UPDATE same-count defer message:\n%s", out)
-	}
-	if !strings.Contains(out, "deferring, will retry next run") {
-		t.Fatalf("output missing defer confirmation:\n%s", out)
-	}
-	quarantine := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if _, statErr := os.Stat(quarantine); !os.IsNotExist(statErr) {
-		t.Fatalf("concurrent-UPDATE same-count defer must NOT write a quarantine marker; stat=%v", statErr)
-	}
-	pendingGC := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-pending-gc", "beads")
-	if reason := compactMarkerValue(t, pendingGC, "reason"); reason != "writer race during flatten deferred full GC" {
-		t.Fatalf("concurrent-UPDATE same-count defer should record pending-GC retry marker, got reason %q", reason)
-	}
-	data, readErr := os.ReadFile(fixture.doltLog)
-	if readErr != nil {
-		t.Fatalf("read dolt log: %v", readErr)
-	}
-	if strings.Contains(string(data), "DOLT_GC") {
-		t.Fatalf("concurrent-UPDATE same-count defer must skip GC this run:\n%s", string(data))
-	}
-	assertCompactDeferRecord(t, fixture, out, "same_count_additive")
-}
-
-// Control: a row-count decrease with a STABLE HEAD (no proven concurrent writer)
-// must still quarantine. This guards the defer gate so it cannot fire on
-// unexplained data loss.
-func TestCompactScriptStillQuarantinesRowDecreaseWithStableHead(t *testing.T) {
-	fixture := newCompactScriptFixture(t)
-	// row_count_decreases_with_hash_change: count drops + hash changes, HEAD stays
-	// at compactcommit (no writer proven) — should quarantine, not defer.
-	out, err := fixture.run(t, "row_count_decreases_with_hash_change", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if err == nil {
-		t.Fatalf("stable-HEAD row-decrease must remain a blocking failure:\n%s", out)
-	}
-	if strings.Contains(out, "writer race detected") {
-		t.Fatalf("stable HEAD must not be misclassified as a writer race:\n%s", out)
-	}
-	if !strings.Contains(out, "post-flatten INTEGRITY check failed") {
-		t.Fatalf("stable-HEAD row-decrease should escalate as an integrity failure:\n%s", out)
-	}
-	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	if _, err := os.Stat(marker); err != nil {
-		t.Fatalf("stable-HEAD row-decrease must write quarantine marker: %v", err)
-	}
-	data, readErr := os.ReadFile(fixture.doltLog)
-	if readErr != nil {
-		t.Fatalf("read dolt log: %v", readErr)
-	}
-	if strings.Contains(string(data), "DOLT_GC") {
-		t.Fatalf("stable-HEAD row-decrease must block full GC:\n%s", string(data))
 	}
 }
 
