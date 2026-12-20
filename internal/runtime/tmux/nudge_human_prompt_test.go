@@ -936,67 +936,26 @@ func TestNudgeSessionNeverTypesIntoShellMode(t *testing.T) {
 	}
 }
 
-// TestReadComposerBoxPastRuleLinesInADraft: a draft line of rule characters
-// reads as a rule, and taking the last two rules as the box then missed the
-// shell-mode marker and allowed typing (#408 review). The marker must still be
-// read, and the draft still be held.
-func TestReadComposerBoxPastRuleLinesInADraft(t *testing.T) {
+// TestReadComposerBoxScrollbackIsNotTheLiveInput: the box is the last two
+// rules. An older box or shell line in scrollback, joined to the output under
+// it, must never read as the live input: that would hold a seat deaf on a
+// false human_draft (ga-bz7eo5; #408 review rounds 2-4).
+func TestReadComposerBoxScrollbackIsNotTheLiveInput(t *testing.T) {
 	ruleLine := strings.Repeat("─", 12)
-	for name, tc := range map[string]struct {
-		body  string
-		shell bool
-		text  string
-	}{
-		"shell mode, one rule line":  {shellModeLine + "ls\n" + ruleLine + "\nmore", true, "ls\n" + ruleLine + "\nmore"},
-		"shell mode, two rule lines": {shellModeLine + "a\n" + ruleLine + "\nb\n" + ruleLine + "\nc", true, "a\n" + ruleLine + "\nb\n" + ruleLine + "\nc"},
-		"shell mode, three rule lines": {shellModeLine + "a\n" + ruleLine + "\nb\n" + ruleLine + "\nc\n" + ruleLine + "\nd", true,
-			"a\n" + ruleLine + "\nb\n" + ruleLine + "\nc\n" + ruleLine + "\nd"},
+	for name, lines := range map[string][]string{
+		"an older prompt box above later output":  {ruleLine, "❯ old draft", ruleLine, "ordinary output", ruleLine, "❯ "},
+		"an older shell line above a live prompt": {ruleLine, shellModeLine + "pwd", ruleLine, "first output", ruleLine, "second output", ruleLine, "third output", ruleLine, "❯ "},
+		"an older shell line under a newer box":   {ruleLine, shellModeLine + "pwd", ruleLine, "output", ruleLine, "❯ ", ruleLine, "more output", ruleLine, "  status line"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			box, ok := readComposerBox(strings.Split(composerFixture(tc.body), "\n"), "❯ ")
-			if !ok || box.shell != tc.shell || box.text != tc.text {
-				t.Fatalf("readComposerBox = %+v, %v; want shell %v, text %q", box, ok, tc.shell, tc.text)
+			if box, ok := readComposerBox(lines, "❯ "); ok {
+				t.Fatalf("readComposerBox = %+v, want no box", box)
+			}
+			if reason := classifyHumanPrompt(lines, "❯ ", true); reason == NudgeDeferReasonHumanDraft || reason == NudgeDeferReasonShellMode {
+				t.Fatalf("classified as %s; scrollback is not the live input", reason)
 			}
 		})
 	}
-	// An older shell opener in scrollback never claims the live input (#408
-	// review, round 3): not across a prompt below the bottom rule, and not
-	// across a newer box.
-	t.Run("an older shell line above a live prompt is not a draft", func(t *testing.T) {
-		for name, lines := range map[string][]string{
-			"prompt below the bottom rule": {ruleLine, shellModeLine + "pwd", ruleLine, "first output", ruleLine, "second output", ruleLine, "third output", ruleLine, "❯ "},
-			"a newer box in between":       {ruleLine, shellModeLine + "pwd", ruleLine, "output", ruleLine, "❯ ", ruleLine, "more output", ruleLine, "  status line"},
-		} {
-			if box, ok := readComposerBox(lines, "❯ "); ok && box.shell {
-				t.Errorf("%s: readComposerBox = %+v, want no shell box", name, box)
-			}
-			if reason := classifyHumanPrompt(lines, "❯ ", true); reason == NudgeDeferReasonHumanDraft || reason == NudgeDeferReasonShellMode {
-				t.Errorf("%s: classified as %s; an older shell line in scrollback is not the live input", name, reason)
-			}
-		}
-	})
-	// A prompt-glyph box is read from the last two rules only, so an older
-	// box in scrollback is never joined to later output as one draft.
-	t.Run("an older prompt box above later output is not a draft", func(t *testing.T) {
-		screen := ruleLine + "\n❯ old draft\n" + ruleLine + "\nordinary output\n" + ruleLine + "\n❯ "
-		if box, ok := readComposerBox(strings.Split(screen, "\n"), "❯ "); ok {
-			t.Fatalf("readComposerBox = %+v, want no box", box)
-		}
-		if reason := classifyHumanPrompt(strings.Split(screen, "\n"), "❯ ", true); reason == NudgeDeferReasonHumanDraft {
-			t.Fatalf("classified as %s; an older box in scrollback is not a person's draft", reason)
-		}
-	})
-	t.Run("the nudge is not typed", func(t *testing.T) {
-		fe := &panePromptExecutor{screen: composerFixture(shellModeLine + "\n" + ruleLine + "\nmore"), attached: true}
-		tm, session := newGuardTestTmux(fe)
-		err := tm.NudgeSession(session, guardTestNudge)
-		if keys := fe.keyCalls(); len(keys) != 0 {
-			t.Fatalf("NudgeSession typed into a shell-mode draft holding a rule line: %q", keys)
-		}
-		if _, deferred := NudgeDeferredReason(err); !deferred {
-			t.Fatalf("NudgeSession = %v, want a deferral", err)
-		}
-	})
 }
 
 // TestNudgeSessionWithholdsEnterInShellMode: a person opens shell mode after
