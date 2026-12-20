@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -482,5 +484,143 @@ func TestRecordManagedDoltRecoverDecision_Rotates(t *testing.T) {
 	}
 	if info, err := os.Stat(path + ".1"); err != nil || info.Size() != managedDoltRecoverDecisionsMax {
 		t.Errorf("rotated file: %v, %v; want the old %d bytes", info, err, managedDoltRecoverDecisionsMax)
+	}
+}
+
+func readDecisionLines(t *testing.T, cityPath string) []map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(managedDoltRecoverDecisionsPath(cityPath))
+	if err != nil {
+		t.Fatalf("read decisions: %v", err)
+	}
+	var out []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Fatalf("decision line %q: %v", line, err)
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// Each field on a line is one the writing code observed (ga-do3sk7.2 review):
+// a not_live line carries no wait it never measured, a decline carries the
+// marker's wait, and liveness spells not_live as the decision word does.
+func TestRecoverManagedDolt_DecisionFieldsAreObserved(t *testing.T) {
+	now := time.Date(2026, 12, 18, 10, 42, 8, 0, time.UTC)
+	healthy := managedDoltSQLHealthReport{QueryReady: true, ReadOnly: "false"}
+
+	cityPath := setupRecoveryTestCity(t)
+	pinSlowRecovery(t, now)
+	var ops []string
+	if _, err := recoverManagedDoltProcessWithOps(cityPath, "127.0.0.1", "3306", "root", "warning", 2*time.Second,
+		slowRecoveryOps(&ops, livenessIs(0, managedDoltNotLive), nil, healthy, nil)); err != nil {
+		t.Fatal(err)
+	}
+	line := readDecisionLines(t, cityPath)[0]
+	if _, ok := line["waited_s"]; ok {
+		t.Errorf("not_live line carries waited_s it never measured: %v", line)
+	}
+	if line["liveness"] != "not_live" {
+		t.Errorf("liveness = %v, want not_live", line["liveness"])
+	}
+
+	cityPath = setupRecoveryTestCity(t)
+	path := managedDoltRecoverSlowMarkerPath(cityPath)
+	if err := writeManagedDoltRecoverSlowMarker(path, managedDoltRecoverSlowMarker{PID: 111, FirstUnix: now.Add(-4 * time.Minute).Unix(), LastUnix: now.Add(-time.Minute).Unix(), PIDFirstUnix: now.Add(-4 * time.Minute).Unix()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := recoverManagedDoltProcessWithOps(cityPath, "127.0.0.1", "3306", "root", "warning", 2*time.Second,
+		slowRecoveryOps(&ops, livenessIs(111, managedDoltLive), nil, healthy, nil)); err != nil {
+		t.Fatal(err)
+	}
+	line = readDecisionLines(t, cityPath)[0]
+	if line["decision"] != managedDoltDecisionDeclined || line["waited_s"] != float64(240) || line["pid_waited_s"] != float64(240) {
+		t.Errorf("declined line = %v, want waited_s 240 and pid_waited_s 240", line)
+	}
+}
+
+// A new server that is not the managed pid: the line names the new server as
+// pid and the pid the liveness read found as observed_pid.
+func TestRecoverManagedDolt_NotKeptLineNamesTheObservedPID(t *testing.T) {
+	cityPath := setupRecoveryTestCity(t)
+	pinSlowRecovery(t, time.Date(2026, 12, 18, 10, 42, 8, 0, time.UTC))
+	calls := 0
+	live := func(string) (int, managedDoltLiveness) {
+		calls++
+		if calls == 1 {
+			return 0, managedDoltNotLive
+		}
+		return 333, managedDoltLive
+	}
+	var ops []string
+	_, _ = recoverManagedDoltProcessWithOps(cityPath, "127.0.0.1", "3306", "root", "warning", 2*time.Second,
+		slowRecoveryOps(&ops, live, nil, managedDoltSQLHealthReport{}, errors.New("context deadline exceeded")))
+	lines := readDecisionLines(t, cityPath)
+	last := lines[len(lines)-1]
+	if last["decision"] != managedDoltDecisionNewNotKept || last["pid"] != float64(222) || last["observed_pid"] != float64(333) || last["liveness"] != "live" {
+		t.Errorf("not-kept line = %v, want pid 222, observed_pid 333, liveness live", last)
+	}
+}
+
+// A line cut short (a full disk) does not swallow the next decision.
+func TestRecordManagedDoltRecoverDecision_StartsAfterAPartialLine(t *testing.T) {
+	cityPath := setupRecoveryTestCity(t)
+	pinSlowRecovery(t, time.Date(2026, 12, 20, 6, 0, 0, 0, time.UTC))
+	path := managedDoltRecoverDecisionsPath(cityPath)
+	if err := os.WriteFile(path, []byte(`{"decision":"declined","pid":1`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	recordManagedDoltRecoverDecision(cityPath, managedDoltRecoverDecision{Decision: managedDoltDecisionDeclined, PID: 111, Port: "3306", Liveness: "live"})
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("file = %q, want the partial line and the new one on separate lines", data)
+	}
+	var d managedDoltRecoverDecision
+	if err := json.Unmarshal([]byte(lines[1]), &d); err != nil || d.PID != 111 {
+		t.Errorf("new line %q: %v", lines[1], err)
+	}
+}
+
+// When rotation fails the bound still holds: no append.
+func TestRecordManagedDoltRecoverDecision_RotationFailureDoesNotGrowTheFile(t *testing.T) {
+	cityPath := setupRecoveryTestCity(t)
+	pinSlowRecovery(t, time.Date(2026, 12, 20, 6, 0, 0, 0, time.UTC))
+	path := managedDoltRecoverDecisionsPath(cityPath)
+	if err := os.WriteFile(path, []byte(strings.Repeat("x", managedDoltRecoverDecisionsMax)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(path+".1", "child"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	recordManagedDoltRecoverDecision(cityPath, managedDoltRecoverDecision{Decision: managedDoltDecisionDeclined, PID: 111, Port: "3306", Liveness: "live"})
+	if info, err := os.Stat(path); err != nil || info.Size() != managedDoltRecoverDecisionsMax {
+		t.Errorf("file after a failed rotation: %v, %v; want unchanged at %d bytes", info, err, managedDoltRecoverDecisionsMax)
+	}
+}
+
+// A FIFO at the path is skipped, not opened: opening one with no reader
+// would block recovery while it holds the lifecycle lock.
+func TestRecordManagedDoltRecoverDecision_SkipsANonRegularFile(t *testing.T) {
+	cityPath := setupRecoveryTestCity(t)
+	pinSlowRecovery(t, time.Date(2026, 12, 20, 6, 0, 0, 0, time.UTC))
+	path := managedDoltRecoverDecisionsPath(cityPath)
+	if err := syscall.Mkfifo(path, 0o644); err != nil {
+		t.Skipf("mkfifo: %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		recordManagedDoltRecoverDecision(cityPath, managedDoltRecoverDecision{Decision: managedDoltDecisionDeclined, PID: 111, Port: "3306", Liveness: "live"})
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("recording blocked on a FIFO")
 	}
 }
