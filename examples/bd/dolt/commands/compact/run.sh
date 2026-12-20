@@ -2850,9 +2850,15 @@ in_progress_marker_blocks() {
   # search or read, or an entry at the marker path that is not a readable
   # regular file, may hide a marker (GPT-6.2 Astra on #415). Refused and
   # reported like a stranded marker, never read as absent. A state directory
-  # that does not exist yet holds no marker.
+  # that does not appear to exist is created here: on a fresh city that
+  # succeeds (no marker can exist), while one hidden by an unreadable parent
+  # fails to be created, which refuses.
   _ib_unreadable=""
+  if [ ! -e "$PACK_STATE_DIR" ] && [ ! -L "$PACK_STATE_DIR" ] && ! mkdir -p "$PACK_STATE_DIR" 2>/dev/null; then
+    _ib_unreadable="state directory $PACK_STATE_DIR cannot be looked up or created"
+  fi
   for _ib_d in "$PACK_STATE_DIR" "$in_progress_dir"; do
+    [ -z "$_ib_unreadable" ] || break
     if [ -e "$_ib_d" ] || [ -L "$_ib_d" ]; then
       if [ ! -d "$_ib_d" ] || [ ! -r "$_ib_d" ] || [ ! -x "$_ib_d" ]; then
         _ib_unreadable="directory $_ib_d cannot be read"

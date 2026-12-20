@@ -506,28 +506,44 @@ out, lost its host, could not install the marker that records its verdict, or
 had its flatten call fail (its stderr, the `outcome=` line and
 `compact-decisions.jsonl` say which), and its flatten may be unproven.
 
-To clear it, first make sure the run is over: its `pid` is not running, and
-`SHOW FULL PROCESSLIST` on the server shows no statement still running for
-that database's flatten (`DOLT_RESET` or a `DOLT_COMMIT` carrying the run
-token). Then read `dolt_reflog('<flatten_branch>')`:
+To clear it, first make sure the run and every statement it sent are over.
+Killing the compactor does not kill the `dolt` SQL client it started, so a
+gone `pid` is not enough: no compactor-started `dolt sql` client process may
+still be running (`pgrep -fl 'dolt .* sql'` lists clients; the server is
+`dolt sql-server`), and `SHOW FULL PROCESSLIST` must show no session connected
+to that database by the compactor's user other than your own, whenever it
+started: the flatten opens its connection after the marker is written, and
+the server can keep running a statement after its client has gone. If a
+session remains, `KILL` it (or wait for it to end) before going on. Then read
+`dolt_reflog('<flatten_branch>')` oldest first. Order by the reflog itself,
+which uses the server's clock; never by the marker's `created_at`, which
+uses the compactor's.
 
-1. **The branch never moved to `flatten_base` after the marker's
-   `created_at`**, and the reflog reaches back past that time: nothing was
-   flattened. Remove the marker. Ancestry alone is not enough (a merge can
-   bring the pre-flight head back into a history that holds a flatten), and
-   neither is a reflog that no longer reaches the marker's time: keep the
-   marker and escalate.
-2. **The branch moved to `flatten_base`**: find the pre-reset tip P, the last
-   reflog entry before that move (the checkpoint, whose message is
+1. **The reflog holds this run's checkpoint entry (its message is
+   `flatten_checkpoint_message`), and no entry after it is at
+   `flatten_base` or carries the message
+   `compaction: flatten history (<run_token>)`**: the reset never took
+   effect and nothing was flattened. Remove the marker. If the reflog holds
+   no checkpoint entry, you cannot tell a run that stopped before its
+   checkpoint from a reflog that has dropped it (it keeps only the newest
+   5,000 root updates and is emptied by a server restart): keep the marker
+   and escalate. An entry at `flatten_preflight_head` is not a substitute (a
+   restore after the reset returns there), and neither is ancestry (a merge
+   can bring the pre-flight head back into a history that holds a flatten).
+   This step assumes nobody has moved the branch onto a compactor commit by
+   hand since the run (such a move would add a later entry with the same
+   message); if anyone may have, keep the marker and escalate.
+2. **The branch moved to `flatten_base` after it**: find the pre-reset tip P,
+   the last reflog entry before that move (the checkpoint, whose message is
    `flatten_checkpoint_message`, or a writer commit on top of it), and the
-   commit that took the reset working set, the child of `flatten_base` on the
-   branch (the flatten commit `compaction: flatten history (<run_token>)`, or
-   a writer's commit that got there first). If the branch is at
-   `flatten_base` with no such child (the run died between the reset and the
-   flatten commit), the content is in the working set: commit it, and compare
-   that commit. `DOLT_DIFF_STAT(P, <that commit>)` must show no deleted or
-   modified rows and no table of P missing, and that commit must still be on
-   the branch (`dolt_log`). Otherwise keep the marker and escalate.
+   state that took the reset working set: the child of `flatten_base` on the
+   branch (the flatten commit, or a writer's commit that got there first); if
+   the run restored the branch to `flatten_preflight_head` afterwards (its
+   `outcome=` line says so) or died between the reset and the flatten commit,
+   the working set (`'WORKING'`). `DOLT_DIFF_STAT(P, <that state>)` must show
+   no deleted or modified rows and no table of P missing, and a commit you
+   compared must still be on the branch (`dolt_log`). Otherwise keep the
+   marker and escalate.
 3. Remove the marker and rerun `gc dolt compact --only-db <database>`.
 
 Quarantine markers also carry structured evidence. New markers include the
