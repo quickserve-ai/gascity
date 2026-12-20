@@ -1052,15 +1052,34 @@ func (t *Tmux) undimmedComposerDraft(target, promptPrefix string, emptyShellIsEm
 	// shell-mode box, or one whose emptiness cannot be read, clears nothing.
 	for _, view := range [][]string{plain, undimmed} {
 		if box, ok := readComposerBox(view, promptPrefix); ok && box.shell {
-			if emptyShellIsEmpty {
-				if ub, uok := readComposerBox(undimmed, promptPrefix); uok && ub.shell && ub.text == "" {
-					return true, ""
-				}
+			// The box is found before faint runs are dropped (its marker may be
+			// faint); its emptiness is read on the same rows with them dropped.
+			if emptyShellIsEmpty && shellBoxRowsEmpty(undimmed, box.row) {
+				return true, ""
 			}
 			return false, ""
 		}
 	}
 	return composerDraft(undimmed, promptPrefix)
+}
+
+// shellBoxRowsEmpty reports whether a shell-mode box that opens on row holds
+// no text on lines (faint runs already dropped): the opener row with any
+// "!"+NBSP marker removed, and every row after it up to the next rule.
+func shellBoxRowsEmpty(lines []string, row int) bool {
+	for i := row; i < len(lines); i++ {
+		if i > row && isHorizontalRule(lines[i]) {
+			return true
+		}
+		s := stripLeadingBoxBorder(lines[i])
+		if i == row {
+			s = strings.TrimPrefix(strings.TrimLeft(s, " "), shellModeMarker)
+		}
+		if strings.TrimSpace(normalizePaneLine(s)) != "" {
+			return false
+		}
+	}
+	return false // no bottom rule: emptiness cannot be read
 }
 
 // sessionClientCount returns how many tmux clients are attached to the
