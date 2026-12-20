@@ -33,6 +33,9 @@ func TestRecoverRunningPendingCreate_BuildFailResidueMatchesStore(t *testing.T) 
 	if got["started_config_hash"] != "deadbeef" || got["session_key"] != key {
 		t.Fatalf("store after an aborted recovery: hash %q, key %q; want deadbeef and %q untouched", got["started_config_hash"], got["session_key"], key)
 	}
+	if v, present := residue["started_config_hash"]; !present || v != got["started_config_hash"] {
+		t.Fatalf("residue started_config_hash = %q (present=%v), store %q; want it carried and equal", v, present, got["started_config_hash"])
+	}
 	if folded := candidate.info.ApplyPatch(residue); folded.StartedConfigHash != got["started_config_hash"] {
 		t.Fatalf("folded snapshot StartedConfigHash = %q, store %q; want them equal", folded.StartedConfigHash, got["started_config_hash"])
 	}
