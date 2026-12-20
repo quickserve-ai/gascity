@@ -959,6 +959,22 @@ func TestReadComposerBoxPastRuleLinesInADraft(t *testing.T) {
 			}
 		})
 	}
+	// An older shell opener in scrollback never claims the live input (#408
+	// review, round 3): not across a prompt below the bottom rule, and not
+	// across a newer box.
+	t.Run("an older shell line above a live prompt is not a draft", func(t *testing.T) {
+		for name, lines := range map[string][]string{
+			"prompt below the bottom rule": {ruleLine, shellModeLine + "pwd", ruleLine, "first output", ruleLine, "second output", ruleLine, "third output", ruleLine, "❯ "},
+			"a newer box in between":       {ruleLine, shellModeLine + "pwd", ruleLine, "output", ruleLine, "❯ ", ruleLine, "more output", ruleLine, "  status line"},
+		} {
+			if box, ok := readComposerBox(lines, "❯ "); ok && box.shell {
+				t.Errorf("%s: readComposerBox = %+v, want no shell box", name, box)
+			}
+			if reason := classifyHumanPrompt(lines, "❯ ", true); reason == NudgeDeferReasonHumanDraft || reason == NudgeDeferReasonShellMode {
+				t.Errorf("%s: classified as %s; an older shell line in scrollback is not the live input", name, reason)
+			}
+		}
+	})
 	// A prompt-glyph box is read from the last two rules only, so an older
 	// box in scrollback is never joined to later output as one draft.
 	t.Run("an older prompt box above later output is not a draft", func(t *testing.T) {
