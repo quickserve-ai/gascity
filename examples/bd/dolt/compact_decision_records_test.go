@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -45,8 +44,10 @@ var compactDeferPathMessages = map[string]string{
 }
 
 // compactDecisionKeys is every field a decision record must carry.
-var compactDecisionKeys = []string{"ts", "db", "kind", "path", "outcome", "preflight_head",
-	"pre_reset_head_sampled", "flatten_head", "flatten_commit_parsed", "committed_root_check", "drift_tables"}
+var compactDecisionKeys = []string{
+	"ts", "db", "kind", "path", "outcome", "preflight_head",
+	"pre_reset_head_sampled", "flatten_head", "flatten_commit_parsed", "committed_root_check", "drift_tables",
+}
 
 func readCompactDecisionLines(t *testing.T, cityPath string) []string {
 	t.Helper()
@@ -76,8 +77,10 @@ func assertCompactDecisionKeys(t *testing.T, cityPath string) {
 
 // compactDecisionEventFields is every evidence field a decision event carries
 // after its db, kind, path and outcome.
-var compactDecisionEventFields = []string{" preflight_head=", " pre_reset_head_sampled=", " flatten_head=",
-	" flatten_commit_parsed=", " committed_root_check=[", " drift_tables=[", " ts="}
+var compactDecisionEventFields = []string{
+	" preflight_head=", " pre_reset_head_sampled=", " flatten_head=",
+	" flatten_commit_parsed=", " committed_root_check=[", " drift_tables=[", " ts=",
+}
 
 func assertCompactDecisionEventFields(t *testing.T, event string) {
 	t.Helper()
@@ -121,7 +124,7 @@ func readCompactDecisionRecords(t *testing.T, cityPath string) []compactDecision
 	if err != nil {
 		t.Fatalf("open decision ledger: %v", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	var records []compactDecisionRecord
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
@@ -139,7 +142,7 @@ func readCompactDecisionRecords(t *testing.T, cityPath string) []compactDecision
 
 // assertCompactDeferRecord checks the one record a writer-race defer leaves:
 // kind defer, a known path whose own log line the run printed, the pending-GC
-// marker reported written, the sampled pre-reset head labelled as sampled,
+// marker reported written, the sampled pre-reset head labeled as sampled,
 // and a matching dolt.compact.defer event.
 func assertCompactDeferRecord(t *testing.T, fixture compactScriptFixture, out, wantPath string) {
 	t.Helper()
@@ -343,16 +346,19 @@ func seedCompactDecisionLock(t *testing.T, cityPath, pid string) string {
 // sends TERM to the writer that called it while the writer holds the lock.
 func TestCompactScriptDecisionLedgerLockReleasedOnTerm(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
-	realTail, err := exec.LookPath("tail")
-	if err != nil {
-		t.Fatalf("find tail: %v", err)
-	}
-	writeExecutable(t, filepath.Join(fixture.binDir, "tail"), fmt.Sprintf(`#!/bin/sh
+	// The real tail is found by dropping this script's own directory from
+	// the front of PATH, where the fixture puts it.
+	writeExecutable(t, filepath.Join(fixture.binDir, "tail"), `#!/bin/sh
 case "$*" in
   *compact-decisions.jsonl*) [ "$1" = "-n" ] && kill -TERM "$PPID" ;;
 esac
-exec %q "$@"
-`, realTail))
+self_dir=$(dirname "$0")
+case "$PATH" in
+  "$self_dir":*) PATH=${PATH#*:} ;;
+  *) echo "fake tail: $self_dir is not first on PATH" >&2; exit 97 ;;
+esac
+exec tail "$@"
+`)
 	ledger := compactDecisionLedgerPath(fixture.cityPath)
 	if err := os.MkdirAll(filepath.Dir(ledger), 0o755); err != nil {
 		t.Fatalf("mkdir ledger dir: %v", err)
@@ -378,11 +384,9 @@ exec %q "$@"
 // is taken over, and the record is written.
 func TestCompactScriptDecisionLedgerTakesOverADeadOwnersLock(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
-	gone := exec.Command("true")
-	if err := gone.Run(); err != nil {
-		t.Fatalf("run a short-lived process: %v", err)
-	}
-	deadPID := strconv.Itoa(gone.ProcessState.Pid())
+	// Above every system's pid limit (Linux at most 4194304, macOS 99999), so
+	// kill -0 always reports no such process.
+	const deadPID = "2147483646"
 	lock := seedCompactDecisionLock(t, fixture.cityPath, deadPID)
 	out, err := fixture.run(t, "writer_race_during_verify", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
 	assertCompactWriterRaceDeferredDecisionOnly(t, fixture, out, err, "deferring, will retry next run")
