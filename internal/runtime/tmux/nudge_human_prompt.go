@@ -64,6 +64,11 @@ const (
 	// it a person's draft (ga-bz7eo5: krieger held 49 h as "human_draft"
 	// with no input box on screen).
 	NudgeDeferReasonComposerNotFound = "composer_not_found"
+	// NudgeDeferReasonShellMode: an ATTACHED claude pane's composer is in
+	// shell ("!") mode and empty. That is not a draft, but a nudge typed
+	// there would be submitted as a shell command (ga-o96ljt). Before a
+	// submit key it means the box holding the typed nudge is in shell mode.
+	NudgeDeferReasonShellMode = "shell_mode"
 	// NudgeDeferReasonCaptureFailed: the pane could not be read, so a prompt
 	// could not be ruled out. The guard fails closed.
 	NudgeDeferReasonCaptureFailed = "capture_failed"
@@ -228,11 +233,21 @@ func classifyHumanPrompt(lines []string, promptPrefix string, checkDraft bool) s
 		return NudgeDeferReasonConfirmDialog
 	}
 	composerIdx, _ := lastComposerLine(lines, promptPrefix)
+	box, boxed := readComposerBox(lines, promptPrefix)
+	if checkDraft && boxed && box.shell {
+		// The live composer has no prompt glyph in shell mode, so the last
+		// prompt-looking line is scrollback. Where drafts are not judged the
+		// scan stays as it was: it can only hold more.
+		composerIdx = max(composerIdx, box.row)
+	}
 	if reason := classifyDialog(lines[composerIdx+1:]); reason != "" {
 		return reason
 	}
 	if checkDraft && composerHoldsHumanDraft(lines, promptPrefix) {
 		return NudgeDeferReasonHumanDraft
+	}
+	if checkDraft && boxed && box.shell && box.text == "" {
+		return NudgeDeferReasonShellMode
 	}
 	if checkDraft && composerNotFoundOverText(lines, promptPrefix) {
 		return NudgeDeferReasonComposerNotFound
@@ -245,10 +260,11 @@ func classifyHumanPrompt(lines []string, promptPrefix string, checkDraft bool) s
 // applies it only where the caller says a draft can be a person's. Only text
 // read inside the composer box counts (ga-bz7eo5): without a box, the last
 // prompt-looking line is as likely a scrollback echo as a draft, and calling
-// it a person's text held a seat deaf for two days.
+// it a person's text held a seat deaf for two days. In shell mode gc's own
+// reminder text gets no exemption: gc never opens that mode.
 func composerHoldsHumanDraft(lines []string, promptPrefix string) bool {
-	text, boxed := composerBoxText(lines, promptPrefix)
-	return boxed && text != "" && !isGCNudgeDraft(text)
+	box, boxed := readComposerBox(lines, promptPrefix)
+	return boxed && box.text != "" && (box.shell || !isGCNudgeDraft(box.text))
 }
 
 // composerNotFoundOverText reports the case composerHoldsHumanDraft no longer
@@ -277,7 +293,30 @@ func composerDraft(lines []string, promptPrefix string) (bool, string) {
 	return idx >= 0, remainder
 }
 
+// shellModeMarker opens Claude's composer box in place of the prompt glyph
+// while it is in shell mode (the person typed "!"): "!" and a NO-BREAK space,
+// captured from v2.1.353 on 2026-12-19. The no-break space is what tells the
+// composer from a printed line that happens to start with "! ". Memory mode
+// has no marker of its own in that version: "#" is text after the prompt.
+const shellModeMarker = "!\u00a0"
+
+// composerBox is Claude's composer as read between the last two horizontal
+// rules of a capture: its text without the prompt glyph or the shell-mode
+// marker, whether it is in shell mode, and the line it opens on.
+type composerBox struct {
+	text  string
+	shell bool
+	row   int
+}
+
+// composerBoxText returns the text inside the composer box, and whether a box
+// was found.
 func composerBoxText(lines []string, promptPrefix string) (string, bool) {
+	box, ok := readComposerBox(lines, promptPrefix)
+	return box.text, ok
+}
+
+func readComposerBox(lines []string, promptPrefix string) (composerBox, bool) {
 	var rules []int
 	for i, line := range lines {
 		if isHorizontalRule(line) {
@@ -285,37 +324,62 @@ func composerBoxText(lines []string, promptPrefix string) (string, bool) {
 		}
 	}
 	if len(rules) < 2 {
-		return "", false
+		return composerBox{}, false
 	}
-	top, bottom := rules[len(rules)-2], rules[len(rules)-1]
+	// The box is the last two rules. A draft line of 8+ rule characters
+	// reads as a rule, so a shell-mode draft holding one is not read as a box
+	// and the guard does not see its marker: an accepted residual (ga-o96ljt;
+	// #408 review). Every way tried of looking further up could also join an
+	// older box in scrollback to later output and hold a seat deaf on a false
+	// human_draft, the ga-bz7eo5 failure, which costs more.
+	bottom := rules[len(rules)-1]
+	box, ok := readComposerBoxBetween(lines, rules[len(rules)-2], bottom, promptPrefix)
+	if ok && box.shell {
+		// A prompt line below the box means the live input is that prompt,
+		// and the shell box is scrollback: reading it would veto a seat on a
+		// draft that is not there (#408 review, round 5). lastComposerLine
+		// is the strict prompt matcher (a status row such as "❯main" is not
+		// a prompt).
+		if idx, _ := lastComposerLine(lines, promptPrefix); idx > bottom {
+			return composerBox{}, false
+		}
+	}
+	return box, ok
+}
+
+func readComposerBoxBetween(lines []string, top, bottom int, promptPrefix string) (composerBox, bool) {
 	prefix := strings.ReplaceAll(promptPrefix, "\u00a0", " ")
 	bare := strings.TrimSpace(prefix)
+	var box composerBox
 	var parts []string
 	opened := false
-	for _, line := range lines[top+1 : bottom] {
+	for i, line := range lines[top+1 : bottom] {
 		s := normalizePaneLine(line)
 		if !opened {
 			if s == "" {
 				continue
 			}
 			switch {
+			case strings.HasPrefix(stripLeadingBoxBorder(line), shellModeMarker):
+				s, box.shell = strings.TrimPrefix(s, "!"), true
 			case prefix != "" && strings.HasPrefix(s, prefix):
 				s = s[len(prefix):]
 			case bare != "" && strings.HasPrefix(s, bare):
 				s = s[len(bare):]
 			default:
-				return "", false
+				return composerBox{}, false
 			}
-			opened = true
+			opened, box.row = true, top+1+i
 		}
 		if s = strings.TrimSpace(s); s != "" {
 			parts = append(parts, s)
 		}
 	}
 	if !opened {
-		return "", false
+		return composerBox{}, false
 	}
-	return strings.Join(parts, "\n"), true
+	box.text = strings.Join(parts, "\n")
+	return box, true
 }
 
 // isHorizontalRule reports whether a captured line is a full-width rule such
@@ -802,6 +866,14 @@ func (t *Tmux) humanPromptGuardOwning(session, target, stage string, checkDraft 
 		return &NudgeDeferredError{Session: session, Reason: NudgeDeferReasonCaptureFailed, Stage: stage, Err: err}
 	}
 	reason := t.classifyPaneLines(session, target, lines, checkDraft)
+	if reason == "" && stage == nudgeGuardStageBeforeSubmit {
+		// A person can open shell mode between our read and our text: the
+		// submit key would then run the nudge as a command (ga-o96ljt).
+		if box, ok := readComposerBox(lines, t.resolveIdlePromptPrefix(session)); ok && box.shell &&
+			t.sessionClientCount(session) != 0 && t.paneIsClaudeFamily(target) {
+			reason = NudgeDeferReasonShellMode
+		}
+	}
 	if reason == "" && owner != nil && t.draftIsNotOurs(session, target, lines, owner) {
 		reason = NudgeDeferReasonHumanDraft
 		if _, boxed := composerBoxText(lines, t.resolveIdlePromptPrefix(session)); !boxed {
@@ -831,7 +903,7 @@ func (t *Tmux) draftIsNotOurs(session, target string, lines []string, owner *dra
 	if !found || owner.owns(text) || t.sessionClientCount(session) == 0 || !t.paneIsClaudeFamily(target) {
 		return false
 	}
-	undimmedFound, undimmed := t.undimmedComposerDraft(target, prefix)
+	undimmedFound, undimmed := t.undimmedComposerDraft(target, prefix, false)
 	if !undimmedFound {
 		// A failed re-read, or a dialog on the newer capture: never ours,
 		// whatever the input marks say (an agent can raise a question with
@@ -885,7 +957,7 @@ func (t *Tmux) classifyPaneLines(session, target string, lines []string, checkDr
 	// A faint placeholder is an empty composer whether or not the box was
 	// found: composer_not_found gets the same attribute re-read human_draft
 	// does, so a no-box placeholder still delivers as it did before ga-bz7eo5.
-	if (reason == NudgeDeferReasonHumanDraft || reason == NudgeDeferReasonComposerNotFound) && t.composerHoldsOnlyDimText(target, prefix) {
+	if (reason == NudgeDeferReasonHumanDraft || reason == NudgeDeferReasonComposerNotFound) && t.composerHoldsOnlyDimText(target, prefix, false) {
 		reason = ""
 	}
 	return reason
@@ -924,7 +996,7 @@ func (t *Tmux) classifyLifecycleHumanPrompt(session, target string, lines []stri
 			return ""
 		}
 	case NudgeDeferReasonHumanDraft:
-		if t.composerHoldsOnlyDimText(target, prefix) {
+		if t.composerHoldsOnlyDimText(target, prefix, true) {
 			return ""
 		}
 	}
@@ -941,8 +1013,13 @@ func (t *Tmux) classifyLifecycleHumanPrompt(session, target string, lines []stri
 // 2026-09-29). Only faint runs are discounted: treating any other styled text
 // as a placeholder would let a nudge type into a real draft, and a capture
 // that fails keeps the draft rule in force.
-func (t *Tmux) composerHoldsOnlyDimText(target, promptPrefix string) bool {
-	found, text := t.undimmedComposerDraft(target, promptPrefix)
+//
+// emptyShellIsEmpty is the lifecycle path's rule: there an empty shell-mode box
+// holds nothing, as an empty prompt does not (ga-o96ljt's done condition), so
+// a re-read that shows one clears the hold. The nudge path passes false: a
+// shell-mode box, empty or not, never clears a nudge veto.
+func (t *Tmux) composerHoldsOnlyDimText(target, promptPrefix string, emptyShellIsEmpty bool) bool {
+	found, text := t.undimmedComposerDraft(target, promptPrefix, emptyShellIsEmpty)
 	return found && text == ""
 }
 
@@ -951,7 +1028,7 @@ func (t *Tmux) composerHoldsOnlyDimText(target, promptPrefix string) bool {
 // empty capture reports no composer, and so does one that shows a dialog
 // (classifyHumanPrompt): being newer than the read it clears, it must pass
 // the same dialog check before it can clear anything.
-func (t *Tmux) undimmedComposerDraft(target, promptPrefix string) (bool, string) {
+func (t *Tmux) undimmedComposerDraft(target, promptPrefix string, emptyShellIsEmpty bool) (bool, string) {
 	out, err := t.run("capture-pane", "-p", "-e", "-t", paneTarget(target), "-S", fmt.Sprintf("-%d", promptObservationLines))
 	if err != nil || out == "" {
 		return false, ""
@@ -966,7 +1043,45 @@ func (t *Tmux) undimmedComposerDraft(target, promptPrefix string) (bool, string)
 	if classifyHumanPrompt(plain, promptPrefix, false) != "" {
 		return false, ""
 	}
+	// Shell mode is read before faint runs are dropped: a faint "!" marker
+	// stripped away would leave the box read as a plain draft, or not at all,
+	// and an older empty prompt could then clear the hold (#408 review, round
+	// 5). On the nudge path a shell-mode box, empty or not, clears nothing. On
+	// the lifecycle path (emptyShellIsEmpty) a shell-mode box whose text,
+	// faint runs dropped, is empty reads as an empty composer; any other
+	// shell-mode box, or one whose emptiness cannot be read, clears nothing.
+	for _, view := range [][]string{plain, undimmed} {
+		if box, ok := readComposerBox(view, promptPrefix); ok && box.shell {
+			// The box is found before faint runs are dropped (its marker may be
+			// faint); its emptiness is read on the same rows with them dropped.
+			if emptyShellIsEmpty && shellBoxRowsEmpty(view, undimmed, box.row) {
+				return true, ""
+			}
+			return false, ""
+		}
+	}
 	return composerDraft(undimmed, promptPrefix)
+}
+
+// shellBoxRowsEmpty reports whether a shell-mode box that opens on row holds
+// no text on lines (faint runs already dropped): the opener row with any
+// "!"+NBSP marker removed, and every row after it up to the box's bottom rule.
+// The bottom rule is found on found, the view the box was read from, so a
+// faint rule dropped from lines still ends the box (#408 review, round 9).
+func shellBoxRowsEmpty(found, lines []string, row int) bool {
+	for i := row; i < len(lines) && i < len(found); i++ {
+		if i > row && isHorizontalRule(found[i]) {
+			return true
+		}
+		s := stripLeadingBoxBorder(lines[i])
+		if i == row {
+			s = strings.TrimPrefix(strings.TrimLeft(s, " "), shellModeMarker)
+		}
+		if strings.TrimSpace(normalizePaneLine(s)) != "" {
+			return false
+		}
+	}
+	return false // no bottom rule: emptiness cannot be read
 }
 
 // sessionClientCount returns how many tmux clients are attached to the

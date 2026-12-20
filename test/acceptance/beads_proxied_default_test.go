@@ -18,6 +18,7 @@ package acceptance_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -599,7 +600,245 @@ func TestSchedulerLagOnly(t *testing.T) {
 	}
 	t.Run("never-fired orders", testNeverFiredOrders)
 	t.Run("repeat dispatch beads", testRepeatDispatchBeads)
+	t.Run("status reads", testReadStatus)
 }
+
+// statusReadLimit bounds how many times readStatus runs gc status. A read that
+// timed out has already spent its 3 seconds, so the next one starts at once:
+// no fixed sleep (the resource ledger, test/test-resources.toml, lets that
+// count only fall).
+const statusReadLimit = 4
+
+// statusRead is one run of gc status: its stderr then its stdout (out, which
+// the retry rule and the failure messages read), its stdout alone (which a
+// --json row parses), its exit and its wall time.
+type statusRead struct {
+	out    string
+	stdout string
+	err    error
+	wall   time.Duration
+}
+
+// statusRun is one gc status invocation with its two streams kept apart.
+type statusRun func() (stdout, stderr string, err error)
+
+// gcStatus runs gc status with args in dir, streams apart.
+func gcStatus(env *helpers.Env, dir string, args ...string) statusRun {
+	return func() (string, string, error) {
+		return helpers.RunGCStreams(env, dir, append([]string{"status"}, args...)...)
+	}
+}
+
+// statusReadTimedOut reports whether gc status exited non-zero only because its
+// own 3-second session read ran out (statusSessionSnapshotTimeout in
+// cmd/gc/cmd_citystatus.go), which a loaded CI runner can cause. Any other
+// mention of "gc status: ", the message of a --json error included, may name
+// another failure, so it makes the answer false. The advisories below never
+// change the exit code.
+func statusReadTimedOut(out string, err error) bool {
+	// An interface, not *exec.ExitError, so the rule's table test needs no child
+	// process to make an exit code.
+	var exit interface{ ExitCode() int }
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		return false
+	}
+	timedOut := false
+	for _, line := range strings.Split(out, "\n") {
+		switch {
+		case statusSnapshotTimeoutLine.MatchString(line):
+			timedOut = true
+		case statusObservationTimeoutLine.MatchString(line),
+			strings.HasPrefix(line, "gc status: warning: "),
+			line == "gc status: runtime status probe timed out; using partial status":
+		case strings.Contains(line, "gc status: "):
+			return false
+		}
+	}
+	return timedOut
+}
+
+// The two gc status lines statusReadTimedOut matches whole (cmd/gc/cmd_citystatus.go):
+// the session read's own timeout, and one session's observation timing out. An
+// observation that failed any other way prints `observing "x": <err>`, which
+// matches neither, even when <err> says "timed out".
+var (
+	statusSnapshotTimeoutLine    = regexp.MustCompile(`^gc status: loading session snapshot timed out after \S+; continuing with runtime-only status$`)
+	statusObservationTimeoutLine = regexp.MustCompile(`^gc status: observing "(?:[^"\\]|\\.)*" timed out after \S+$`)
+)
+
+// statusJSONPartial reports whether gc status --json's stdout says its status
+// is partial. A read can exit 0 and still be partial (the supervisor API path
+// renders a partial snapshot with exit 0), so every --json row judges this
+// too. stdout must be one status object: anything else (no JSON, trailing
+// text, an {"error": ...} object, which the API path also writes with exit 0)
+// is an error, never "complete". city_path is the field every status carries;
+// partial itself is omitempty, so its absence means complete.
+func statusJSONPartial(stdout string) (bool, error) {
+	var view struct {
+		CityPath string `json:"city_path"`
+		Partial  bool   `json:"partial"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &view); err != nil {
+		return false, fmt.Errorf("gc status --json stdout: %w", err)
+	}
+	if view.CityPath == "" {
+		return false, errors.New("gc status --json stdout has no city_path, so it is not a status")
+	}
+	return view.Partial, nil
+}
+
+// mustCompleteStatusJSON fails the test unless the judged --json read is a
+// complete status.
+func mustCompleteStatusJSON(t *testing.T, label string, reads []statusRead) {
+	t.Helper()
+	last := reads[len(reads)-1]
+	partial, err := statusJSONPartial(last.stdout)
+	if err != nil {
+		t.Fatalf("%s: read %d: %v\n%s", label, len(reads), err, last.out)
+	}
+	if partial {
+		t.Fatalf("%s: read %d exited 0 with a partial status; a partial status is not a pass\n%s", label, len(reads), last.out)
+	}
+}
+
+// readStatus calls run until a read does not time out, at most statusReadLimit
+// times, and returns every read. The last one is the read to judge, and one
+// that timed out still carries its error. reset runs before every read,
+// outside its wall time, so a fork recorder's count belongs to the last read
+// alone.
+func readStatus(reset func(), run statusRun) []statusRead {
+	var reads []statusRead
+	for {
+		reset()
+		start := time.Now()
+		stdout, stderr, err := run()
+		read := statusRead{out: stderr + stdout, stdout: stdout, err: err, wall: time.Since(start)}
+		reads = append(reads, read)
+		if !statusReadTimedOut(read.out, err) || len(reads) == statusReadLimit {
+			return reads
+		}
+	}
+}
+
+// mustReadStatus is readStatus with the last read required to succeed.
+func mustReadStatus(t *testing.T, label string, reset func(), run statusRun) []statusRead {
+	t.Helper()
+	reads := readStatus(reset, run)
+	for i, read := range reads[:len(reads)-1] {
+		t.Logf("%s: read %d timed out after %s, read again", label, i+1, read.wall.Round(time.Millisecond))
+	}
+	if last := reads[len(reads)-1]; last.err != nil {
+		t.Fatalf("%s: read %d: %v\n%s", label, len(reads), last.err, last.out)
+	}
+	return reads
+}
+
+// testReadStatus pins which gc status failures are read again, and that the
+// reads stop at the bound with the failure kept. A subtest of
+// TestSchedulerLagOnly for testNeverFiredOrders' reason.
+func testReadStatus(t *testing.T) {
+	exit := func(code int) error { return statusExit(code) }
+	// gascity #406, bazel / acceptance job 156024340766.
+	const timedOut = "gc status: loading session snapshot timed out after 3s; continuing with runtime-only status\n"
+	const payload = "{\n  \"city_name\": \"x\"\n}\n"
+	for _, tc := range []struct {
+		name string
+		out  string
+		err  error
+		want bool
+	}{
+		{"the session read timed out", timedOut + payload, exit(1), true},
+		{"with an observation advisory", "gc status: observing \"a\" timed out after 1s\n" + timedOut + payload, exit(1), true},
+		{"an observation that failed otherwise", "gc status: observing \"a\": permission denied\n" + timedOut + payload, exit(1), false},
+		{"with a supervisor mismatch warning", "gc status: warning: the running gc supervisor does not match this gc binary\n  supervisor: gc 1\n" + timedOut + payload, exit(1), true},
+		{"with a partial runtime probe", timedOut + "gc status: runtime status probe timed out; using partial status\n" + payload, exit(1), true},
+		{"a JSON error beside the timeout", timedOut + `{"schema_version":"1","level":"error","code":"session_provider_failed","message":"gc status: boom","exit_code":1}` + "\n", exit(1), false},
+		{"success", payload, nil, false},
+		{"another exit code", timedOut + payload, exit(2), false},
+		{"gc did not run", timedOut, errors.New("gc not found in PATH"), false},
+		{"no reason given", payload, exit(1), false},
+		{"the session read failed", "gc status: loading session snapshot: bd list: exit status 1\n" + payload, exit(1), false},
+		{"a second failure beside the timeout", timedOut + "gc status: building session catalog: boom\n", exit(1), false},
+		{"the words inside another line", "x " + timedOut, exit(1), false},
+		{"a snapshot timeout that does not continue", "gc status: loading session snapshot timed out after 30s; aborting\n" + payload, exit(1), false},
+		{"an observation error that mentions a timeout", "gc status: observing \"a\": backend timed out after 5s\n" + timedOut + payload, exit(1), false},
+		{"an observation timeout of a quoted name", "gc status: observing \"a\\\"b\" timed out after 1s\n" + timedOut + payload, exit(1), true},
+	} {
+		if got := statusReadTimedOut(tc.out, tc.err); got != tc.want {
+			t.Errorf("%s: statusReadTimedOut = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	const status = "{\n  \"city_path\": \"/c\"\n}\n"
+	for _, tc := range []struct {
+		name    string
+		stdout  string
+		partial bool
+		bad     bool
+	}{
+		{"complete", status, false, false},
+		{"partial", "{\"city_path\": \"/c\", \"partial\": true, \"partial_errors\": [\"x\"]}\n", true, false},
+		{"an error object, which the API path writes with exit 0", "{\"error\": \"render failed\"}\n", false, true},
+		{"no city_path", payload, false, true},
+		{"nothing", "", false, true},
+		{"stderr text in stdout", "gc status: warning: x\n" + status, false, true},
+		{"trailing text", status + "more\n", false, true},
+		{"cut-off JSON", "{\n  \"city_path\": \"/c\", \"partial\": fa", false, true},
+	} {
+		partial, err := statusJSONPartial(tc.stdout)
+		if partial != tc.partial || (err != nil) != tc.bad {
+			t.Errorf("%s: statusJSONPartial = %v, %v; want %v, error %v", tc.name, partial, err, tc.partial, tc.bad)
+		}
+	}
+
+	// Streams apart: a warning on stderr after a complete stdout is still a
+	// complete status, and the retry rule still sees stderr.
+	reads := readStatus(func() {}, func() (string, string, error) {
+		return status, "gc status: warning: x\n", nil
+	})
+	if len(reads) != 1 || reads[0].stdout != status || !strings.Contains(reads[0].out, "gc status: warning: x") {
+		t.Errorf("readStatus kept stdout %q and out %q, want stdout alone and stderr in out", reads[0].stdout, reads[0].out)
+	}
+	if partial, err := statusJSONPartial(reads[0].stdout); partial || err != nil {
+		t.Errorf("a complete stdout beside a stderr warning: statusJSONPartial = %v, %v; want complete", partial, err)
+	}
+
+	slow, good := statusRead{out: timedOut, err: exit(1)}, statusRead{out: payload}
+	bad := statusRead{out: payload, err: exit(1)}
+	for _, tc := range []struct {
+		name    string
+		script  []statusRead
+		reads   int
+		lastErr bool
+	}{
+		{"a first read that completes is the only one", []statusRead{good}, 1, false},
+		{"a timed-out read is read again", []statusRead{slow, slow, good}, 3, false},
+		{"another failure is not read again", []statusRead{bad, good}, 1, true},
+		{"another failure after a timeout stops too", []statusRead{slow, bad, good}, 2, true},
+		{"a status that never completes fails at the bound", []statusRead{slow, slow, slow, slow, good}, statusReadLimit, true},
+	} {
+		next, resets := 0, 0
+		reads := readStatus(func() { resets++ }, func() (string, string, error) {
+			read := tc.script[next]
+			next++
+			return read.stdout, read.out, read.err
+		})
+		if resets != len(reads) {
+			t.Errorf("%s: %d reset(s) for %d read(s), want one before each", tc.name, resets, len(reads))
+		}
+		if len(reads) != tc.reads || (reads[len(reads)-1].err != nil) != tc.lastErr {
+			t.Errorf("%s: %d read(s), last error %v; want %d read(s), last error %v",
+				tc.name, len(reads), reads[len(reads)-1].err, tc.reads, tc.lastErr)
+		}
+	}
+}
+
+// statusExit stands in for the *exec.ExitError a gc status run returns, in
+// testReadStatus.
+type statusExit int
+
+func (e statusExit) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
+func (e statusExit) ExitCode() int { return int(e) }
 
 // testRepeatDispatchBeads pins which beads awaitDispatchEnd waits on and what
 // shows one closed. A subtest of TestSchedulerLagOnly for testNeverFiredOrders'
@@ -1636,10 +1875,14 @@ func TestBeadsProxiedDefaultStart(t *testing.T) {
 	t.Run("start-default-pack", func(t *testing.T) {
 		p.city.StartWithSupervisor()
 
-		status, err := p.city.GC("status")
-		if err != nil {
-			t.Fatalf("gc status: %v\n%s", err, status)
-		}
+		// This row judges that gc status runs (exit 0), as it did before
+		// #407; a read that only timed out is read again. It does not judge
+		// completeness: on this proxied city the supervisor API answers exit 0
+		// with "partial": true ("bead cache unavailable" for city and rig work
+		// ready) and stayed partial through a 60 s poll in CI (#407 runs
+		// 50581056849 and 50585613124). Whether that is right is ga-n5ie2v,
+		// which puts mustCompleteStatusJSON back here once it is settled.
+		mustReadStatus(t, "gc status", func() {}, gcStatus(p.city.Env, p.city.Dir))
 
 		// The bd pack imports the dolt pack, whose orders fire on every city.
 		// mol-dog-stale-db's front door is `gc dolt-cleanup --json --probe`;
@@ -2067,13 +2310,9 @@ func runProxiedNativeLaneGates(t *testing.T, bdPath, doltPath string) {
 	// what makes the zero mean "the flag removed these forks".
 	var flagOffForks int
 	t.Run("status-flag-off-still-forks", func(t *testing.T) {
-		bdCalls.Reset()
-		start := time.Now()
-		out, err := helpers.RunGC(env, cityRoot, "status", "--json")
-		wall := time.Since(start)
-		if err != nil {
-			t.Fatalf("gc status --json (flag off): %v\n%s", err, out)
-		}
+		reads := mustReadStatus(t, "gc status --json (flag off)", bdCalls.Reset, gcStatus(env, cityRoot, "--json"))
+		mustCompleteStatusJSON(t, "gc status --json (flag off)", reads)
+		wall := reads[len(reads)-1].wall
 		flagOffForks = bdCalls.Count()
 		t.Logf("gc status --json, flag OFF: %d bd fork(s), %d ping(s), wall %s\n%s",
 			flagOffForks, bdCalls.Count("ping"), wall.Round(time.Millisecond), bdCalls.Describe())
@@ -2084,20 +2323,18 @@ func runProxiedNativeLaneGates(t *testing.T, bdPath, doltPath string) {
 	})
 
 	t.Run("status-zero-forks", func(t *testing.T) {
-		bdCalls.Reset()
-		start := time.Now()
-		out, err := helpers.RunGC(lane, cityRoot, "status", "--json")
-		wall := time.Since(start)
-		if err != nil {
-			t.Fatalf("gc status --json (flag on): %v\n%s", err, out)
-		}
+		reads := mustReadStatus(t, "gc status --json (flag on)", bdCalls.Reset, gcStatus(lane, cityRoot, "--json"))
+		mustCompleteStatusJSON(t, "gc status --json (flag on)", reads)
+		// The first read's wall time: the perf lane judges the command as it
+		// ran, and a read that timed out is a slow one, not a missing one.
+		wall := reads[0].wall
 		forks, pings := bdCalls.Count(), bdCalls.Count("ping")
 		// Wall time is an artifact, not a gate. A threshold here would be a
 		// statement about this box's load average, and the deterministic claim
 		// — the session snapshot costs no subprocess at all — is the one worth
 		// enforcing in CI.
-		t.Logf("gc status --json, flag ON: %d bd fork(s), %d ping(s), wall %s (flag off was %d fork(s))",
-			forks, pings, wall.Round(time.Millisecond), flagOffForks)
+		t.Logf("gc status --json, flag ON: %d bd fork(s), %d ping(s) on read %d of %d; first read's wall %s (flag off was %d fork(s))",
+			forks, pings, len(reads), len(reads), wall.Round(time.Millisecond), flagOffForks)
 		if pings != 0 {
 			t.Errorf("gc status --json spent %d bd ping(s) on a healthy proxy, want 0:\n%s", pings, bdCalls.Describe())
 		}

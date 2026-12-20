@@ -7517,3 +7517,29 @@ func TestDeliverClaudeCloudNotifyUnreachableRefRefused(t *testing.T) {
 		t.Errorf("a ref usage error must not mark the binding suspect, got %q", got)
 	}
 }
+
+// TestNudgeDeferralNoticeSaysWhetherTextWasTyped: a deferral before typing says
+// nothing was typed; one after the text reached the box (the submit withheld)
+// must not (ga-o96ljt, #408 review).
+func TestNudgeDeferralNoticeSaysWhetherTextWasTyped(t *testing.T) {
+	before := &tmux.NudgeDeferredError{Session: "s", Reason: tmux.NudgeDeferReasonShellMode, Stage: "before_type"}
+	after := &tmux.NudgeDeferredError{Session: "s", Reason: tmux.NudgeDeferReasonShellMode, Stage: "before_submit"}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+		not  string
+	}{
+		{"before typing", before, "nothing was typed", "sent to the input box"},
+		{"after typing", after, "text was sent to the input box and further input was withheld", "nothing was typed"},
+		{"wrapped, after typing", fmt.Errorf("nudge: %w", after), "text was sent to the input box", "not submitted"},
+	} {
+		got := nudgeDeferralNotice("a", tmux.NudgeDeferReasonShellMode, tc.err)
+		if !strings.Contains(got, "shell mode") || strings.Contains(got, "prompt meant for a human") {
+			t.Errorf("%s: %q, want shell mode named, not a prompt meant for a human", tc.name, got)
+		}
+		if !strings.Contains(got, tc.want) || strings.Contains(got, tc.not) {
+			t.Errorf("%s: %q, want it to contain %q and not %q", tc.name, got, tc.want, tc.not)
+		}
+	}
+}

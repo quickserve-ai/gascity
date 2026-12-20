@@ -79,6 +79,27 @@ func TestNamedAlways_DrainedCompatibilityStateStillWakes(t *testing.T) {
 	assertReason(t, result, "deacon", "named-always")
 }
 
+// A city stop parks every seat with sleep_reason=city-stop. The wake decision
+// at the next start still picks an always-on named seat; an on-demand one
+// waits for work or an explicit wake (ga-skv6sc).
+func TestNamedSession_CityStopHoldsOnlyOnDemandAsleep(t *testing.T) {
+	result := computeAwakeSetChecked(t, AwakeInput{
+		Agents: []AwakeAgent{{QualifiedName: "deacon"}, {QualifiedName: "archer"}},
+		NamedSessions: []AwakeNamedSession{
+			{Identity: "deacon", Template: "deacon", Mode: "always"},
+			{Identity: "archer", Template: "archer", Mode: "on_demand"},
+		},
+		SessionBeads: []AwakeSessionBead{
+			{ID: "mc-1", SessionName: "deacon", Template: "deacon", State: "asleep", SleepReason: "city-stop", NamedIdentity: "deacon"},
+			{ID: "mc-2", SessionName: "archer", Template: "archer", State: "asleep", SleepReason: "city-stop", NamedIdentity: "archer"},
+		},
+		Now: now,
+	})
+	assertAwake(t, result, "deacon")
+	assertReason(t, result, "deacon", "named-always")
+	assertAsleep(t, result, "archer")
+}
+
 func TestNamedAlways_ActiveStaysAwake(t *testing.T) {
 	result := computeAwakeSetChecked(t, AwakeInput{
 		Agents:          []AwakeAgent{{QualifiedName: "deacon"}},
