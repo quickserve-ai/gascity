@@ -781,13 +781,16 @@ func awaitFirstFirings(ctx context.Context, t *testing.T, run func() (string, er
 		var report doctorReport
 		lastJSONLine(t, out, &report)
 		still := stillNeverFired(report, orders)
+		if ctx.Err() != nil {
+			still = orders // read after the deadline: too late to count
+		}
 		if len(still) == 0 {
 			t.Logf("on %s: %s fired after the tolerated doctor read", label, strings.Join(orders, ", "))
 			return
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf("on %s: %s still never fired %s after the tolerated doctor read: a skipped order, not scheduler lag\nlast doctor read:\n%s",
+			t.Fatalf("on %s: %s not shown to have fired within %s of the tolerated doctor read: a skipped order, not scheduler lag\nlast doctor read:\n%s",
 				label, strings.Join(still, ", "), schedulerColdStart, out)
 		case <-tick.C:
 		}
