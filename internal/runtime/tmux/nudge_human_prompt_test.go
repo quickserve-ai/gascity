@@ -670,6 +670,7 @@ func TestClassifyHumanPrompt(t *testing.T) {
 		{name: "idle composer, attached", screen: idleComposerFixture, attached: true, want: ""},
 		{name: "busy pane", screen: busyFixture, want: ""},
 		{name: "dialog quoted in scrollback above the live composer", screen: quotedDialogAboveComposerFixture, attached: true, want: ""},
+		{name: "dialog quoted above a shell-mode box", screen: strings.Replace(quotedDialogAboveComposerFixture, "\n❯", "\n"+shellModeLine, 1), attached: true, want: NudgeDeferReasonShellMode},
 		{name: "feedback survey (its own dismissal handles it)", screen: feedbackSurveySessionFixture, want: ""},
 		{name: "attached gc draft left by a lost submit", screen: composerFixture("❯ <system-reminder> earlier nudge </system-reminder>"), attached: true, want: ""},
 		{name: "attached unclosed reminder: not only gc's (ga-da5vmz)", screen: composerFixture("❯ <system-reminder> earlier nudge"), attached: true, want: NudgeDeferReasonHumanDraft},
@@ -934,6 +935,45 @@ func TestNudgeSessionNeverTypesIntoShellMode(t *testing.T) {
 	}
 }
 
+// TestNudgeSessionWithholdsEnterInShellMode: a person opens shell mode after
+// the guard's read, so the nudge lands in that box. Enter would run it.
+func TestNudgeSessionWithholdsEnterInShellMode(t *testing.T) {
+	for name, after := range map[string]string{
+		"the nudge is in the box": composerFixture(shellModeLine + guardTestNudge),
+		"the box reads empty":     composerFixture(shellModeLine),
+	} {
+		t.Run(name, func(t *testing.T) {
+			fe := &panePromptExecutor{screen: idleComposerFixture, attached: true}
+			fe.onType = func(string) string { return after }
+			tm, session := newGuardTestTmux(fe)
+			err := tm.NudgeSession(session, guardTestNudge)
+			if n := fe.enterCount(); n != 0 {
+				t.Fatalf("sent %d Enter(s) into shell mode", n)
+			}
+			assertDeferred(t, err, NudgeDeferReasonShellMode)
+			if !NudgeDeferredAfterTyping(err) {
+				t.Fatalf("NudgeDeferredAfterTyping(%v) = false, want true", err)
+			}
+		})
+	}
+}
+
+// TestFaintTextReReadNeverClearsIntoShellMode: the plain capture shows a
+// placeholder, the newer styled one an empty shell-mode box.
+func TestFaintTextReReadNeverClearsIntoShellMode(t *testing.T) {
+	fe := &panePromptExecutor{
+		screen:   strings.Replace(idleComposerFixture, "❯\n", "❯ Try a question\n", 1),
+		styled:   composerFixture(shellModeLine),
+		attached: true,
+	}
+	tm, session := newGuardTestTmux(fe)
+	err := tm.NudgeSession(session, guardTestNudge)
+	if keys := fe.keyCalls(); len(keys) != 0 {
+		t.Fatalf("NudgeSession typed into shell mode: %q", keys)
+	}
+	assertDeferred(t, err, NudgeDeferReasonHumanDraft)
+}
+
 // TestNudgeSessionDefersOnEveryShapeOfHumanDraft: the draft is the whole
 // composer box, not its first line. A draft whose prompt line is empty and
 // whose text is on the next line, and a draft that begins "1." (which the
@@ -945,6 +985,7 @@ func TestNudgeSessionDefersOnEveryShapeOfHumanDraft(t *testing.T) {
 		"starts like a list item":     composerFixture("❯ 1. rename the column"),
 		"shell mode":                  composerFixture(shellModeLine + "ls -la"),
 		"shell mode, wrapped":         composerFixture(shellModeLine + "echo first half\n  second half"),
+		"shell mode, a gc reminder":   composerFixture(shellModeLine + "<system-reminder> earlier nudge </system-reminder>"),
 		"a # note":                    composerFixture("❯\u00a0# remember this"),
 	} {
 		t.Run(name, func(t *testing.T) {
