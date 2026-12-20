@@ -2652,6 +2652,18 @@ reconcile_backup_remotes() {
   return 0
 }
 
+# restore_head_if_current DB HEAD EXPECTED_CURRENT REASON
+#   Moves the branch back to HEAD (the pre-flatten head) when it sits at
+#   EXPECTED_CURRENT (the base a failed flatten reset to), with
+#   DOLT_RESET('--soft'): the branch pointer moves and the working set is left
+#   alone. After DOLT_RESET('--soft', base) succeeded and the flatten's commit
+#   failed, the working set holds the whole database, including a writer's
+#   commit made after preflight (no longer reachable from the branch) and any
+#   pending write. A '--hard' reset would discard both, and a later full GC
+#   (DOLT_GC('--full')) can reclaim the orphaned commit (ga-36j6br). Kept in
+#   the working set, they stay readable, and a later -Am commit records them,
+#   except rows of a dolt_ignore'd table, which -A never stages (see the
+#   ignored-table note at db_root_drift_within_verified_tables).
 restore_head_if_current() {
   db="$1"
   head="$2"
@@ -2665,14 +2677,14 @@ restore_head_if_current() {
     return 0
   fi
   if [ "$current_head" != "$expected_current" ]; then
-    printf 'compact: db=%s current HEAD=%s is neither pre-flatten HEAD=%s nor expected recovery HEAD=%s after %s — refusing hard reset; manual repair required\n' \
+    printf 'compact: db=%s current HEAD=%s is neither pre-flatten HEAD=%s nor expected recovery HEAD=%s after %s — refusing to move the branch; manual repair required\n' \
       "$db" "${current_head:-<empty>}" "$head" "$expected_current" "$reason" >&2
     return 1
   fi
 
   restore_rc=0
   restore_err_tmp=$(mktemp)
-  dolt_query "$db" "CALL DOLT_RESET('--hard', '$head')" >/dev/null 2>"$restore_err_tmp" || restore_rc=$?
+  dolt_query "$db" "CALL DOLT_RESET('--soft', '$head')" >/dev/null 2>"$restore_err_tmp" || restore_rc=$?
   if [ "$restore_rc" -ne 0 ]; then
     printf 'compact: db=%s restore to pre-flatten HEAD=%s failed rc=%s — manual repair required\n' \
       "$db" "$head" "$restore_rc" >&2
@@ -2688,7 +2700,7 @@ restore_head_if_current() {
       "$db" "$head" "${restored_head:-<empty>}" "$reason" >&2
     return 1
   fi
-  printf 'compact: db=%s restored pre-flatten HEAD=%s after %s\n' \
+  printf 'compact: db=%s restored pre-flatten HEAD=%s after %s (soft reset: working set kept)\n' \
     "$db" "$head" "$reason" >&2
   return 0
 }
