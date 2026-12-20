@@ -1047,6 +1047,14 @@ func TestShellModeReviewRound5(t *testing.T) {
 			t.Fatalf("classifyLifecycleHumanPrompt = %q, want no hold", got)
 		}
 	})
+	t.Run("lifecycle: a faint bottom rule still ends the empty shell box", func(t *testing.T) {
+		screen := rule + "\n❯ Try a question\n" + rule
+		fe := &panePromptExecutor{screen: screen, styled: "❯\n" + rule + "\n" + shellModeLine + "\n\x1b[2m" + rule + "\x1b[0m\n  cherub@mac /repo (main)", attached: true}
+		tm, session := newGuardTestTmux(fe)
+		if got := tm.classifyLifecycleHumanPrompt(session, session, strings.Split(screen, "\n"), "❯ "); got != "" {
+			t.Fatalf("classifyLifecycleHumanPrompt = %q, want no hold", got)
+		}
+	})
 	t.Run("lifecycle: a shell box with faint marker and real text still holds", func(t *testing.T) {
 		screen := rule + "\n❯ Try a question\n" + rule
 		fe := &panePromptExecutor{screen: screen, styled: "❯\n" + rule + "\n\x1b[2m" + shellModeLine + "\x1b[0mpwd\n" + rule, attached: true}
