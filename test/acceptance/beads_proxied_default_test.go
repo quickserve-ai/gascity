@@ -634,7 +634,7 @@ func statusReadTimedOut(out string, err error) bool {
 		switch {
 		case strings.HasPrefix(line, "gc status: loading session snapshot timed out after "):
 			timedOut = true
-		case strings.HasPrefix(line, "gc status: observing "),
+		case strings.HasPrefix(line, "gc status: observing ") && strings.Contains(line, " timed out after "),
 			strings.HasPrefix(line, "gc status: warning: "),
 			line == "gc status: runtime status probe timed out; using partial status":
 		case strings.Contains(line, "gc status: "):
@@ -694,6 +694,7 @@ func testReadStatus(t *testing.T) {
 	}{
 		{"the session read timed out", timedOut + payload, exit(1), true},
 		{"with an observation advisory", "gc status: observing \"a\" timed out after 1s\n" + timedOut + payload, exit(1), true},
+		{"an observation that failed otherwise", "gc status: observing \"a\": permission denied\n" + timedOut + payload, exit(1), false},
 		{"with a supervisor mismatch warning", "gc status: warning: the running gc supervisor does not match this gc binary\n  supervisor: gc 1\n" + timedOut + payload, exit(1), true},
 		{"with a partial runtime probe", timedOut + "gc status: runtime status probe timed out; using partial status\n" + payload, exit(1), true},
 		{"a JSON error beside the timeout", timedOut + `{"schema_version":"1","level":"error","code":"session_provider_failed","message":"gc status: boom","exit_code":1}` + "\n", exit(1), false},
