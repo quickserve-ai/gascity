@@ -286,6 +286,7 @@ func TestAdaptiveCadenceCompositionBoth(t *testing.T) {
 }
 
 func TestAdaptiveCadencePreservesLargeInterval(t *testing.T) {
+	t.Setenv(CacheReconcileLargeIntervalEnv, "") // a city seat sets it, and this test asserts the default
 	cs := newPrimedCacheForCadenceTest(t)
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
