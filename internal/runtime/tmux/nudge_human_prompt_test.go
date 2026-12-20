@@ -2220,3 +2220,118 @@ func TestStartupDeferralWarning(t *testing.T) {
 		}
 	}
 }
+
+// TestComposerBoxLabeledTopRule pins the hold-only labeled shell check
+// (ga-hx6d39): on a named session Claude draws the composer's TOP rule with a
+// label ("──── <name> ─", 15 of 16 live seats on 2026-12-20), which
+// readComposerBox does not read. labeledShellBox only ever adds a hold where
+// readComposerBox found no box; each case below names the answer of the base
+// (0f0dd1b8ca) so a change toward "safe" shows.
+func TestComposerBoxLabeledTopRule(t *testing.T) {
+	rule := strings.Repeat("─", 80)
+	labeled := strings.Repeat("─", 72) + " katya ─"
+	status := []string{"  >>  model * xx · ctx 12%", "  ⏵⏵ bypass permissions on · 1 shell"}
+	withStatus := func(lines ...string) []string { return append(lines, status...) }
+	for _, tc := range []struct {
+		name      string
+		lines     []string
+		wantShell bool
+		want      string // classifyHumanPrompt with checkDraft
+		base      string // the base's answer, for the record
+	}{
+		// The fix: holds the base did not have.
+		{"labeled top, empty shell mode", withStatus("⏺ done.", "", labeled, shellModeLine, rule), true, NudgeDeferReasonShellMode, ""},
+		{"labeled top, shell-mode draft", withStatus("⏺ done.", "", labeled, shellModeLine+"ls -la", rule), true, NudgeDeferReasonShellMode, ""},
+		{"labeled shell draft under a stale empty prompt", withStatus("❯\u00a0", "", labeled, shellModeLine+"pwd", rule), true, NudgeDeferReasonShellMode, ""},
+		{"narrow pane, short label, empty shell mode", withStatus("", "── katya ─", shellModeLine, "──────────"), true, NudgeDeferReasonShellMode, ""},
+		{"trailing blank rows under the status block", append(withStatus("", labeled, shellModeLine, rule), "", "", "", "", "", "", "", "", "", ""), true, NudgeDeferReasonShellMode, ""},
+		// Unchanged from the base.
+		{"labeled top, person's draft (held as before)", withStatus("⏺ done.", "", labeled, "❯\u00a0half a sentence", rule), false, NudgeDeferReasonComposerNotFound, NudgeDeferReasonComposerNotFound},
+		{"labeled top, empty prompt box (safe as before)", withStatus("⏺ done.", "", labeled, "❯\u00a0", rule), false, "", ""},
+		{"plain rules, empty shell mode", withStatus("⏺ done.", "", rule, shellModeLine, rule), false, NudgeDeferReasonShellMode, NudgeDeferReasonShellMode},
+		{"a labeled-looking row inside a plain-framed shell draft", []string{rule, shellModeLine + "echo", labeled, rule}, false, NudgeDeferReasonHumanDraft, NudgeDeferReasonHumanDraft},
+		{"labeled box above a newer draft", []string{labeled, "❯\u00a0", rule, "❯\u00a0my draft"}, false, NudgeDeferReasonComposerNotFound, NudgeDeferReasonComposerNotFound},
+		{"labeled box with old text above an empty prompt", []string{labeled, "❯\u00a0old draft", rule, "❯\u00a0"}, false, "", ""},
+		{
+			"a labeled box pasted into a labeled draft", withStatus(labeled, "❯\u00a0my unfinished draft", labeled, "❯\u00a0<system-reminder>", "example", "</system-reminder>", rule),
+			false, NudgeDeferReasonComposerNotFound, NudgeDeferReasonComposerNotFound,
+		},
+		{
+			"a live draft closing a reminder quoted above it", withStatus(labeled, "❯\u00a0<system-reminder>", labeled, "❯\u00a0my draft ends with </system-reminder>", rule),
+			false, NudgeDeferReasonComposerNotFound, NudgeDeferReasonComposerNotFound,
+		},
+		{"a labeled shell box quoted in output with a reply under it", []string{"⏺ The captured pane was:", labeled, shellModeLine, rule, "⏺ Done."}, false, "", ""},
+		{"more than eight rows under the bottom rule", []string{labeled, shellModeLine, rule, "  1", "  2", "  3", "  4", "  5", "  6", "  7", "  8", "  9"}, false, "", ""},
+		{"a plain rule between the label and the bottom", []string{"⏺ quoted:", labeled, shellModeLine, rule, "text", rule}, false, "", ""},
+		{"a labeled line is never a bottom rule", withStatus("⏺ done.", "", rule, "❯\u00a0text", labeled), false, NudgeDeferReasonComposerNotFound, NudgeDeferReasonComposerNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, boxed := readComposerBox(tc.lines, DefaultReadyPromptPrefix); boxed && tc.wantShell {
+				t.Fatalf("readComposerBox read a box; the labeled check would not run")
+			}
+			if shell := labeledShellBox(tc.lines, DefaultReadyPromptPrefix); shell != tc.wantShell {
+				t.Fatalf("labeledShellBox = %v, want %v", shell, tc.wantShell)
+			}
+			got := classifyHumanPrompt(tc.lines, DefaultReadyPromptPrefix, true)
+			if got != tc.want {
+				t.Fatalf("classifyHumanPrompt = %q, want %q (base %q)", got, tc.want, tc.base)
+			}
+			if tc.base != "" && got == "" {
+				t.Fatalf("safe where the base held (%q)", tc.base)
+			}
+		})
+	}
+	// The same decisions at their callers: no text key into a labeled
+	// shell-mode box, and no Enter once one appears after typing, on an
+	// attached pane and on a detached one.
+	labeledComposer := func(body string) string {
+		return "⏺ Done. The tests pass.\n" + labeled + "\n" + body + "\n" + rule + "\n" + strings.Join(status, "\n")
+	}
+	for name, screen := range map[string]string{
+		"empty shell mode":                     labeledComposer(shellModeLine),
+		"a shell command typed":                labeledComposer(shellModeLine + "pwd"),
+		"a shell command under a stale prompt": "❯\u00a0\n" + labeledComposer(shellModeLine+"pwd"),
+	} {
+		t.Run("guard types nothing: "+name, func(t *testing.T) {
+			fe := &panePromptExecutor{screen: screen, attached: true}
+			tm, session := newGuardTestTmux(fe)
+			err := tm.NudgeSession(session, guardTestNudge)
+			if keys := fe.keyCalls(); len(keys) != 0 {
+				t.Fatalf("NudgeSession typed into a labeled shell-mode box: %q", keys)
+			}
+			assertDeferred(t, err, NudgeDeferReasonShellMode)
+		})
+	}
+	for _, attached := range []bool{true, false} {
+		t.Run(fmt.Sprintf("no Enter when shell mode opens after typing (attached=%v)", attached), func(t *testing.T) {
+			fe := &panePromptExecutor{screen: idleComposerFixture, attached: attached}
+			fe.onType = func(string) string { return labeledComposer(shellModeLine + guardTestNudge) }
+			tm, session := newGuardTestTmux(fe)
+			err := tm.NudgeSession(session, guardTestNudge)
+			if n := fe.enterCount(); n != 0 {
+				t.Fatalf("sent %d Enter(s) into a labeled shell-mode box", n)
+			}
+			assertDeferred(t, err, NudgeDeferReasonShellMode)
+		})
+	}
+	for _, tc := range []struct {
+		line string
+		want bool
+	}{
+		{labeled, true},
+		{"── katya ─", true},
+		{"  " + labeled, true},
+		{rule, false},
+		{"─ katya ──────", false},
+		{"── a ─", false},
+		{strings.Repeat("─", 72) + " note", false},
+		{"note " + strings.Repeat("─", 72), false},
+		{strings.Repeat("─", 72) + " a ─ b ─", false},
+		{strings.Repeat("─", 72) + "   ─", false},
+		{strings.Repeat("─", 72) + "katya─", false},
+	} {
+		if got := isLabeledRule(tc.line); got != tc.want {
+			t.Errorf("isLabeledRule(%q) = %v, want %v", tc.line, got, tc.want)
+		}
+	}
+}
