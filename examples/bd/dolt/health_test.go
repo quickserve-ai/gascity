@@ -2149,10 +2149,9 @@ func TestHealthScriptSurfacesQuarantineInJSON(t *testing.T) {
 // that died mid-flatten and blocks GC like a quarantine, so health lists it;
 // a marker whose pid is alive is a run in progress and is not listed.
 func TestHealthScriptReportsAStrandedInProgressMarker(t *testing.T) {
-	gone := exec.Command("true")
-	if err := gone.Run(); err != nil {
-		t.Fatalf("run true: %v", err)
-	}
+	// A pid above every system's pid limit is never alive; no subprocess
+	// is started to get one (the resource census counts each).
+	const gonePid = 2147483646
 	for _, tc := range []struct {
 		name string
 		pid  int
@@ -2160,7 +2159,7 @@ func TestHealthScriptReportsAStrandedInProgressMarker(t *testing.T) {
 		want int
 		text string
 	}{
-		{"dead run is reported", gone.Process.Pid, 3 * time.Hour, 1, "without recording its verdict"},
+		{"dead run is reported", gonePid, 3 * time.Hour, 1, "without recording its verdict"},
 		{"live run is not", os.Getpid(), 3 * time.Hour, 0, ""},
 		{"a live pid on a marker older than 6 h is flagged", os.Getpid(), 7 * time.Hour, 1, "investigate"},
 	} {
