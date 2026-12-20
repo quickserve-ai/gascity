@@ -138,13 +138,17 @@ func TestRecoveryKeepsTheKeyOfARunningRuntime(t *testing.T) {
 	env := map[string]string{"CLAUDE_CONFIG_DIR": moved}
 	tp := TemplateParams{
 		TemplateName: "worker", SessionName: "worker", Command: "claude", WorkDir: workDir, ResolvedProvider: claudeResumeProvider(),
-		Env: maps.Clone(env), OperatorEnv: env,
+		Prompt: "you are worker", Env: maps.Clone(env), OperatorEnv: env,
 	}
 	cfg := &config.City{Agents: []config.Agent{{Name: "worker"}}}
 
 	// The control: a start, not an adoption, does clear this key.
 	if present, probeable := staleResumeKeyProbe(launchTranscriptRoots(cfg, tp), "claude", workDir, "k-1"); present || !probeable {
 		t.Fatalf("probe = present %v, probeable %v; want the transcript read as absent", present, probeable)
+	}
+
+	if _, delivery, err := templateParamsToConfigWithDelivery(tp); err != nil || !delivery.Delivered {
+		t.Fatalf("delivery = %+v, %v; want a prompt a first start would deliver, or primed_at below proves nothing", delivery, err)
 	}
 
 	clk := &clock.Fake{Time: time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)}

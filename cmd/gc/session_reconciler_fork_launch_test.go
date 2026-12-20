@@ -13,19 +13,15 @@ import (
 )
 
 // TestRecoverRunningPendingCreate_BuildFailResidueMatchesStore pins the WI-6 R4
-// residue-coherence contract on the buildPreparedStart-ERROR abort path: the residue
-// recoverRunningPendingCreate returns carries the started_config_hash the store holds,
-// so the same-tick config-drift gate never reads a hash the store does not have
-// (#127-class drift). The rebuild aborts here on fork + wake_mode=fresh (Q2), which
-// needs a row with no committed start. It used to be reached from a committed row too,
-// by way of the stale-resume clear; an adopted runtime's row is never cleared
-// (ga-b6v4xy), so the second test below holds that half.
+// residue-coherence contract on the buildPreparedStart-ERROR abort path (here fork +
+// wake_mode=fresh, Q2): the residue recoverRunningPendingCreate returns carries the
+// started_config_hash the store holds, so the same-tick config-drift gate never reads a
+// hash the store does not have (#127-class drift). An adopted runtime's row is never
+// cleared for an absent transcript (ga-b6v4xy), so both still hold the committed hash. A
+// start that does clear it before it aborts is held to the same rule in
+// TestBuildPreparedStart_ForkValidationNotBypassedByStaleKeyRecovery.
 func TestRecoverRunningPendingCreate_BuildFailResidueMatchesStore(t *testing.T) {
 	candidate, cfg, store := newForkSessionCandidate(t, forkClaude(), "brain-xyz", "fresh")
-	if err := store.SetMetadata(candidate.info.ID, "started_config_hash", ""); err != nil {
-		t.Fatal(err)
-	}
-	candidate.info.StartedConfigHash = ""
 	transcriptReadsAbsent(t)
 	key := candidate.info.SessionKey
 
@@ -33,38 +29,30 @@ func TestRecoverRunningPendingCreate_BuildFailResidueMatchesStore(t *testing.T) 
 	if ok {
 		t.Fatal("recoverRunningPendingCreate ok=true; want false (buildPreparedStart errors on fork + wake_mode=fresh)")
 	}
-	got, err := store.Get(candidate.info.ID)
-	if err != nil {
-		t.Fatalf("store.Get: %v", err)
+	got := mustGetBead(t, store, candidate.info.ID).Metadata
+	if got["started_config_hash"] != "deadbeef" || got["session_key"] != key {
+		t.Fatalf("store after an aborted recovery: hash %q, key %q; want deadbeef and %q untouched", got["started_config_hash"], got["session_key"], key)
 	}
-	if v, present := residue["started_config_hash"]; !present || v != got.Metadata["started_config_hash"] || v != "" {
-		t.Fatalf("residue started_config_hash = %q (present=%v), store %q; want both empty", v, present, got.Metadata["started_config_hash"])
-	}
-	if got.Metadata["session_key"] != key {
-		t.Fatalf("session_key = %q after an aborted recovery, want %q untouched", got.Metadata["session_key"], key)
+	if folded := candidate.info.ApplyPatch(residue); folded.StartedConfigHash != got["started_config_hash"] {
+		t.Fatalf("folded snapshot StartedConfigHash = %q, store %q; want them equal", folded.StartedConfigHash, got["started_config_hash"])
 	}
 }
 
 // TestRecoverRunningPendingCreate_CommittedForkKeepsItsHashAndKey: a running warm arm
 // whose own transcript the current roots cannot see is adopted as it is. The stale-resume
-// clear would have emptied its hash and key, and then failed the fork check (ga-b6v4xy).
+// clear would have emptied its hash and key, then failed the fork check on the parent's
+// transcript, which those roots cannot see either (ga-b6v4xy).
 func TestRecoverRunningPendingCreate_CommittedForkKeepsItsHashAndKey(t *testing.T) {
-	candidate, cfg, store := newForkSessionCandidate(t, forkClaude(), "brain-xyz", "fresh")
-	if candidate.info.StartedConfigHash != "deadbeef" || candidate.info.SessionKey == "" {
-		t.Fatalf("fixture hash %q, key %q; want a committed start with a key", candidate.info.StartedConfigHash, candidate.info.SessionKey)
-	}
+	candidate, cfg, store := newForkSessionCandidate(t, forkClaude(), "brain-xyz", "resume")
 	transcriptReadsAbsent(t)
 	key := candidate.info.SessionKey
 
 	if ok, _ := recoverRunningPendingCreate(t.TempDir(), candidate.info, candidate.tp, cfg, store, nil, clock.Real{}, io.Discard, nil); !ok {
 		t.Fatal("recovery did not heal a running warm arm")
 	}
-	got, err := store.Get(candidate.info.ID)
-	if err != nil {
-		t.Fatalf("store.Get: %v", err)
-	}
-	if got.Metadata["session_key"] != key || got.Metadata["started_config_hash"] == "" {
-		t.Fatalf("session_key %q, started_config_hash %q; want %q kept and a committed hash", got.Metadata["session_key"], got.Metadata["started_config_hash"], key)
+	got := mustGetBead(t, store, candidate.info.ID).Metadata
+	if got["session_key"] != key || got["started_config_hash"] == "" {
+		t.Fatalf("session_key %q, started_config_hash %q; want %q kept and a committed hash", got["session_key"], got["started_config_hash"], key)
 	}
 }
 
@@ -436,8 +424,12 @@ func TestBuildPreparedStart_ForkValidationNotBypassedByStaleKeyRecovery(t *testi
 			}
 			t.Cleanup(func() { staleResumeKeyProbe = prevProbe })
 
-			prepared, _, err := buildPreparedStart(candidate, cfg, store)
+			prepared, partial, err := buildPreparedStart(candidate, cfg, store)
 			if tc.wantErr {
+				// The clear landed before the abort: the Info it returns must say so.
+				if stored := mustGetBead(t, store, candidate.info.ID).Metadata["started_config_hash"]; stored != "" || partial.StartedConfigHash != stored {
+					t.Errorf("started_config_hash: returned %q, store %q; want both cleared", partial.StartedConfigHash, stored)
+				}
 				if err == nil {
 					t.Fatalf("buildPreparedStart = nil error, want loud failure; command=%q", prepared.cfg.Command)
 				}
