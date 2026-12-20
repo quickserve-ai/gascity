@@ -47,6 +47,22 @@ import (
 //   - GC_TEST_FAIL_AFTER_FLATTEN_COMMIT replaces the flatten marker SELECT,
 //     the statement after F, with one the server rejects: F is committed and
 //     the call still fails.
+//   - GC_TEST_AFTER_FLATTEN_CHMOD_DIR names a directory the shim makes
+//     read-only (mode 0500) right after the flatten call returns, so a marker
+//     install the run makes after its writability probe fails (ga-xluyfg.3).
+//   - GC_TEST_FAIL_FLATTEN_RESET replaces the flatten's DOLT_RESET with a
+//     statement the server rejects, after the checkpoint K: the call fails
+//     with HEAD still at K (ga-xluyfg.3).
+//   - GC_TEST_CHMOD_AT_ACTIVE_BRANCH_DIR names a directory the shim makes
+//     read-only (mode 0500) when the first SELECT active_branch() arrives:
+//     in the flatten-window fixture that is the probe right before the
+//     in-progress marker is written, after the run's writability probe
+//     (ga-xluyfg.3).
+//   - GC_TEST_KILL_AFTER_FLATTEN kills the compactor right after the flatten
+//     call returns, before its verdict: SIGKILL to the shim's parent (the
+//     bounded-call wrapper) and grandparent (run.sh, whose dolt_query calls
+//     the wrapper directly), as an order timeout or a host restart would
+//     (ga-xluyfg.3).
 //
 // The shim directory also carries a gc stub: a quarantine sends mail, and the
 // real gc on PATH must never be reached from a test.
@@ -64,6 +80,13 @@ run_side_sql() {
   printf '%s\n' "$side_rc" > "$2"
 }
 case "$*" in
+  *"SELECT active_branch()"*)
+    if [ -n "${GC_TEST_CHMOD_AT_ACTIVE_BRANCH_DIR:-}" ] && [ ! -f "$GC_TEST_SHIM_DIR/branchchmod.done" ]; then
+      chmod 500 "$GC_TEST_CHMOD_AT_ACTIVE_BRANCH_DIR"
+      printf '%s\n' "$?" > "$GC_TEST_SHIM_DIR/branchchmod.done"
+    fi
+    exec "$real" "$@"
+    ;;
   *"SELECT HASHOF('HEAD')"*)
     n=$(cat "$GC_TEST_SHIM_DIR/headprobes" 2>/dev/null || echo 0)
     n=$((n + 1))
@@ -99,6 +122,12 @@ case "$*" in
           if [ -n "${GC_TEST_FAIL_FLATTEN_COMMIT:-}" ]; then
             a="${a%%"$commit"*}SELECT gc_test_commit_failure FROM gc_test_no_such_table;${a#*"$commit"}"
           fi
+          if [ -n "${GC_TEST_FAIL_FLATTEN_RESET:-}" ]; then
+            rpre=${a%%"CALL DOLT_RESET('--soft'"*}
+            rrest=${a#"$rpre"}
+            rstmt="${rrest%%"');"*}');"
+            a="${rpre}SELECT gc_test_reset_failure FROM gc_test_no_such_table;${rrest#"$rstmt"}"
+          fi
           if [ -n "${GC_TEST_FAIL_AFTER_FLATTEN_COMMIT:-}" ]; then
             marker="SELECT 'flatten' AS gc_compact_step;"
             a="${a%%"$marker"*}SELECT gc_test_after_failure FROM gc_test_no_such_table;${a#*"$marker"}"
@@ -131,6 +160,17 @@ case "$*" in
         }' "$GC_TEST_SHIM_DIR/flatten.raw"
     else
       "$real" "$@" || rc=$?
+    fi
+    if [ -n "${GC_TEST_AFTER_FLATTEN_CHMOD_DIR:-}" ]; then
+      chmod 500 "$GC_TEST_AFTER_FLATTEN_CHMOD_DIR"
+      printf '%s\n' "$?" > "$GC_TEST_SHIM_DIR/chmod.done"
+    fi
+    if [ -n "${GC_TEST_KILL_AFTER_FLATTEN:-}" ]; then
+      wrapper=$PPID
+      compactor=$(ps -o ppid= -p "$wrapper" | tr -d ' ')
+      printf '%s\n' "$rc" > "$GC_TEST_SHIM_DIR/killed.done"
+      kill -KILL "$compactor" "$wrapper"
+      exit 137
     fi
     if [ "$rc" -eq 0 ]; then
       run_side_sql "${GC_TEST_AFTER_FLATTEN_SQL:-}" "$GC_TEST_SHIM_DIR/after.done"
@@ -210,6 +250,10 @@ func flattenWindowQuarantineMarker(cityPath string) string {
 
 func flattenWindowPendingGCMarker(cityPath string) string {
 	return filepath.Join(cityPath, ".gc", "runtime", "packs", "dolt", "compact-pending-gc", "beads")
+}
+
+func flattenWindowInProgressMarker(cityPath string) string {
+	return filepath.Join(cityPath, ".gc", "runtime", "packs", "dolt", "compact-in-progress", "beads")
 }
 
 // assertFlattenCertified: no quarantine, the proof certified, full GC ran.

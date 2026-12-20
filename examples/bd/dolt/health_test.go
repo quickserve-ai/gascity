@@ -2143,6 +2143,95 @@ func TestHealthScriptSurfacesQuarantineInJSON(t *testing.T) {
 	}
 }
 
+// TestHealthScriptReportsAStrandedInProgressMarker: gc dolt compact writes
+// compact-in-progress/<db> before its flatten's reset and removes it at its
+// verdict (ga-xluyfg.3). A marker whose run pid is gone was left by a run
+// that died mid-flatten and blocks GC like a quarantine, so health lists it;
+// a marker whose pid is alive is a run in progress and is not listed.
+func TestHealthScriptReportsAStrandedInProgressMarker(t *testing.T) {
+	// A pid above every system's pid limit is never alive; no subprocess
+	// is started to get one (the resource census counts each).
+	const gonePid = 2147483646
+	for _, tc := range []struct {
+		name string
+		pid  int
+		age  time.Duration
+		want int
+		text string
+	}{
+		{"dead run is reported", gonePid, 3 * time.Hour, 1, "without recording its verdict"},
+		{"live run is not", os.Getpid(), 3 * time.Hour, 0, ""},
+		{"a live pid on a marker older than 6 h is flagged", os.Getpid(), 7 * time.Hour, 1, "investigate"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cityPath := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(cityPath, ".beads"), 0o755); err != nil {
+				t.Fatalf("mkdir: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(cityPath, ".beads", "metadata.json"),
+				[]byte(`{"dolt_database":"hq"}`), 0o644); err != nil {
+				t.Fatalf("write metadata: %v", err)
+			}
+			dir := filepath.Join(cityPath, ".gc", "runtime", "packs", "dolt", "compact-in-progress")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatalf("mkdir in-progress dir: %v", err)
+			}
+			created := time.Now().UTC().Add(-tc.age).Format("2006-01-02T15:04:05Z")
+			body := fmt.Sprintf("db=hq\nreason=flatten in progress: the run that wrote this marker has not reached its verdict\ncreated_at=%s\nmarker_version=2\nrun_token=hq 1.2\npid=%d\n", created, tc.pid)
+			if err := os.WriteFile(filepath.Join(dir, "hq"), []byte(body), 0o600); err != nil {
+				t.Fatalf("write in-progress marker: %v", err)
+			}
+			// A transient sibling from a marker write in flight is never listed.
+			if err := os.WriteFile(filepath.Join(dir, "hq.tmp.AbC123"), []byte(body), 0o600); err != nil {
+				t.Fatalf("write tmp sibling: %v", err)
+			}
+
+			binDir := t.TempDir()
+			writeExecutable(t, filepath.Join(binDir, "gc"), "#!/bin/sh\nexit 1\n")
+			writeExecutable(t, filepath.Join(binDir, "lsof"), "#!/bin/sh\nexit 1\n")
+			writeExecutable(t, filepath.Join(binDir, "nc"), "#!/bin/sh\nexit 1\n")
+			writeExecutable(t, filepath.Join(binDir, "dolt"), "#!/bin/sh\nexit 1\n")
+			root := repoRoot(t)
+			env := append(filteredEnv("GC_CITY_PATH", "GC_PACK_DIR", "GC_DOLT_HOST", "GC_DOLT_PORT", "GC_DOLT_USER", "GC_DOLT_PASSWORD", "GC_HEALTH_SKIP_ZOMBIE_SCAN", "PATH"),
+				"GC_CITY_PATH="+cityPath,
+				"GC_PACK_DIR="+root,
+				"GC_DOLT_HOST=127.0.0.1",
+				"GC_DOLT_PORT=59998",
+				"GC_DOLT_USER=root",
+				"GC_DOLT_PASSWORD=",
+				"GC_HEALTH_SKIP_ZOMBIE_SCAN=1",
+				"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+			)
+			out, err := newHealthScriptCmd(root, env, "--json").Output()
+			if err != nil {
+				t.Fatalf("health.sh --json failed: %v\n%s", err, out)
+			}
+			var report struct {
+				Quarantine []struct {
+					DB     string `json:"db"`
+					Reason string `json:"reason"`
+					AgeSec int    `json:"age_sec"`
+				} `json:"quarantine"`
+			}
+			if err := json.Unmarshal(out, &report); err != nil {
+				t.Fatalf("parse health JSON: %v\n%s", err, out)
+			}
+			if len(report.Quarantine) != tc.want {
+				t.Fatalf("quarantine = %d entries, want %d\n%s", len(report.Quarantine), tc.want, out)
+			}
+			if tc.want == 1 {
+				q := report.Quarantine[0]
+				if q.DB != "hq" || !strings.Contains(q.Reason, "flatten in progress") || !strings.Contains(q.Reason, tc.text) {
+					t.Fatalf("stranded in-progress entry = %+v\n%s", q, out)
+				}
+				if q.AgeSec < 3600 {
+					t.Fatalf("age_sec = %d, want the created_at 3h ago parsed\n%s", q.AgeSec, out)
+				}
+			}
+		})
+	}
+}
+
 // TestHealthScriptQuarantineHumanExitCode pins the operator-facing half of
 // gascity#3729: with the server reachable, a standing quarantine marker must
 // (a) print a "Compaction quarantine" section naming the db/reason/age and
