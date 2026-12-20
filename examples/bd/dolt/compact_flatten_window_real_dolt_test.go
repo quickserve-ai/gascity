@@ -911,7 +911,7 @@ func TestCompactScriptRealDoltIgnoredTablesGetNoException(t *testing.T) {
 // A statement after the flatten commit that fails leaves the branch on F
 // with no proof run. The restore refuses to move a branch that is neither
 // the pre-flight head nor the base, and the run must leave a GC block that a
-// later --gc-only honours (GPT-6.2 Astra round 3 on #411).
+// later --gc-only honors (GPT-6.2 Astra round 3 on #411).
 func TestCompactScriptRealDoltFailureAfterTheFlattenCommitBlocksGC(t *testing.T) {
 	realDolt := realDoltForFlattenWindow(t)
 	shimDir := flattenWindowShim(t, realDolt)

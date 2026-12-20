@@ -104,10 +104,29 @@ func (c *historyProtectionCity) compactCommand(extraEnv ...string) (string, erro
 
 func (c *historyProtectionCity) compactCommandWithArgs(args []string, extraEnv ...string) (string, error) {
 	c.t.Helper()
+	c.waitPastHeadSecond()
 	env := append([]string{"GC_DOLT_COMPACT_THRESHOLD_COMMITS=" + strconv.Itoa(historyProtectionThreshold)}, extraEnv...)
 	out, err := runCompactScriptForRealDoltTest(c.t, c.dolt, c.root, c.city, c.dataDir, c.port, args, env...)
 	c.t.Logf("compact %v (err=%v):\n%s", args, err, out)
 	return out, err
+}
+
+// waitPastHeadSecond waits until the server clock is past the second of the
+// branch's newest reflog entry. The flatten proof refuses a pre-flight head
+// whose reflog entry falls in the same second as preflight's clock read (a
+// return to it cannot be ruled out there), so a run started right after a
+// fixture commit would quarantine by chance (seen in bazel CI on #411). It
+// costs nothing when the head is already older than the current second.
+func (c *historyProtectionCity) waitPastHeadSecond() {
+	c.t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if c.cell("SELECT COUNT(*) FROM dolt_reflog('main') WHERE UNIX_TIMESTAMP(ref_timestamp) >= UNIX_TIMESTAMP(NOW())") == "0" {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	c.t.Fatalf("the server clock did not pass the newest reflog entry's second within 3 s")
 }
 
 func (c *historyProtectionCity) compact(extraEnv ...string) string {
@@ -497,7 +516,6 @@ func TestCompactHistoryRealDoltZeroThresholdOnTheWatermarkDoesNotQuarantine(t *t
 	if c.tag() == "" {
 		t.Fatalf("first sight did not stamp the watermark")
 	}
-	time.Sleep(1100 * time.Millisecond)
 	out, err := c.compactCommand("GC_DOLT_COMPACT_THRESHOLD_COMMITS=0")
 	if strings.Contains(out, "quarantine") {
 		t.Fatalf("a zero-threshold run on the watermark quarantined: %v\n%s", err, out)

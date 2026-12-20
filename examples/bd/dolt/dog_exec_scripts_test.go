@@ -3236,7 +3236,7 @@ func TestCompactScriptNamesLeftoverCheckpointAtHead(t *testing.T) {
 // and requires the generated "compaction: checkpoint <db> " prefix byte for
 // byte. A message that only starts like one, or names another database, is
 // writer history and gets no notice; the flatten proceeds either way.
-func TestCompactScriptRecognisesLoneCheckpointByItsExactPrefix(t *testing.T) {
+func TestCompactScriptRecognizesLoneCheckpointByItsExactPrefix(t *testing.T) {
 	const notice = "is a checkpoint left by an interrupted compaction run; this flatten absorbs it"
 	cases := []struct {
 		name    string
@@ -3267,7 +3267,7 @@ func TestCompactScriptRecognisesLoneCheckpointByItsExactPrefix(t *testing.T) {
 }
 
 // compactDecodeMarker is a fragment of diff_stat_names' awk program text; the
-// decode-failing awk wrapper recognises that decoder's calls by it.
+// decode-failing awk wrapper recognizes that decoder's calls by it.
 const compactDecodeMarker = "the whole cell, or nothing"
 
 // writeCompactDecodeFailingAwk puts an awk first on the fixture's PATH that
@@ -3313,10 +3313,14 @@ func TestCompactScriptQuarantinesWhenATableNameDecodeFails(t *testing.T) {
 		failAt  string
 		content string
 	}{
-		{"pre_flight_head_against_pre_reset_head", "dropped_before_reset", "1",
-			"flatten_content_check=failed: DOLT_DIFF_SUMMARY probe or name decode of the pre-flight head against the pre-reset head failed"},
-		{"schema_names_of_the_content_proof", "content_schema_change", "4",
-			"flatten_content_check=failed: DOLT_DIFF_SUMMARY schema names could not be decoded"},
+		{
+			"pre_flight_head_against_pre_reset_head", "dropped_before_reset", "1",
+			"flatten_content_check=failed: DOLT_DIFF_SUMMARY probe or name decode of the pre-flight head against the pre-reset head failed",
+		},
+		{
+			"schema_names_of_the_content_proof", "content_schema_change", "4",
+			"flatten_content_check=failed: DOLT_DIFF_SUMMARY schema names could not be decoded",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -6989,7 +6993,7 @@ func TestCompactScriptOwnedHistoryRequiresTheGeneratedFlattenMessage(t *testing.
 }
 
 // writeCompactFenceAnchorCutAwk puts an awk first on the fixture's PATH that,
-// on the second run of the reflog anchor/suffix step (recognised by its
+// on the second run of the reflog anchor/suffix step (recognized by its
 // "ki = n + 1" line; the second run is the final fence's read), prints the
 // suffix only through the first flatten commit and exits 1. Every other awk
 // program, and the first anchor run, runs the real awk. Returns the file
@@ -7031,10 +7035,14 @@ func TestCompactScriptFinalFenceFailsWhenItsAnchorStepFails(t *testing.T) {
 		cut   bool
 		fence string
 	}{
-		{"anchor_step_fails_after_printing_through_F", true,
-			"flatten_fence_check=unproven: the reflog anchor check failed"},
-		{"control_whole_read", false,
-			"flatten_fence_check=unproven: reflog entry " + compactFakeFlattenCommit(1) + " after the flatten commit does not keep the commit before it as a parent"},
+		{
+			"anchor_step_fails_after_printing_through_F", true,
+			"flatten_fence_check=unproven: the reflog anchor check failed",
+		},
+		{
+			"control_whole_read", false,
+			"flatten_fence_check=unproven: reflog entry " + compactFakeFlattenCommit(1) + " after the flatten commit does not keep the commit before it as a parent",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -7131,7 +7139,7 @@ func TestCompactScriptRestoreQuarantineNamesAnUnparsedCheckpoint(t *testing.T) {
 }
 
 // writeCompactMalformedVerdictAwk puts an awk first on the fixture's PATH
-// that, on the first run of the sequence walk (recognised by its
+// that, on the first run of the sequence walk (recognized by its
 // "--entries--" separator: the first proof, not the final fence's), runs the
 // real walk and, when it says "proven", bends its verdict line with the given
 // awk action on the fields before printing it and exiting 0. Every other awk
