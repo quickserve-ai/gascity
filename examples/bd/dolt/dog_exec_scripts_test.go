@@ -1422,7 +1422,9 @@ case "$query" in
     exit 64
     ;;
   *"DOLT_RESET"*)
-    if [[ "$query" == *"--hard"* ]]; then
+    # The restore after a failed flatten: a soft reset with no commit
+    # (the flatten itself soft-resets and then commits).
+    if [[ "$query" == *"--soft"* && "$query" != *"DOLT_COMMIT"* ]]; then
       set_head headcommit
       exit 0
     fi
@@ -3908,8 +3910,11 @@ func TestCompactScriptRestoresHeadWhenFlattenCommitFails(t *testing.T) {
 		t.Fatalf("read dolt log: %v", err)
 	}
 	log := string(logData)
-	if !strings.Contains(log, "DOLT_RESET('--hard', 'headcommit')") {
-		t.Fatalf("flatten failure did not restore original HEAD:\n%s", log)
+	if !strings.Contains(log, "DOLT_RESET('--soft', 'headcommit')") {
+		t.Fatalf("flatten failure did not restore original HEAD with a soft reset:\n%s", log)
+	}
+	if strings.Contains(log, "DOLT_RESET('--hard'") {
+		t.Fatalf("flatten failure must never hard-reset: it discards writers' committed and pending rows (ga-36j6br):\n%s", log)
 	}
 	if strings.Contains(log, "DOLT_GC") {
 		t.Fatalf("flatten failure must not run full GC:\n%s", log)
@@ -3940,8 +3945,8 @@ func TestCompactScriptRefusesToRestoreOverExternalHeadAdvance(t *testing.T) {
 		t.Fatalf("read dolt log: %v", err)
 	}
 	log := string(logData)
-	if strings.Contains(log, "DOLT_RESET('--hard', 'headcommit')") {
-		t.Fatalf("flatten failure must not hard-reset over external writer HEAD:\n%s", log)
+	if strings.Contains(log, "DOLT_RESET('--hard'") || strings.Contains(log, "DOLT_RESET('--soft', 'headcommit')") {
+		t.Fatalf("flatten failure must not move the branch over external writer HEAD:\n%s", log)
 	}
 	if strings.Contains(log, "DOLT_GC") {
 		t.Fatalf("flatten failure must not run full GC:\n%s", log)
