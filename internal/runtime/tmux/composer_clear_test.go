@@ -3,6 +3,7 @@ package tmux
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -967,9 +968,11 @@ func TestNudgeSessionWithholdsSubmitWhenShellModeOpensAfterPaste(t *testing.T) {
 	}
 }
 
-// The clear's own read fails: whether the box is in shell mode cannot be
-// told, so nothing is typed.
-func TestNudgeSessionTypesNothingWhenTheClearCannotReadTheBox(t *testing.T) {
+// The clear's own read fails. As on base, the clear falls back to one Ctrl-U
+// and the text goes in; on a shell-mode box the submit chokepoint withholds
+// Enter, so nothing runs (review round 2: deferring here stopped delivery on
+// ordinary panes too).
+func TestNudgeSessionWithholdsEnterWhenTheClearCannotReadAShellBox(t *testing.T) {
 	pane := newFakeClaudePane("")
 	pane.shell = true
 	pane.captureErr = errors.New("capture failed under load")
@@ -977,10 +980,42 @@ func TestNudgeSessionTypesNothingWhenTheClearCannotReadTheBox(t *testing.T) {
 	tm := newFakeClaudeTmux(pane)
 
 	err := tm.NudgeSession(pane.sessionName, "ga-ty5vno probe")
-	if !errors.Is(err, ErrNudgeDeferredHumanPrompt) {
-		t.Fatalf("NudgeSession = %v, want a deferral", err)
+	assertDeferred(t, err, NudgeDeferReasonShellMode)
+	if len(pane.shellRan) != 0 || len(pane.submitted) != 0 || pane.keyCount("Enter") != 0 {
+		t.Fatalf("ran %q, submitted %q, keys %q; want no Enter", pane.shellRan, pane.submitted, pane.keys)
 	}
-	if len(pane.literals) != 0 || len(pane.keys) != 0 || len(pane.shellRan) != 0 {
-		t.Fatalf("typed %q, keys %q, ran %q; want nothing", pane.literals, pane.keys, pane.shellRan)
+}
+
+// The same failed read on an ordinary box delivers, as it did on base.
+func TestNudgeSessionDeliversWhenTheClearCannotReadAnOrdinaryBox(t *testing.T) {
+	pane := newFakeClaudePane("")
+	pane.captureErr = errors.New("capture failed under load")
+	pane.captureErrOnCapture = 4
+	tm := newFakeClaudeTmux(pane)
+	const msg = "ga-ty5vno ordinary probe"
+
+	if err := tm.NudgeSession(pane.sessionName, msg); err != nil {
+		t.Fatalf("NudgeSession: %v", err)
+	}
+	if !slices.Equal(pane.submitted, []string{msg}) {
+		t.Fatalf("Claude received %q, want only %q", pane.submitted, msg)
+	}
+}
+
+// A shell draft that will not clear (here: holding a key-shaped string) defers
+// as shell_mode, and the deferral carries none of the draft.
+func TestShellModeDeferralNeverCarriesTheDraft(t *testing.T) {
+	const secret = "sk-not-a-real-key-7z9"
+	pane := newFakeClaudePane("export TOKEN=" + secret)
+	pane.shell, pane.ignoreCtrlU = true, true
+	tm := newFakeClaudeTmux(pane)
+
+	err := tm.NudgeSession(pane.sessionName, "ga-ty5vno probe")
+	assertDeferred(t, err, NudgeDeferReasonShellMode)
+	if strings.Contains(err.Error(), secret) || strings.Contains(fmt.Sprintf("%+v", err), secret) {
+		t.Fatalf("the deferral carries the draft: %v", err)
+	}
+	if len(pane.literals) != 0 || len(pane.shellRan) != 0 || pane.keyCount("BSpace") != 0 {
+		t.Fatalf("typed %q, ran %q, keys %q; want no text and no Backspace into a non-empty box", pane.literals, pane.shellRan, pane.keys)
 	}
 }

@@ -286,26 +286,39 @@ func (t *Tmux) isClaudeTarget(target string) bool {
 func (t *Tmux) clearInputBeforePaste(session, target string) error {
 	if t.isClaudeTarget(target) {
 		mayType := func() error { return t.noClientAttached(session) }
-		st, err := t.readShellBox(target)
-		if err != nil {
-			// Whether the box is in shell mode cannot be told, and a Ctrl-U
-			// does not leave it: type nothing (ga-ty5vno).
+		// A read that fails here falls back to the single Ctrl-U, as before
+		// (ga-ty5vno review round 2: deferring would stop delivery on every
+		// ordinary pane whose one capture failed). If the box was in shell
+		// mode after all, the submit chokepoint still withholds Enter.
+		if st, err := t.readShellBox(target); err == nil {
+			return t.clearClaudeBox(session, target, st, mayType)
+		}
+	}
+	if _, err := t.run("send-keys", "-t", paneTarget(target), "C-u"); err != nil {
+		return err
+	}
+	time.Sleep(50 * time.Millisecond)
+	return nil
+}
+
+// clearClaudeBox is clearInputBeforePaste for a Claude box it could read: it
+// takes the box out of shell mode first (leaveShellMode), then empties it.
+// When no framed box is found it sends the single Ctrl-U, as before.
+func (t *Tmux) clearClaudeBox(session, target string, st shellBox, mayType func() error) error {
+	if st.shell {
+		if err := t.leaveShellMode(session, target, st, mayType); err != nil {
+			return err
+		}
+		var err error
+		if st, err = t.readShellBox(target); err != nil {
 			return &NudgeDeferredError{Session: session, Reason: NudgeDeferReasonCaptureFailed, Stage: nudgeGuardStageBeforeType, Err: err}
 		}
 		if st.shell {
-			if err := t.leaveShellMode(session, target, st, mayType); err != nil {
-				return err
-			}
-			if st, err = t.readShellBox(target); err != nil {
-				return &NudgeDeferredError{Session: session, Reason: NudgeDeferReasonCaptureFailed, Stage: nudgeGuardStageBeforeType, Err: err}
-			}
-			if st.shell {
-				return &NudgeDeferredError{Session: session, Reason: NudgeDeferReasonShellMode, Stage: nudgeGuardStageBeforeType}
-			}
+			return &NudgeDeferredError{Session: session, Reason: NudgeDeferReasonShellMode, Stage: nudgeGuardStageBeforeType}
 		}
-		if in, ok := readClaudeInput(st.undimmed); ok {
-			return t.emptyInput(target, in, mayType)
-		}
+	}
+	if in, ok := readClaudeInput(st.undimmed); ok {
+		return t.emptyInput(target, in, mayType)
 	}
 	if _, err := t.run("send-keys", "-t", paneTarget(target), "C-u"); err != nil {
 		return err
@@ -518,13 +531,29 @@ func (t *Tmux) leaveShellMode(session, target string, st shellBox, mayType func(
 			return err
 		}
 	}
+	// The live box must read as a prompt box, not in shell mode, on two
+	// reads in a row: one frame of a redraw can show neither box nor marker
+	// (ga-ty5vno review round 2).
+	confirmed := 0
+	var lastErr error
 	for waited := time.Duration(0); ; waited += inputRedrawPoll {
-		if next, err := t.readShellBox(target); err == nil && !next.shell {
+		next, err := t.readShellBox(target)
+		lastErr = err
+		if err == nil && !next.shell {
 			if box, ok := readComposerBox(next.undimmed, DefaultReadyPromptPrefix); ok && !box.shell {
-				return nil
+				if confirmed++; confirmed >= 2 {
+					return nil
+				}
+			} else {
+				confirmed = 0
 			}
+		} else {
+			confirmed = 0
 		}
 		if waited >= inputRedrawWait {
+			if lastErr != nil {
+				return deferred(NudgeDeferReasonCaptureFailed, lastErr)
+			}
 			return deferred(NudgeDeferReasonShellMode, nil)
 		}
 		time.Sleep(inputRedrawPoll)
