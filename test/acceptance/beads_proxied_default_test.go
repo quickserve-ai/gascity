@@ -601,6 +601,7 @@ func TestSchedulerLagOnly(t *testing.T) {
 	t.Run("never-fired orders", testNeverFiredOrders)
 	t.Run("repeat dispatch beads", testRepeatDispatchBeads)
 	t.Run("status reads", testReadStatus)
+	t.Run("known partial status reasons", testKnownPartialStatusReasons)
 }
 
 // statusReadLimit bounds how many times readStatus runs gc status. A read that
@@ -701,6 +702,70 @@ func mustCompleteStatusJSON(t *testing.T, label string, reads []statusRead) {
 	}
 }
 
+// statusKnownPartialReason matches the partial_errors entries a status of a
+// new proxied default-pack city reports by design (ga-n5ie2v), for the city
+// and the named rigs only:
+//   - "<scope> work ready: reading complete ready projection from cache: bead
+//     cache unavailable", where scope is "city" or "rig <name>". The status
+//     endpoint reads work ready from the cache only, and a plain BdStore's
+//     dependency witness latches only after bd lists a row with a blocks
+//     edge, so a ledger with none stays here.
+//   - "sessions: loading session snapshot timed out after <duration>", the
+//     status endpoint's own short session-read budget, which a loaded runner
+//     misses.
+//
+// The busy-cache variant, another rig's name and every other reason are not
+// on this list.
+func statusKnownPartialReason(rigs []string) *regexp.Regexp {
+	scopes := []string{"city"}
+	for _, rig := range rigs {
+		scopes = append(scopes, regexp.QuoteMeta("rig "+rig))
+	}
+	return regexp.MustCompile(`^(?:(?:` + strings.Join(scopes, "|") +
+		`) work ready: reading complete ready projection from cache: bead cache unavailable|sessions: loading session snapshot timed out after [0-9]+(?:\.[0-9]+)?(?:ms|s))$`)
+}
+
+// statusJSONUnknownPartialReasons returns the partial_errors entries of gc
+// status --json's stdout that statusKnownPartialReason(rigs) does not match.
+// A partial status with no reasons is one unknown reason: nothing says why.
+func statusJSONUnknownPartialReasons(stdout string, rigs ...string) ([]string, error) {
+	partial, err := statusJSONPartial(stdout)
+	if err != nil || !partial {
+		return nil, err
+	}
+	var view struct {
+		PartialErrors []string `json:"partial_errors"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &view); err != nil {
+		return nil, fmt.Errorf("gc status --json stdout: %w", err)
+	}
+	if len(view.PartialErrors) == 0 {
+		return []string{"(partial with no partial_errors)"}, nil
+	}
+	known := statusKnownPartialReason(rigs)
+	var unknown []string
+	for _, reason := range view.PartialErrors {
+		if !known.MatchString(reason) {
+			unknown = append(unknown, reason)
+		}
+	}
+	return unknown, nil
+}
+
+// mustCompleteOrKnownPartialStatusJSON fails the test unless the judged
+// --json read is complete, or partial only for statusKnownPartialReason(rigs).
+func mustCompleteOrKnownPartialStatusJSON(t *testing.T, label string, reads []statusRead, rigs ...string) {
+	t.Helper()
+	last := reads[len(reads)-1]
+	unknown, err := statusJSONUnknownPartialReasons(last.stdout, rigs...)
+	if err != nil {
+		t.Fatalf("%s: read %d: %v\n%s", label, len(reads), err, last.out)
+	}
+	if len(unknown) > 0 {
+		t.Fatalf("%s: read %d exited 0 with a partial status for a reason this row does not accept: %q\n%s", label, len(reads), unknown, last.out)
+	}
+}
+
 // readStatus calls run until a read does not time out, at most statusReadLimit
 // times, and returns every read. The last one is the read to judge, and one
 // that timed out still carries its error. reset runs before every read,
@@ -731,6 +796,67 @@ func mustReadStatus(t *testing.T, label string, reset func(), run statusRun) []s
 		t.Fatalf("%s: read %d: %v\n%s", label, len(reads), last.err, last.out)
 	}
 	return reads
+}
+
+// testKnownPartialStatusReasons pins which partial statuses
+// mustCompleteOrKnownPartialStatusJSON accepts (ga-n5ie2v): only the two
+// by-design reasons, from the strings handler_status.go writes.
+func testKnownPartialStatusReasons(t *testing.T) {
+	const cityReady = "city work ready: reading complete ready projection from cache: bead cache unavailable"
+	const rigReady = "rig testrig work ready: reading complete ready projection from cache: bead cache unavailable"
+	const sessions = "sessions: loading session snapshot timed out after 1s"
+	status := func(partial bool, reasons ...string) string {
+		b, err := json.Marshal(map[string]any{"city_path": "/c", "partial": partial, "partial_errors": reasons})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	for _, tc := range []struct {
+		name        string
+		stdout      string
+		wantUnknown []string
+		wantErr     bool
+	}{
+		{"complete", `{"city_path":"/c"}`, nil, false},
+		{"the CI city's partial", status(true, cityReady, rigReady, sessions), nil, false},
+		{"city ready only", status(true, cityReady), nil, false},
+		{
+			"busy cache is not known", status(true, "city work ready: reading complete ready projection from busy cache: bead cache unavailable"),
+			[]string{"city work ready: reading complete ready projection from busy cache: bead cache unavailable"},
+			false,
+		},
+		{
+			"a stored-count failure is not known", status(true, cityReady, "city work: stored counts timed out: context deadline exceeded"),
+			[]string{"city work: stored counts timed out: context deadline exceeded"},
+			false,
+		},
+		{"the words inside another reason", status(true, "x "+cityReady), []string{"x " + cityReady}, false},
+		{"partial with no reason", status(true), []string{"(partial with no partial_errors)"}, false},
+		{
+			"a rig this city does not have", status(true, strings.Replace(rigReady, "testrig", "typo", 1)),
+			[]string{strings.Replace(rigReady, "testrig", "typo", 1)},
+			false,
+		},
+		{
+			"a session timeout that is not a duration", status(true, "sessions: loading session snapshot timed out after nonsense"),
+			[]string{"sessions: loading session snapshot timed out after nonsense"},
+			false,
+		},
+		{"a session timeout with a fractional duration", status(true, "sessions: loading session snapshot timed out after 1.5s"), nil, false},
+		{"not a status", `{"error":"boom"}`, nil, true},
+		{"not JSON", "boom", nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			unknown, err := statusJSONUnknownPartialReasons(tc.stdout, "testrig")
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, want error %v", err, tc.wantErr)
+			}
+			if fmt.Sprint(unknown) != fmt.Sprint(tc.wantUnknown) {
+				t.Fatalf("unknown = %q, want %q", unknown, tc.wantUnknown)
+			}
+		})
+	}
 }
 
 // testReadStatus pins which gc status failures are read again, and that the
@@ -1875,14 +2001,18 @@ func TestBeadsProxiedDefaultStart(t *testing.T) {
 	t.Run("start-default-pack", func(t *testing.T) {
 		p.city.StartWithSupervisor()
 
-		// This row judges that gc status runs (exit 0), as it did before
-		// #407; a read that only timed out is read again. It does not judge
-		// completeness: on this proxied city the supervisor API answers exit 0
-		// with "partial": true ("bead cache unavailable" for city and rig work
-		// ready) and stayed partial through a 60 s poll in CI (#407 runs
-		// 50581056849 and 50585613124). Whether that is right is ga-n5ie2v,
-		// which puts mustCompleteStatusJSON back here once it is settled.
-		mustReadStatus(t, "gc status", func() {}, gcStatus(p.city.Env, p.city.Dir))
+		// This row judges gc status --json for completeness, accepting two
+		// partial reasons this city is expected to report (ga-n5ie2v): the
+		// work-ready cache message for the city and testrig (the status
+		// endpoint reads work ready from the bead cache only, and on a plain
+		// BdStore the cache's dependency witness latches only once bd lists a
+		// row with a blocks edge, which a new default-pack city and an empty
+		// rig never have), and the endpoint's short session-read timeout.
+		// Matching the cache message does not show that the missing witness
+		// is its cause; it only bounds what this row lets through. Any other
+		// partial reason fails the row.
+		reads := mustReadStatus(t, "gc status --json", func() {}, gcStatus(p.city.Env, p.city.Dir, "--json"))
+		mustCompleteOrKnownPartialStatusJSON(t, "gc status --json", reads, "testrig")
 
 		// The bd pack imports the dolt pack, whose orders fire on every city.
 		// mol-dog-stale-db's front door is `gc dolt-cleanup --json --probe`;
