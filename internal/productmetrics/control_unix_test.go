@@ -165,7 +165,11 @@ func TestDisableAndPurgeBoundsInitialAndPostUploaderStateLocks(t *testing.T) {
 
 	t.Run("post-uploader state lock", func(t *testing.T) {
 		home, service, _ := newRecordServiceFixture(t, testEventIDThree)
-		service.deps.disableStateWait = 100 * time.Millisecond
+		// disableStateWait bounds BOTH state-lock waits. The first one is
+		// uncontended here and must survive CI CPU starvation, so it needs
+		// the goroutine-race floor, not a sub-second value (TESTING.md
+		// "Test deadline rule"); the second still times out on the held lock.
+		service.deps.disableStateWait = testutil.GoroutineRaceTimeout
 		atUploader := make(chan struct{})
 		releaseUploaderAttempt := make(chan struct{})
 		service.deps.beforeDisableUploaderLock = func() {
@@ -175,6 +179,8 @@ func TestDisableAndPurgeBoundsInitialAndPostUploaderStateLocks(t *testing.T) {
 		call := startDisableAndPurge(t, service)
 		select {
 		case <-atUploader:
+		case early := <-call:
+			t.Fatalf("off returned before uploader phase: %+v err=%v", early.result, early.err)
 		case <-time.After(hangBudget):
 			t.Fatal("off did not reach uploader phase")
 		}
