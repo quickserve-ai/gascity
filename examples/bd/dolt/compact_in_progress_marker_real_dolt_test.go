@@ -23,11 +23,20 @@ func packStateDir(cityPath string) string {
 }
 
 // runGCOnly runs --gc-only against the fixture through the same shim.
-func runGCOnly(t *testing.T, shimDir, cityPath, dataDir string, port int, extraEnv ...string) string {
+func runGCOnly(t *testing.T, shimDir, cityPath, dataDir string, port int, extraEnv ...string) (string, error) {
 	t.Helper()
 	env := append([]string{"GC_TEST_SHIM_DIR=" + shimDir, "GC_DOLT_COMPACT_CALL_TIMEOUT_SECS=20"}, extraEnv...)
-	out, _ := runCompactScriptForRealDoltTest(t, filepath.Join(shimDir, "dolt"), repoRoot(t), cityPath, dataDir, port, []string{"--gc-only"}, env...)
-	return out
+	return runCompactScriptForRealDoltTest(t, filepath.Join(shimDir, "dolt"), repoRoot(t), cityPath, dataDir, port, []string{"--gc-only"}, env...)
+}
+
+// assertGCOnlyRefusesOnInProgress: --gc-only fails, names the in-progress
+// marker, and runs no full GC.
+func assertGCOnlyRefusesOnInProgress(t *testing.T, shimDir, cityPath, dataDir string, port int, why string) {
+	t.Helper()
+	gcOut, gcErr := runGCOnly(t, shimDir, cityPath, dataDir, port)
+	if gcErr == nil || strings.Contains(gcOut, "running DOLT_GC --full") || !strings.Contains(gcOut, "in-progress marker exists") {
+		t.Fatalf("--gc-only must fail on the in-progress marker %s (err=%v):\n%s", why, gcErr, gcOut)
+	}
 }
 
 // assertInProgressBlocks checks that the standing in-progress marker stops
@@ -48,15 +57,12 @@ func assertInProgressBlocks(t *testing.T, realDolt, shimDir, cityPath, dataDir s
 		}
 	}
 
-	gcOut := runGCOnly(t, shimDir, cityPath, dataDir, port)
-	if strings.Contains(gcOut, "running DOLT_GC --full") || !strings.Contains(gcOut, "in-progress marker") {
-		t.Fatalf("--gc-only must refuse while the in-progress marker stands:\n%s", gcOut)
-	}
+	assertGCOnlyRefusesOnInProgress(t, shimDir, cityPath, dataDir, port, "while it stands")
 
-	bareOut, _ := runCompactScriptForRealDoltTest(t, filepath.Join(shimDir, "dolt"), repoRoot(t), cityPath, dataDir, port, nil,
+	bareOut, bareErr := runCompactScriptForRealDoltTest(t, filepath.Join(shimDir, "dolt"), repoRoot(t), cityPath, dataDir, port, nil,
 		"GC_TEST_SHIM_DIR="+shimDir, "GC_DOLT_COMPACT_CALL_TIMEOUT_SECS=20", "GC_DOLT_COMPACT_BARE_GC=1")
-	if strings.Contains(bareOut, "bare-gc duration") || !strings.Contains(bareOut, "in-progress marker") {
-		t.Fatalf("a bare GC must refuse while the in-progress marker stands:\n%s", bareOut)
+	if bareErr == nil || strings.Contains(bareOut, "bare-gc duration") || !strings.Contains(bareOut, "in-progress marker exists") {
+		t.Fatalf("a bare GC must fail while the in-progress marker stands (err=%v):\n%s", bareErr, bareOut)
 	}
 
 	runOut, runErr := runFlattenWindowCompact(t, realDolt, shimDir, cityPath, dataDir, port)
@@ -147,10 +153,7 @@ func TestCompactScriptRealDoltFailedQuarantineMarkerInstallStillBlocksGC(t *test
 	if _, statErr := os.Stat(flattenWindowInProgressMarker(cityPath)); statErr != nil {
 		t.Fatalf("a failed quarantine marker install must leave the in-progress marker: %v\n%s", statErr, out)
 	}
-	gcOut := runGCOnly(t, shimDir, cityPath, dataDir, port)
-	if strings.Contains(gcOut, "running DOLT_GC --full") || !strings.Contains(gcOut, "in-progress marker exists") {
-		t.Fatalf("--gc-only must refuse on the in-progress marker after a failed quarantine install:\n%s", gcOut)
-	}
+	assertGCOnlyRefusesOnInProgress(t, shimDir, cityPath, dataDir, port, "after a failed quarantine install")
 }
 
 // A defer whose pending-GC marker install fails leaves the in-progress
@@ -181,10 +184,7 @@ func TestCompactScriptRealDoltFailedDeferMarkerInstallStillBlocksGC(t *testing.T
 	if _, statErr := os.Stat(flattenWindowInProgressMarker(cityPath)); statErr != nil {
 		t.Fatalf("a failed pending-GC marker install must leave the in-progress marker: %v\n%s", statErr, out)
 	}
-	gcOut := runGCOnly(t, shimDir, cityPath, dataDir, port)
-	if strings.Contains(gcOut, "running DOLT_GC --full") || !strings.Contains(gcOut, "in-progress marker exists") {
-		t.Fatalf("--gc-only must refuse on the in-progress marker after a failed defer install:\n%s", gcOut)
-	}
+	assertGCOnlyRefusesOnInProgress(t, shimDir, cityPath, dataDir, port, "after a failed defer install")
 }
 
 // An in-progress marker that cannot be written refuses the flatten before
@@ -211,11 +211,12 @@ func TestCompactScriptRealDoltUnwritableInProgressMarkerRefusesTheFlatten(t *tes
 	}
 }
 
-// Every outcome the run itself reaches lifts its own marker, and the marker
-// that replaces it carries the v2 evidence (ga-xluyfg.3 Done 2): a certified
-// proof (full GC), a recorded defer (pending-GC marker), a quarantine
-// (quarantine marker), and a failed flatten commit restored to the pre-flight
-// head.
+// Every verdict the run records lifts its own marker, and the marker that
+// replaces it carries the v2 evidence (ga-xluyfg.3 Done 2): a certified proof
+// (full GC), a recorded defer (pending-GC marker), a quarantine (quarantine
+// marker). A failed flatten call keeps the marker, restored or not, with an
+// outcome line: the call's exit code does not show the server has finished
+// its statements (Opus and GPT-6.2 Astra reads of #415).
 func TestCompactScriptRealDoltInProgressMarkerLiftedOnEveryRecordedOutcome(t *testing.T) {
 	realDolt := realDoltForFlattenWindow(t)
 	evidence := []string{
@@ -260,14 +261,19 @@ func TestCompactScriptRealDoltInProgressMarkerLiftedOnEveryRecordedOutcome(t *te
 						t.Fatalf("quarantine marker has no %s:\n%s", key, out)
 					}
 				}
-			case tc.atK:
-				if err == nil || !strings.Contains(out, "HEAD is the checkpoint, nothing to restore") {
-					t.Fatalf("want a reset that failed after the checkpoint, HEAD left at K (err=%v):\n%s", err, out)
+			case tc.atK, tc.restore:
+				want := "restored pre-flatten HEAD="
+				if tc.atK {
+					want = "HEAD is the checkpoint, nothing to restore"
 				}
-			case tc.restore:
-				if err == nil || !strings.Contains(out, "restored pre-flatten HEAD=") {
-					t.Fatalf("want a failed flatten restored to the pre-flight head (err=%v):\n%s", err, out)
+				if err == nil || !strings.Contains(out, want) {
+					t.Fatalf("want a failed flatten call (%s) (err=%v):\n%s", want, err, out)
 				}
+				if got := compactMarkerValue(t, flattenWindowInProgressMarker(cityPath), "outcome"); !strings.Contains(got, "flatten call failed") {
+					t.Fatalf("a failed flatten call must keep its in-progress marker with an outcome line, got outcome=%q:\n%s", got, out)
+				}
+				assertGCOnlyRefusesOnInProgress(t, shimDir, cityPath, dataDir, port, "after a failed flatten call")
+				return
 			default:
 				assertFlattenCertified(t, cityPath, out, err)
 			}
@@ -279,5 +285,33 @@ func TestCompactScriptRealDoltInProgressMarkerLiftedOnEveryRecordedOutcome(t *te
 				t.Fatalf("the run never wrote its in-progress marker; the test exercised nothing:\n%s", out)
 			}
 		})
+	}
+}
+
+// A marker directory the run cannot read may hide a stranded marker: --gc-only
+// refuses and raises an event and a mail instead of reading it as absent
+// (GPT-6.2 Astra on #415).
+func TestCompactScriptRealDoltUnreadableInProgressDirRefusesGC(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory modes")
+	}
+	realDolt := realDoltForFlattenWindow(t)
+	shimDir := flattenWindowShim(t, realDolt)
+	cityPath, dataDir, port := setupFlattenWindowDB(t, realDolt)
+	idir := filepath.Join(packStateDir(cityPath), "compact-in-progress")
+	if err := os.MkdirAll(idir, 0o700); err != nil {
+		t.Fatalf("mkdir in-progress dir: %v", err)
+	}
+	if err := os.Chmod(idir, 0o000); err != nil {
+		t.Fatalf("chmod in-progress dir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(idir, 0o700) })
+	gcOut, gcErr := runGCOnly(t, shimDir, cityPath, dataDir, port)
+	if gcErr == nil || strings.Contains(gcOut, "running DOLT_GC --full") || !strings.Contains(gcOut, "in-progress marker cannot be checked") {
+		t.Fatalf("--gc-only must refuse when the in-progress directory cannot be read (err=%v):\n%s", gcErr, gcOut)
+	}
+	gcLog, _ := os.ReadFile(filepath.Join(shimDir, "gc.log"))
+	if !strings.Contains(string(gcLog), "event emit dolt.compact.quarantine") || !strings.Contains(string(gcLog), "mail send") {
+		t.Fatalf("an unreadable in-progress directory must raise an event and a mail:\n%s\n%s", gcLog, gcOut)
 	}
 }

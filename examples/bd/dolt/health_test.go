@@ -2158,10 +2158,11 @@ func TestHealthScriptReportsAStrandedInProgressMarker(t *testing.T) {
 		pid  int
 		age  time.Duration
 		want int
+		text string
 	}{
-		{"dead run is reported", gone.Process.Pid, 3 * time.Hour, 1},
-		{"live run is not", os.Getpid(), 3 * time.Hour, 0},
-		{"a live pid on a marker older than 6 h is reported", os.Getpid(), 7 * time.Hour, 1},
+		{"dead run is reported", gone.Process.Pid, 3 * time.Hour, 1, "without recording its verdict"},
+		{"live run is not", os.Getpid(), 3 * time.Hour, 0, ""},
+		{"a live pid on a marker older than 6 h is flagged", os.Getpid(), 7 * time.Hour, 1, "investigate"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cityPath := t.TempDir()
@@ -2221,7 +2222,7 @@ func TestHealthScriptReportsAStrandedInProgressMarker(t *testing.T) {
 			}
 			if tc.want == 1 {
 				q := report.Quarantine[0]
-				if q.DB != "hq" || !strings.Contains(q.Reason, "flatten in progress") || !strings.Contains(q.Reason, "without recording its verdict") {
+				if q.DB != "hq" || !strings.Contains(q.Reason, "flatten in progress") || !strings.Contains(q.Reason, tc.text) {
 					t.Fatalf("stranded in-progress entry = %+v\n%s", q, out)
 				}
 				if q.AgeSec < 3600 {

@@ -798,12 +798,15 @@ if [ -d "$in_progress_dir" ]; then
         if ! kill -0 "$q_pid" 2>/dev/null; then
           q_why="run pid $q_pid is gone"
         elif [ "$q_age_sec" -ge 21600 ]; then
-          q_why="older than 6 h, so pid $q_pid is not the run that wrote it"
+          q_why="older than 6 h while pid $q_pid is alive: investigate; no run normally takes this long, and the pid may have been reused"
         fi
         ;;
     esac
     [ -n "$q_why" ] || continue
-    q_reason="${q_reason:-flatten in progress} ($q_why: the run ended without recording its verdict in a marker)"
+    case "$q_why" in
+      older*) q_reason="${q_reason:-flatten in progress} ($q_why)" ;;
+      *) q_reason="${q_reason:-flatten in progress} ($q_why: the run ended without recording its verdict in a marker)" ;;
+    esac
     quarantine_list="$quarantine_list$q_db|$q_reason|$q_age_sec
 "
     quarantine_count=$((quarantine_count + 1))
