@@ -17,43 +17,32 @@
 #   0. Version a dirty dolt_ignore in its own commit, so the flatten's -Am
 #      cannot first-commit it (gc's read-only health probe registers its probe
 #      table there and leaves the row uncommitted).
-#   1. Pre-flight: record row counts and value hashes for all user tables and
-#      require HEAD to remain stable across a bounded retry loop.
-#   2. Soft-reset to the history-provenance watermark (the gc-compact-base
-#      tag; see "History protection" below); all data stays staged.
-#   3. Commit everything as a single "compaction: flatten history" commit.
-#   4. Re-check post-flatten row counts, table value hashes, and database
-#      value hash, read as of the flatten's own commit (taken from
-#      DOLT_COMMIT's result), so a writer that commits after the flatten
-#      cannot drift them. Row-count increases are treated as concurrent-writer
-#      evidence and allowed to continue only when table and database value
-#      hashes stay stable. Same-count table hash drift, table-list drift,
-#      or row-count decrease without a proven concurrent writer is
-#      quarantined before full GC.
-#   4a. Local-verify HEAD-stability gate. The pre-flight stability loop cannot
-#      close the residual window between its final HEAD check and the flatten,
-#      nor the window during post-flatten verify, so a normal MVCC writer (the
-#      beads/mail workload) can still commit inside the flatten window. That
-#      legitimately adds rows and shifts value hashes versus the snapshot, which
-#      otherwise looks identical to the ambiguous gain+drift corruption signal.
-#      Quarantining that false positive blocks all future GC of the db and
-#      starves DOLT_GC until host memory is exhausted. So, mirroring the remote-
-#      push path's HEAD-stability defer, gain+drift, row-count-decrease, and
-#      same-count value-hash-drift cases are downgraded from a blocking
-#      quarantine to a skip-and-retry-next-run ONLY when a concurrent writer is
-#      proven. A writer is proven (and distinguished from the flatten's OWN
-#      commit) when either HEAD captured immediately before the mutating reset
-#      differs from the stable pre-flight HEAD (a writer landed in the
-#      preflight->reset window, before the flatten committed), or HEAD captured
-#      after verify moved past the flatten's own commit (a writer landed
-#      during/after verify). All other failures — and any of those signatures
-#      with a stable HEAD — still quarantine. Probe failure leaves the race
-#      unproven and quarantines.
-#   4b. Committed-root drift gate. When per-table verification passed but the
-#      whole-database hash still drifted, DOLT_DIFF_STAT names the tables that
-#      differ across the flatten. Drift is benign only when every named table
-#      is either already verified or a table the -Am first-committed whose
-#      content diff is added-only; anything else quarantines.
+#   1. Pre-flight: record the user tables and require HEAD (H) to remain
+#      stable across a bounded retry loop; read the server's clock just before
+#      the final HEAD check.
+#   2. One invocation: a checkpoint commit K of the whole working set
+#      ("compaction: checkpoint <db> <run>"), a soft reset to the
+#      history-provenance watermark (the gc-compact-base tag; see "History
+#      protection" below), and the flatten commit F ("compaction: flatten
+#      history"). K and F are read from their own DOLT_COMMIT results.
+#   3. Prove the sequence (ga-xluyfg.2): dolt_reflog must show the branch
+#      going H, writer commits, K, writer commits (the last one is P, the head
+#      at the reset), one move to the watermark, F, then only F's descendants,
+#      each a direct child of the one before. The reflog is Dolt's in-memory
+#      ring of its newest 5,000 root updates, so a run whose pre-flight head
+#      has left the ring, or a server restart, leaves the sequence unproven.
+#   4. Prove the content: dolt_diff_stat(P, F). No difference certifies; rows
+#      added only (a write between P and the reset) defers full GC to the next
+#      run; any deleted or modified row, or a table at P (or at H) missing,
+#      quarantines. Unproven also quarantines, on the first occurrence: a
+#      deferral authorizes a later full GC without replaying the proof.
+#      Nothing here trusts HEAD movement or a sampled head (ga-xluyfg).
+#   4a. A writer whose -Am lands between the reset and F commits the reset
+#      working set itself (F then finds nothing to commit); its commit W is
+#      proven exactly as F would be and is never restored over.
+#   4b. A certified flatten whose branch has moved on before full GC defers
+#      GC if the move is a descendant of F, and quarantines if the branch left
+#      F.
 #   5. Run CALL DOLT_GC('--full') to reclaim chunks orphaned by the flatten.
 #
 # Remote push failures are recorded in compact-pending-push markers and do not
@@ -3731,6 +3720,19 @@ flatten_database() {
   fi
 
   table_count=$(wc -l < "$preflight_tmp")
+  # A checkpoint at HEAD is a run that stopped between its checkpoint and
+  # its reset (a timeout, a killed order, a restart). It holds the working
+  # set as it was then and nothing else; this flatten absorbs it like any
+  # commit. Said once, so the leftover is not mistaken for writer history.
+  if head_message=$(query_single_cell "$db" "HEAD message probe failed" \
+       "SELECT message FROM dolt_log LIMIT 1" 2>/dev/null); then
+    case "$head_message" in
+      "compaction:checkpoint"*) # query_single_cell strips spaces
+        printf 'compact: db=%s HEAD %s is a checkpoint left by an interrupted compaction run; this flatten absorbs it\n' \
+          "$db" "$head" >&2
+        ;;
+    esac
+  fi
   printf 'compact: db=%s commits=%s%s tables=%s — flattening...\n' \
     "$db" "$count" "$flatten_target_detail" "$table_count"
 
