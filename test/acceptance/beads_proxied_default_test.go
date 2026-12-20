@@ -18,11 +18,13 @@ package acceptance_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -344,9 +346,8 @@ var (
 	// its first dispatch is running as doctor reads.
 	schedulerInFlightLine = regexp.MustCompile(`^(\S+): never fired since controller start (\S+) ago, gated on open work \S+ \((\S+) old, unassigned; order-tracking bead: a dispatch is in flight\)$`)
 	// schedulerRepeatInFlightLine is the same race on an order that has fired
-	// before: an overdue line, then the young tracking bead of the run now
-	// going. A stale one is not covered: no run has shown it.
-	schedulerRepeatInFlightLine = regexp.MustCompile(`^(\S+: last fired \S+ ago, expected every \S+ \(overdue\)), gated on open work \S+ \((\S+) old, unassigned; order-tracking bead: a dispatch is in flight\)$`)
+	// before: a late line, then the tracking bead of the run now going.
+	schedulerRepeatInFlightLine = regexp.MustCompile(`^(\S+: last fired \S+ ago, expected every \S+ \(.+\)), gated on open work \S+ \((\S+) old, unassigned; order-tracking bead: a dispatch is in flight\)$`)
 )
 
 // schedulerLagOnly reports whether the run's ONLY blocking failure is the test
@@ -367,8 +368,7 @@ var (
 // schedulerDispatchInFlight old ("gate-sweep: never fired since controller
 // start 2m ago, gated on open work ae-wisp-b6m (0s old, unassigned;
 // order-tracking bead: a dispatch is in flight)", runs 38762309551 and
-// 38771902221). A repeat dispatch can be caught the same way (run
-// 50551462371): its overdue line counts for what it does without the gate.
+// 38771902221).
 // A lookup timeout, a never-fired order on an older controller or with no
 // order shown firing, an unreadable history, or any other failing check is
 // NOT lag and stays fatal: those are the defects this assertion has caught
@@ -397,16 +397,10 @@ func schedulerLagOnly(report doctorReport) bool {
 		// first-cycle note, or its closing count line. Anything else,
 		// including a lag line carrying a suffix (", gated on open work ..."
 		// is a stuck item; ", open-work lookup failed: ..." is a failed store
-		// read), is not lag. The one gate that is lag is a dispatch caught in
-		// flight: it is the order's own young tracking bead, not a stuck item.
+		// read), is not lag. The one gated line that is lag is a first
+		// dispatch caught in flight: its gate is the order's own young
+		// tracking bead, not a stuck item.
 		for _, d := range r.Details {
-			if m := schedulerRepeatInFlightLine.FindStringSubmatch(d); m != nil {
-				age, err := time.ParseDuration(m[2])
-				if err != nil || age > schedulerDispatchInFlight {
-					return false
-				}
-				d = m[1]
-			}
 			switch {
 			case schedulerStaleLine.MatchString(d):
 				if !schedulerLateNotStopped(schedulerStaleLine.FindStringSubmatch(d)) {
@@ -555,25 +549,6 @@ func TestSchedulerLagOnly(t *testing.T) {
 			"10 other scheduled order(s) current"), false},
 		{"dispatch in flight with nothing shown firing", report(1, false,
 			"gate-sweep: never fired since controller start 2m ago, gated on open work ae-wisp-b6m (0s old, unassigned; order-tracking bead: a dispatch is in flight)"), false},
-		{"repeat dispatch in flight beside a never-fired order", report(1, false, // run 50551462371
-			"gate-sweep: last fired 1m ago, expected every 1m (overdue), gated on open work af-wisp-hf7 (0s old, unassigned; order-tracking bead: a dispatch is in flight)",
-			"order-tracking-sweep: never fired since controller start 2m ago",
-			"reaper: never fired (controller running 2m, within first cycle)",
-			"13 other scheduled order(s) current"), true},
-		{"overdue repeat dispatch in flight is the only evidence of firing", report(1, false,
-			"gate-sweep: last fired 1m ago, expected every 1m (overdue), gated on open work af-wisp-hf7 (1m old, unassigned; order-tracking bead: a dispatch is in flight)",
-			"order-tracking-sweep: never fired since controller start 2m ago"), true},
-		{"repeat dispatch past the in-flight bound: stuck", report(1, false, stale,
-			"gate-sweep: last fired 2m ago, expected every 1m (overdue), gated on open work af-wisp-hf7 (2m old, unassigned; order-tracking bead: a dispatch is in flight)"), false},
-		{"overdue order gated on another bead", report(1, false, stale,
-			"gate-sweep: last fired 1m ago, expected every 1m (overdue), gated on open work ga-1 (0s old, unassigned)"), false},
-		{"overdue order's tracking bead with a holder", report(1, false, stale,
-			"gate-sweep: last fired 1m ago, expected every 1m (overdue), gated on open work af-wisp-hf7 (0s old, gc-1; order-tracking bead: a dispatch is in flight)"), false},
-		{"stale repeat dispatch in flight", report(1, false,
-			"gate-sweep: last fired 3m ago, expected every 1m (CRITICAL: stale), gated on open work af-wisp-hf7 (0s old, unassigned; order-tracking bead: a dispatch is in flight)"), false},
-		{"overdue repeat dispatch alone does not excuse the failure", report(1, false,
-			"gate-sweep: last fired 1m ago, expected every 1m (overdue), gated on open work af-wisp-hf7 (0s old, unassigned; order-tracking bead: a dispatch is in flight)",
-			"13 other scheduled order(s) current"), false},
 		{"never fired with nothing shown firing", report(1, false,
 			"gate-sweep: never fired since controller start 1m ago"), false},
 		{"never fired with zero orders current", report(1, false,
@@ -600,6 +575,64 @@ func TestSchedulerLagOnly(t *testing.T) {
 		}
 	}
 	t.Run("never-fired orders", testNeverFiredOrders)
+	t.Run("repeat dispatch", testRepeatDispatch)
+}
+
+// testRepeatDispatch pins when a read that caught a repeat dispatch is taken
+// again, and that the last read is judged by schedulerLagOnly's own rules. A
+// subtest of TestSchedulerLagOnly for testNeverFiredOrders' reason.
+func testRepeatDispatch(t *testing.T) {
+	const (
+		neverFired = "order-tracking-sweep: never fired since controller start 2m ago"
+		current    = "13 other scheduled order(s) current"
+		gate       = "gate-sweep: last fired 1m ago, expected every 1m (overdue), gated on open work af-wisp-hf7 "
+		young      = gate + "(0s old, unassigned; order-tracking bead: a dispatch is in flight)" // run 50551462371
+		old        = gate + "(2m old, unassigned; order-tracking bead: a dispatch is in flight)"
+		foreign    = gate + "(0s old, unassigned)"
+	)
+	read := func(details ...string) doctorReport {
+		return doctorReport{BlockingFailed: 1, Results: []doctorCheckResult{{
+			Name: "order-firing-current", Status: "error", Severity: "blocking", Details: details,
+		}}}
+	}
+	second := read(young, neverFired, current)
+	second.BlockingFailed = 2
+	second.Results = append(second.Results, doctorCheckResult{Name: "beads-store", Status: "error", Severity: "blocking"})
+	for _, tc := range []struct {
+		name  string
+		reads []doctorReport // the last one repeats
+		want  int            // reads taken; 0 for "until the time is up"
+		lag   bool           // the last read's verdict
+	}{
+		{"the dispatch ends", []doctorReport{read(young, neverFired, current), read(neverFired, current)}, 2, true},
+		{"caught twice", []doctorReport{read(young, neverFired, current), read(young, neverFired, current), read(neverFired, current)}, 3, true},
+		{"the tracking bead never closes", []doctorReport{read(young, neverFired, current), read(old, neverFired, current)}, 2, false},
+		{"a new young bead every read", []doctorReport{read(young, neverFired, current)}, 0, false},
+		{"no dispatch caught", []doctorReport{read(neverFired, current)}, 1, true},
+		{"another bead holds the gate", []doctorReport{read(foreign, neverFired, current)}, 1, false},
+		{"a second blocking failure", []doctorReport{second}, 1, false},
+		{"another line that is not lag", []doctorReport{read(young, neverFired, "mol-x: cannot read order history: boom")}, 1, false},
+	} {
+		taken := 0
+		run := func() (string, error) {
+			out, err := json.Marshal(tc.reads[min(taken, len(tc.reads)-1)])
+			if err != nil {
+				t.Fatal(err)
+			}
+			taken++
+			return string(out), errors.New("exit status 1")
+		}
+		report, _, err := doctorReadPastDispatch(t, "a test report", run, time.Millisecond, 50*time.Millisecond)
+		if err == nil {
+			t.Errorf("%s: the read's own error was dropped", tc.name)
+		}
+		if (tc.want > 0 && taken != tc.want) || (tc.want == 0 && taken < 2) {
+			t.Errorf("%s: %d read(s), want %d (0: until the time is up)", tc.name, taken, tc.want)
+		}
+		if got := schedulerLagOnly(report); got != tc.lag {
+			t.Errorf("%s: schedulerLagOnly of the last read = %v, want %v", tc.name, got, tc.lag)
+		}
+	}
 }
 
 // testNeverFiredOrders pins which orders the deferred first-firing assertion
@@ -685,9 +718,7 @@ func doctorJSONAllowingSchedulerLag(t *testing.T, city *helpers.City, label stri
 // for the first read and again for every deferred first-firing read.
 func doctorRunAllowingSchedulerLag(t *testing.T, label string, run func() (string, error)) (doctorReport, string) {
 	t.Helper()
-	out, err := run()
-	var report doctorReport
-	lastJSONLine(t, out, &report)
+	report, out, err := doctorReadPastDispatch(t, label, run, 15*time.Second, schedulerColdStart)
 	if err != nil {
 		if !schedulerLagOnly(report) {
 			t.Fatalf("gc doctor --json exited non-zero on %s: %v\n%s", label, err, out)
@@ -703,6 +734,63 @@ func doctorRunAllowingSchedulerLag(t *testing.T, label string, run func() (strin
 		}
 	}
 	return report, out
+}
+
+// doctorReadPastDispatch runs doctor, and again every `every` for at most
+// `within` while the read failed only because it caught a repeat dispatch
+// mid-run (caughtRepeatDispatch). It tolerates nothing: it returns the last
+// read, and the caller judges that one. A tracking bead that never closes ages
+// past schedulerDispatchInFlight, so the reads end there and the line fails.
+//
+// Like awaitFirstFirings it polls `gc doctor`, a black-box boundary with no
+// signal for a dispatch's end. Boundary owner: this helper.
+func doctorReadPastDispatch(t *testing.T, label string, run func() (string, error), every, within time.Duration) (doctorReport, string, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), within)
+	defer cancel()
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	for {
+		out, err := run()
+		var report doctorReport
+		lastJSONLine(t, out, &report)
+		if err == nil || !caughtRepeatDispatch(report) {
+			return report, out, err
+		}
+		select {
+		case <-ctx.Done():
+			return report, out, err
+		case <-tick.C:
+			t.Logf("on %s: doctor caught a repeat order dispatch in flight; reading again", label)
+		}
+	}
+}
+
+// caughtRepeatDispatch reports whether the only thing between this report and
+// scheduler lag is an order's own young tracking bead: "gate-sweep: last fired
+// 1m ago, expected every 1m (overdue), gated on open work af-wisp-hf7 (0s old,
+// unassigned; order-tracking bead: a dispatch is in flight)" (run 50551462371).
+func caughtRepeatDispatch(report doctorReport) bool {
+	caught := false
+	results := slices.Clone(report.Results)
+	for i, r := range results {
+		if r.Name != "order-firing-current" {
+			continue
+		}
+		results[i].Details = slices.Clone(r.Details)
+		for j, d := range r.Details {
+			m := schedulerRepeatInFlightLine.FindStringSubmatch(d)
+			if m == nil {
+				continue
+			}
+			if age, err := time.ParseDuration(m[2]); err == nil && age <= schedulerDispatchInFlight {
+				results[i].Details[j] = m[1]
+				caught = true
+			}
+		}
+	}
+	report.Results = results
+	return caught && schedulerLagOnly(report)
 }
 
 // neverFiredOrders names the orders an order-firing-current result flags as
