@@ -1,13 +1,16 @@
 package main
 
 import (
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gastownhall/gascity/internal/beads"
+	"github.com/gastownhall/gascity/internal/clock"
 	"github.com/gastownhall/gascity/internal/session"
 	"github.com/gastownhall/gascity/internal/session/sessiontest"
 
@@ -108,6 +111,61 @@ func TestBuildPreparedStartFreshAcrossALoginMove(t *testing.T) {
 				t.Fatalf("prepared login key %q; want %q, the launch's login bound to the new key", prepared.loginKey, want)
 			}
 		})
+	}
+}
+
+// TestRecoveryKeepsTheKeyOfARunningRuntime (ga-b6v4xy): pending-create
+// recovery adopts a process that is already running. The template now names a
+// CLAUDE_CONFIG_DIR whose projects do not hold its transcript, so the
+// stale-resume probe reads absent; clearing the key there would leave the row
+// naming a conversation the process is not in.
+func TestRecoveryKeepsTheKeyOfARunningRuntime(t *testing.T) {
+	workDir := t.TempDir()
+	observedTranscript(t, workDir) // k-1's transcript, under the login it launched with
+	moved := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(moved, "projects"), 0o755); err != nil { // the new one holds nothing
+		t.Fatal(err)
+	}
+	store := beads.NewMemStore()
+	row, err := store.Create(beads.Bead{Title: "worker", Type: sessionBeadType, Labels: []string{sessionBeadLabel}, Metadata: map[string]string{
+		"session_name": "worker", "template": "worker", "provider": "claude", "work_dir": workDir,
+		"state": "active", "state_reason": "creation_complete", "pending_create_claim": "true",
+		"session_key": "k-1", "started_config_hash": "h-1",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"CLAUDE_CONFIG_DIR": moved}
+	tp := TemplateParams{
+		TemplateName: "worker", SessionName: "worker", Command: "claude", WorkDir: workDir, ResolvedProvider: claudeResumeProvider(),
+		Prompt: "you are worker", Env: maps.Clone(env), OperatorEnv: env,
+	}
+	cfg := &config.City{Agents: []config.Agent{{Name: "worker"}}}
+
+	// The control: a start, not an adoption, does clear this key.
+	if present, probeable := staleResumeKeyProbe(launchTranscriptRoots(cfg, tp), "claude", workDir, "k-1"); present || !probeable {
+		t.Fatalf("probe = present %v, probeable %v; want the transcript read as absent", present, probeable)
+	}
+
+	if _, delivery, err := templateParamsToConfigWithDelivery(tp); err != nil || !delivery.Delivered {
+		t.Fatalf("delivery = %+v, %v; want a prompt a first start would deliver, or primed_at below proves nothing", delivery, err)
+	}
+
+	clk := &clock.Fake{Time: time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)}
+	if ok, _ := recoverRunningPendingCreate(t.TempDir(), sessiontest.SeedBead(t, row), tp, cfg, store, nil, clk, io.Discard, nil); !ok {
+		t.Fatal("recovery did not heal the row")
+	}
+	meta := mustGetBead(t, store, row.ID).Metadata
+	if meta["session_key"] != "k-1" || meta["pending_create_claim"] != "" || meta["started_config_hash"] == "" {
+		t.Fatalf("row after the recovery = %v; want k-1 kept, the claim cleared, a committed hash", meta)
+	}
+	for k, v := range meta {
+		if k != "session_key" && strings.Contains(v, "k-1") {
+			t.Errorf("%s = %q; want no prior-key stamp", k, v)
+		}
+	}
+	if primed := meta["primed_at"]; primed != "" {
+		t.Errorf("primed_at = %q; want none: nobody saw this process get its prompt", primed)
 	}
 }
 

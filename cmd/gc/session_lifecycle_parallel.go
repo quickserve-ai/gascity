@@ -171,7 +171,8 @@ type startCandidate struct {
 	order int
 	// adoptingLive marks the prepare of a runtime that is already running
 	// (pending-create recovery): its conversation is the live process's, so
-	// no login move is judged against it (ga-sr0lhb).
+	// no login move is judged against it (ga-sr0lhb) and an absent transcript
+	// never clears its key (ga-b6v4xy).
 	adoptingLive bool
 
 	// configured mirrors configuredNames[name()] at the pipeline's true
@@ -1331,6 +1332,14 @@ func buildPreparedStartWithTranscript(
 		moved := !candidate.adoptingLive && loginMoved(candidate.info, tp)
 		if moved {
 			present, probeable = false, true
+		}
+		// The probe reads the CURRENT template's transcript roots. A runtime
+		// being adopted may have launched under others (its CLAUDE_CONFIG_DIR
+		// moved since), so not finding its conversation says nothing about the
+		// key it is running on: keep the key, and leave the transcript unknown
+		// (ga-b6v4xy).
+		if candidate.adoptingLive && !present {
+			probeable = false
 		}
 		if probeable {
 			if present {
