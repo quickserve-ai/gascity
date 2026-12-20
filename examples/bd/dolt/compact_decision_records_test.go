@@ -33,6 +33,11 @@ type compactDecisionRecord struct {
 	SequenceCheck      string `json:"sequence_check"`
 	ContentCheck       string `json:"content_check"`
 	FenceCheck         string `json:"fence_check"`
+	// The commit the content proof compared the pre-reset head with (the
+	// first child of the base), and the commits the final fence read on top
+	// of the flatten head; "unknown" when no proof reached them.
+	ContentTarget    string `json:"content_target"`
+	DescendantsAfter string `json:"descendants_after"`
 }
 
 // compactDeferPathMessages maps each defer path id to the log line only that
@@ -50,6 +55,7 @@ var compactDecisionKeys = []string{
 	"ts", "db", "kind", "path", "outcome", "preflight_head",
 	"pre_reset_head_sampled", "flatten_head", "flatten_commit_parsed", "committed_root_check", "drift_tables",
 	"checkpoint", "pre_reset_head_proven", "sequence_check", "content_check", "fence_check",
+	"content_target", "descendants_after",
 }
 
 func readCompactDecisionLines(t *testing.T, cityPath string) []string {
@@ -83,7 +89,8 @@ func assertCompactDecisionKeys(t *testing.T, cityPath string) {
 var compactDecisionEventFields = []string{
 	" preflight_head=", " pre_reset_head_sampled=", " flatten_head=",
 	" flatten_commit_parsed=", " committed_root_check=[", " drift_tables=[",
-	" checkpoint=", " pre_reset_head_proven=", " sequence_check=[", " content_check=[", " fence_check=[", " ts=",
+	" checkpoint=", " pre_reset_head_proven=", " sequence_check=[", " content_check=[", " fence_check=[",
+	" content_target=", " descendants_after=", " ts=",
 }
 
 func assertCompactDecisionEventFields(t *testing.T, event string) {
@@ -103,9 +110,9 @@ func assertCompactEventMatchesRecord(t *testing.T, event string, r compactDecisi
 	if r.FlattenCommitParsed != nil {
 		parsed = *r.FlattenCommitParsed
 	}
-	want := fmt.Sprintf("gc event emit dolt.compact.%s --actor controller --message db=%s kind=%s path=%s outcome=%s preflight_head=%s pre_reset_head_sampled=%s flatten_head=%s flatten_commit_parsed=%t committed_root_check=[%s] drift_tables=[%s] checkpoint=%s pre_reset_head_proven=%s sequence_check=[%s] content_check=[%s] fence_check=[%s] ts=%s",
+	want := fmt.Sprintf("gc event emit dolt.compact.%s --actor controller --message db=%s kind=%s path=%s outcome=%s preflight_head=%s pre_reset_head_sampled=%s flatten_head=%s flatten_commit_parsed=%t committed_root_check=[%s] drift_tables=[%s] checkpoint=%s pre_reset_head_proven=%s sequence_check=[%s] content_check=[%s] fence_check=[%s] content_target=%s descendants_after=%s ts=%s",
 		r.Kind, r.DB, r.Kind, r.Path, r.Outcome, r.PreflightHead, r.PreResetHeadSampled, r.FlattenHead, parsed, r.CommittedRootCheck, r.DriftTables,
-		r.Checkpoint, r.PreResetHeadProven, r.SequenceCheck, r.ContentCheck, r.FenceCheck, r.TS)
+		r.Checkpoint, r.PreResetHeadProven, r.SequenceCheck, r.ContentCheck, r.FenceCheck, r.ContentTarget, r.DescendantsAfter, r.TS)
 	if event != want {
 		t.Fatalf("decision event does not carry the record's values:\n got %s\nwant %s", event, want)
 	}
@@ -193,11 +200,35 @@ func assertCompactDeferRecord(t *testing.T, fixture compactScriptFixture, out, w
 	assertCompactEventMatchesRecord(t, events[0], r)
 }
 
+// compactRestoreFailedOutcomes are the restore outcomes that leave the branch
+// somewhere other than the pre-flight head: each is followed by the restore
+// quarantine (its own marker and a second record, kind quarantine, path
+// restore).
+var compactRestoreFailedOutcomes = map[string]bool{
+	"refused":       true,
+	"reset-failed":  true,
+	"verify-failed": true,
+}
+
+// compactRestoreQuarantineReason is the quarantine reason a restore that
+// cannot put the branch back writes.
+const compactRestoreQuarantineReason = "flatten failed after its checkpoint and the branch could not be restored"
+
 func assertCompactRestoreRecord(t *testing.T, fixture compactScriptFixture, wantOutcome string) {
 	t.Helper()
 	records := readCompactDecisionRecords(t, fixture.cityPath)
-	if len(records) != 1 {
-		t.Fatalf("a failed flatten should leave exactly one decision record, got %d: %+v", len(records), records)
+	wantRecords := 1
+	if compactRestoreFailedOutcomes[wantOutcome] {
+		wantRecords = 2
+	}
+	if len(records) != wantRecords {
+		t.Fatalf("a failed flatten with restore outcome %s should leave exactly %d decision record(s), got %d: %+v", wantOutcome, wantRecords, len(records), records)
+	}
+	if wantRecords == 2 {
+		q := records[1]
+		if q.Kind != "quarantine" || q.Path != "restore" || q.Outcome != "quarantined" || q.PreflightHead != compactFakeHeadCommit {
+			t.Fatalf("a restore that could not put the branch back should be followed by a restore quarantine record, got %+v", q)
+		}
 	}
 	r := records[0]
 	if r.Kind != "restore" || r.Path != "flatten_failure" || r.Outcome != wantOutcome {
@@ -214,6 +245,9 @@ func assertCompactRestoreRecord(t *testing.T, fixture compactScriptFixture, want
 	if r.PreResetHeadProven != "unknown" || r.SequenceCheck != "not run" || r.ContentCheck != "not run" {
 		t.Fatalf("restore record pre_reset_head_proven/sequence_check/content_check = %q/%q/%q, want unknown/not run/not run",
 			r.PreResetHeadProven, r.SequenceCheck, r.ContentCheck)
+	}
+	if r.ContentTarget != "unknown" || r.DescendantsAfter != "unknown" {
+		t.Fatalf("restore record content_target/descendants_after = %q/%q, want unknown/unknown", r.ContentTarget, r.DescendantsAfter)
 	}
 	events := compactDecisionEvents(t, fixture)
 	want := "gc event emit dolt.compact.restore --actor controller --message db=beads kind=restore path=flatten_failure outcome=" + wantOutcome + " preflight_head=" + compactFakeHeadCommit + " "
@@ -299,7 +333,7 @@ func TestCompactScriptDecisionLedgerIsCapped(t *testing.T) {
 	}
 	var seed strings.Builder
 	for i := 0; i < 2000; i++ {
-		seed.WriteString(`{"ts":"seed","db":"beads","kind":"defer","path":"seed","outcome":"seed-` + strconv.Itoa(i) + `","preflight_head":"x","pre_reset_head_sampled":"x","flatten_head":"x","flatten_commit_parsed":false,"committed_root_check":"x","drift_tables":"","checkpoint":"x","pre_reset_head_proven":"x","sequence_check":"x","content_check":"x","fence_check":"x"}` + "\n")
+		seed.WriteString(`{"ts":"seed","db":"beads","kind":"defer","path":"seed","outcome":"seed-` + strconv.Itoa(i) + `","preflight_head":"x","pre_reset_head_sampled":"x","flatten_head":"x","flatten_commit_parsed":false,"committed_root_check":"x","drift_tables":"","checkpoint":"x","pre_reset_head_proven":"x","sequence_check":"x","content_check":"x","fence_check":"x","content_target":"x","descendants_after":"x"}` + "\n")
 	}
 	if err := os.WriteFile(ledger, []byte(seed.String()), 0o644); err != nil {
 		t.Fatalf("seed ledger: %v", err)
@@ -345,7 +379,7 @@ func TestCompactScriptDecisionLedgerKeepsLineBoundary(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(ledger), 0o755); err != nil {
 		t.Fatalf("mkdir ledger dir: %v", err)
 	}
-	seed := `{"ts":"seed","db":"beads","kind":"defer","path":"seed","outcome":"seed","preflight_head":"x","pre_reset_head_sampled":"x","flatten_head":"x","flatten_commit_parsed":false,"committed_root_check":"x","drift_tables":"","checkpoint":"x","pre_reset_head_proven":"x","sequence_check":"x","content_check":"x","fence_check":"x"}`
+	seed := `{"ts":"seed","db":"beads","kind":"defer","path":"seed","outcome":"seed","preflight_head":"x","pre_reset_head_sampled":"x","flatten_head":"x","flatten_commit_parsed":false,"committed_root_check":"x","drift_tables":"","checkpoint":"x","pre_reset_head_proven":"x","sequence_check":"x","content_check":"x","fence_check":"x","content_target":"x","descendants_after":"x"}`
 	if err := os.WriteFile(ledger, []byte(seed), 0o644); err != nil { // no trailing newline
 		t.Fatalf("seed ledger: %v", err)
 	}
@@ -397,7 +431,7 @@ exec tail "$@"
 	if err := os.MkdirAll(filepath.Dir(ledger), 0o755); err != nil {
 		t.Fatalf("mkdir ledger dir: %v", err)
 	}
-	seed := `{"ts":"seed","db":"beads","kind":"defer","path":"seed","outcome":"seed","preflight_head":"x","pre_reset_head_sampled":"x","flatten_head":"x","flatten_commit_parsed":false,"committed_root_check":"x","drift_tables":"","checkpoint":"x","pre_reset_head_proven":"x","sequence_check":"x","content_check":"x","fence_check":"x"}`
+	seed := `{"ts":"seed","db":"beads","kind":"defer","path":"seed","outcome":"seed","preflight_head":"x","pre_reset_head_sampled":"x","flatten_head":"x","flatten_commit_parsed":false,"committed_root_check":"x","drift_tables":"","checkpoint":"x","pre_reset_head_proven":"x","sequence_check":"x","content_check":"x","fence_check":"x","content_target":"x","descendants_after":"x"}`
 	if err := os.WriteFile(ledger, []byte(seed+"\n"), 0o644); err != nil {
 		t.Fatalf("seed ledger: %v", err)
 	}

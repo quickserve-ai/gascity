@@ -437,10 +437,11 @@ flatten commit)` must show no change (certified, full GC) or rows added only
 
 | Reason | Meaning |
 |--------|---------|
-| `post-flatten sequence unproven` | The reflog does not prove the sequence: the commit hashes could not be read from the flatten call, the pre-flight head has left Dolt's in-memory reflog ring (the newest 5,000 root updates; a server restart empties it), the branch came back to the pre-flight head after preflight read it, or an entry is not a direct child of the one before. `flatten_sequence_check` says which. |
+| `post-flatten sequence unproven` | The reflog does not prove the sequence: the commit hashes could not be read from the flatten call, the pre-flight head has left Dolt's in-memory reflog ring (the newest 5,000 root updates; a server restart empties it), the branch came back to the pre-flight head after preflight read it, an entry is not a direct child of the one before, or the entry taken as the checkpoint or the flatten commit does not carry this run's own message. `flatten_sequence_check` says which. |
 | `post-flatten content differs from the pre-reset head` | The flatten commit deleted or modified rows of the pre-reset head, or a table committed at the pre-flight head is gone. `flatten_content_check` names the tables. |
-| `post-flatten content proof failed` | A diff or hash probe of the content proof failed. |
-| `post-flatten final fence unproven` | Before full GC (or a deferral of it), a fresh reflog read did not prove the branch still on the flatten commit: it moved to something that is not a descendant (even if it came back), or the read failed. `flatten_fence_check` says which. |
+| `post-flatten content proof failed` | A diff or hash probe of the content proof failed, or the table names it returned could not be decoded. |
+| `flatten failed after its checkpoint and the branch could not be restored` | The flatten call failed after the checkpoint (for example the statement after the flatten commit), and the branch was neither at the pre-flight head nor at the base, so it was left where it was. Nothing proved what it holds; read `dolt_log` and `dolt_reflog('main')` before clearing. |
+| `post-flatten final fence unproven` | Before full GC (or a deferral of it), a fresh reflog read did not prove the branch still on the flatten commit: it moved to something that is not a descendant (a merge that keeps the commit before it as a parent counts as one), even if it came back, or the read failed. `flatten_fence_check` says which. |
 
 The markers carry `flatten_checkpoint`, `flatten_pre_reset_head_proven`,
 `flatten_sequence_check`, `flatten_content_check` and `flatten_fence_check`. None of these four

@@ -537,6 +537,7 @@ reflog_file="$state_file.reflog"
 parents_file="$state_file.parents"
 clock_file="$state_file.clock"
 seq_file="$state_file.seq"
+messages_file="$state_file.messages"
 query=""
 db=""
 while [ "$#" -gt 0 ]; do
@@ -630,6 +631,26 @@ bump() {
   printf '%s\n' "$n" > "$1"
   printf '%s\n' "$n"
 }
+# hex_of TEXT — TEXT's bytes as upper-case hex, as Dolt's HEX() prints them.
+hex_of() {
+  printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n' | tr a-f A-F
+}
+# set_message HASH TEXT — the commit message the reflog reports for HASH.
+set_message() {
+  printf '%s %s\n' "$1" "$(hex_of "$2")" >> "$messages_file"
+}
+# message_hex HASH — HASH's message as hex; a commit this fake made without
+# one carries an ordinary writer's message.
+message_hex() {
+  mh=""
+  if [ -f "$messages_file" ]; then
+    mh=$(awk -v h="$1" '$1 == h { m = $2 } END { print m }' "$messages_file")
+  fi
+  if [ -z "$mh" ]; then
+    mh=$(hex_of "bd: update issue")
+  fi
+  printf '%s\n' "$mh"
+}
 raw_head() {
   if [ -n "$state_file" ] && [ -f "$state_file" ]; then
     sed -n '1p' "$state_file"
@@ -722,7 +743,8 @@ case "$query" in
     print_cell "$(tick)"
     exit 0
     ;;
-  *"SELECT message FROM dolt_log LIMIT 1"*)
+  *"SELECT HEX(message) FROM dolt_log WHERE commit_hash = '"*)
+    # The lone-checkpoint probe reads the captured head's message as hex.
     # Read once, after preflight settled on its head and before the flatten
     # call: the window a writer, a rewind or a reset lands in.
     h="$(raw_head)"
@@ -742,11 +764,13 @@ case "$query" in
         move_head "$S0"
         ;;
     esac
+    # GC_FAKE_DOLT_HEAD_MESSAGE overrides the head's message.
+    head_msg="bd: update issue"
     if [ "$mode" = "leftover_checkpoint" ]; then
-      print_cell "compaction: checkpoint beads 4242.1700000000"
-    else
-      print_cell "bd: update issue"
+      head_msg="compaction: checkpoint beads 4242.1700000000"
     fi
+    head_msg="${GC_FAKE_DOLT_HEAD_MESSAGE:-$head_msg}"
+    print_cell "$(hex_of "$head_msg")"
     exit 0
     ;;
   *"FROM dolt_reflog("*)
@@ -780,7 +804,13 @@ case "$query" in
     if [ -n "$rows" ]; then
       printf '+---+\n| e |\n+---+\n'
       printf '%s\n' "$rows" | while read -r rh rts; do
-        printf '| <%s %s> |\n' "$rh" "$rts"
+        # reflog_no_message: every row lacks its message field, as the
+        # reflog read before HEX(commit_message) was added printed it.
+        if [ "$mode" = "reflog_no_message" ]; then
+          printf '| <%s %s> |\n' "$rh" "$rts"
+        else
+          printf '| <%s %s m%s> |\n' "$rh" "$rts" "$(message_hex "$rh")"
+        fi
       done
       printf '+---+\n'
     fi
@@ -812,6 +842,14 @@ case "$query" in
     n="$(bump "$seq_file")"
     k="$(printf 'checkpointcommit%016d' "$n")"
     f="$(printf 'compactcommit%019d' "$n")"
+    # K's and F's messages, as the invocation's two DOLT_COMMIT calls give
+    # them: the reflog reports each commit with its own message.
+    kmsg="${query#*\'-m\', \'}"
+    fmsg="${kmsg#*\'-m\', \'}"
+    kmsg="${kmsg%%\'*}"
+    fmsg="${fmsg%%\'*}"
+    set_message "$k" "$kmsg"
+    set_message "$f" "$fmsg"
     commit_head "$k"
     if [ "$mode" != "flatten_hashes_unparseable" ]; then
       print_result hash "$k"
@@ -1186,6 +1224,18 @@ case "$query" in
     ;;
   *"DOLT_HASHOF_TABLE('wisps')"*)
     print_cell hash-wisps-before
+    exit 0
+    ;;
+  *"SELECT CONCAT('<', HEX(pattern), ' ', IF(ignored, '1', '0'), '>') AS p FROM dolt_ignore"*)
+    # The flatten proof's own dolt_ignore read: every pattern byte for byte
+    # with its ignored flag.
+    case "$mode" in
+      ignored_committed_table_drift)
+        printf '+---+\n| p |\n+---+\n'
+        printf '| <%s 1> |\n' "$(hex_of wisps)"
+        printf '+---+\n'
+        ;;
+    esac
     exit 0
     ;;
   *"SELECT pattern FROM dolt_ignore WHERE ignored"*)
@@ -1616,6 +1666,12 @@ func TestCompactScriptFlattensAndVerifies(t *testing.T) {
 		records[0].Outcome != "certified" || records[0].SequenceCheck != "proven" || records[0].ContentCheck != "certified" || records[0].FenceCheck != "proven" ||
 		records[0].FlattenHead != compactFakeFlattenCommit(1) || records[0].Checkpoint != compactFakeCheckpointCommit(1) {
 		t.Fatalf("want exactly one certify record carrying the proof, got %+v", records)
+	}
+	// The content proof compared P with F (the first child of the base), and
+	// the final fence read no commit on top of F.
+	if records[0].ContentTarget != compactFakeFlattenCommit(1) || records[0].DescendantsAfter != "0" {
+		t.Fatalf("certify record content_target/descendants_after = %q/%q, want %s/0",
+			records[0].ContentTarget, records[0].DescendantsAfter, compactFakeFlattenCommit(1))
 	}
 	assertCompactDecisionKeys(t, fixture.cityPath)
 }
@@ -2743,6 +2799,10 @@ func TestCompactScriptFinalFenceDefersWhenWriterCommitsOnTheFlatten(t *testing.T
 		t.Fatalf("output missing the final-fence writer race:\n%s", out)
 	}
 	assertCompactDeferred(t, fixture, out, err, "deferring full GC until the next quiet run", "final_fence")
+	if r := readCompactDecisionRecords(t, fixture.cityPath)[0]; r.ContentTarget != compactFakeFlattenCommit(1) || r.DescendantsAfter != "1" {
+		t.Fatalf("final-fence record content_target/descendants_after = %q/%q, want %s/1 (the writer's commit on F)",
+			r.ContentTarget, r.DescendantsAfter, compactFakeFlattenCommit(1))
+	}
 }
 
 // The final fence when its own reflog read fails: nothing proves the branch
@@ -2778,6 +2838,11 @@ func TestCompactScriptDefersWhenFlattenCommitLandsOnAWriterAfterTheReset(t *test
 		t.Fatalf("output missing the flatten on top of the writer's commit, content proven on the writer's:\n%s", out)
 	}
 	assertCompactDeferred(t, fixture, out, err, compactAddedOnlyDeferMessage, "content_added_only")
+	// Content was proven on the writer's commit, the first child of the base,
+	// and F on top of it is the flatten head the fence read nothing after.
+	if r := readCompactDecisionRecords(t, fixture.cityPath)[0]; r.ContentTarget != compactFakeWriterCommit || r.DescendantsAfter != "0" {
+		t.Fatalf("defer record content_target/descendants_after = %q/%q, want %s/0", r.ContentTarget, r.DescendantsAfter, compactFakeWriterCommit)
+	}
 }
 
 // assertCompactQuarantineRecord checks the decision record a flatten-proof
@@ -2807,7 +2872,7 @@ func TestCompactScriptFinalFenceQuarantinesWhenBranchLeavesTheFlatten(t *testing
 	}
 	if !strings.Contains(out, "decision=certified") ||
 		!strings.Contains(out, "the final reflog proof does not show the branch still on the flatten commit") ||
-		!strings.Contains(out, "after the reset is not a descendant of the commit before it") {
+		!strings.Contains(out, "after the flatten commit does not keep the commit before it as a parent") {
 		t.Fatalf("output missing the final-fence quarantine:\n%s", out)
 	}
 	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
@@ -2817,7 +2882,7 @@ func TestCompactScriptFinalFenceQuarantinesWhenBranchLeavesTheFlatten(t *testing
 	assertCompactMarkerHasEvidence(t, marker,
 		"flatten_checkpoint="+compactFakeCheckpointCommit(1),
 		"flatten_sequence_check=proven",
-		"flatten_fence_check=unproven: reflog entry "+compactFakeStrandCommit+" after the reset is not a descendant of the commit before it",
+		"flatten_fence_check=unproven: reflog entry "+compactFakeStrandCommit+" after the flatten commit does not keep the commit before it as a parent",
 	)
 	assertCompactNoGCNoPendingGC(t, fixture)
 }
@@ -2886,6 +2951,14 @@ func TestCompactScriptFlattenProofQuarantines(t *testing.T) {
 			mode:     "reflog_failure",
 			reason:   "post-flatten sequence unproven",
 			sequence: "flatten_sequence_check=unproven: dolt_reflog read failed",
+		},
+		{
+			// Rows without the " m<HEX message>" field cannot show that the
+			// entries taken as K and F carry this run's own messages.
+			name:     "reflog_row_without_message",
+			mode:     "reflog_no_message",
+			reason:   "post-flatten sequence unproven",
+			sequence: "flatten_sequence_check=unproven: dolt_reflog returned an unreadable row",
 		},
 		{
 			name:     "rows_lost",
@@ -2994,25 +3067,69 @@ func TestCompactScriptQuarantinesFlattenThatModifiesRows(t *testing.T) {
 	assertCompactNoGCNoPendingGC(t, fixture)
 }
 
-// E3 on ga-xluyfg: a writer's -Am lands between the flatten's reset and its
-// own commit and commits the reset working set itself, so the flatten's
-// commit finds nothing to commit. The writer's commit, a child of the base,
-// is proven as the flatten and never restored over.
-func TestCompactScriptProvesWriterCommitAsFlattenWhenFlattenCommitFindsNothing(t *testing.T) {
-	fixture := newCompactScriptFixture(t)
-	out, err := fixture.run(t, "flatten_by_writer", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-	if err != nil {
-		t.Fatalf("a writer that committed the reset working set must not fail compaction: %v\n%s", err, out)
+// Every failure of the flatten invocation after its checkpoint goes to the
+// restore, and a restore that cannot put the branch back on the pre-flight
+// head quarantines (ga-xluyfg.2): HEAD may hold a flatten nobody proved, so
+// neither full GC nor a pending-GC marker may follow. The restore refuses
+// when HEAD is neither the pre-flight head nor the base (an external writer
+// moved it, or a writer's -Am committed the reset working set and the
+// flatten's own commit then failed: a failed F is never proven as that
+// writer's commit from its error text), or its reset fails, or its reset
+// leaves HEAD where it was.
+func TestCompactScriptQuarantinesWhenRestoreCannotPutTheBranchBack(t *testing.T) {
+	cases := []struct {
+		name     string
+		mode     string
+		outcome  string
+		wantHead string
+		stderr   string
+	}{
+		{"refused_after_external_head_advance", "commit_failure_after_external_head_advance", "refused", compactFakeWriterCommit, "commit rejected after external writer advanced HEAD"},
+		{"refused_after_writer_took_the_reset_working_set", "flatten_by_writer", "refused", compactFakeWriterCommit, "nothing to commit"},
+		{"restore_reset_failed", "commit_failure_after_reset_restore_fails", "reset-failed", compactFakeRootCommit, "restore reset rejected"},
+		{"restore_reset_left_head", "commit_failure_after_reset_restore_noop", "verify-failed", compactFakeRootCommit, "commit rejected after reset"},
 	}
-	if !strings.Contains(out, "a writer committed the reset working set first") ||
-		!strings.Contains(out, "flatten="+compactFakeWriterCommit) ||
-		!strings.Contains(out, "decision=certified") {
-		t.Fatalf("output missing the writer's commit proven as the flatten:\n%s", out)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newCompactScriptFixture(t)
+			out, err := fixture.run(t, tc.mode, "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+			if err == nil {
+				t.Fatalf("compact succeeded despite a failed flatten it could not restore:\n%s", out)
+			}
+			if !strings.Contains(out, tc.stderr) || !strings.Contains(out, "manual repair required") {
+				t.Fatalf("output missing the invocation's error %q or the manual-repair warning:\n%s", tc.stderr, out)
+			}
+			if !strings.Contains(out, compactRestoreQuarantineReason+" — quarantine and investigate before GC") {
+				t.Fatalf("output missing the restore quarantine line:\n%s", out)
+			}
+			if strings.Contains(out, "decision=certified") || strings.Contains(out, "proving its commit as the flatten") {
+				t.Fatalf("a failed flatten invocation must never be proven as a flatten:\n%s", out)
+			}
+			marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
+			if reason := compactMarkerValue(t, marker, "reason"); reason != compactRestoreQuarantineReason {
+				t.Fatalf("quarantine reason = %q, want %q", reason, compactRestoreQuarantineReason)
+			}
+			assertCompactMarkerHasEvidence(t, marker,
+				"flatten_preflight_head="+compactFakeHeadCommit,
+				"flatten_head="+tc.wantHead,
+				"flatten_checkpoint="+compactFakeCheckpointCommit(1),
+				"flatten_sequence_check=not run: the flatten invocation failed (rc=",
+				"and the branch could not be restored",
+				"flatten_content_check=not run",
+				"flatten_fence_check=not run",
+			)
+			state, readErr := os.ReadFile(fixture.stateFile)
+			if readErr != nil {
+				t.Fatalf("read fake dolt state: %v", readErr)
+			}
+			if got := strings.TrimSpace(string(state)); got != tc.wantHead {
+				t.Fatalf("HEAD = %q after the refused or failed restore, want %q left in place", got, tc.wantHead)
+			}
+			assertCompactNoGCNoPendingGC(t, fixture)
+			assertCompactRestoreRecord(t, fixture, tc.outcome)
+			assertCompactBeadsQuarantineAlert(t, fixture, "mayor", marker, "compact-quarantine", compactRestoreQuarantineReason)
+		})
 	}
-	if strings.Contains(out, "restoring pre-flatten HEAD") {
-		t.Fatalf("the writer's flatten must never be restored over:\n%s", out)
-	}
-	assertCompactReachedGCWithoutQuarantine(t, fixture)
 }
 
 // A checkpoint at HEAD was left by a run that stopped between its checkpoint
@@ -3027,6 +3144,120 @@ func TestCompactScriptNamesLeftoverCheckpointAtHead(t *testing.T) {
 		t.Fatalf("output missing the leftover-checkpoint notice:\n%s", out)
 	}
 	assertCompactReachedGCWithoutQuarantine(t, fixture)
+}
+
+// The lone-checkpoint notice reads the captured head's own message as hex
+// and requires the generated "compaction: checkpoint <db> " prefix byte for
+// byte. A message that only starts like one, or names another database, is
+// writer history and gets no notice; the flatten proceeds either way.
+func TestCompactScriptRecognisesLoneCheckpointByItsExactPrefix(t *testing.T) {
+	const notice = "is a checkpoint left by an interrupted compaction run; this flatten absorbs it"
+	cases := []struct {
+		name    string
+		message string
+		want    bool
+	}{
+		{"checkpoint_of_this_db", "compaction: checkpoint beads 1.2", true},
+		{"prefix_without_its_space", "compaction: checkpointed something", false},
+		{"checkpoint_of_another_db", "compaction: checkpoint zed 1.2", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newCompactScriptFixture(t)
+			out, err := fixture.run(t, "success", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500", "GC_FAKE_DOLT_HEAD_MESSAGE="+tc.message)
+			if err != nil {
+				t.Fatalf("the head's message must not fail compaction: %v\n%s", err, out)
+			}
+			if got := strings.Contains(out, notice); got != tc.want {
+				t.Fatalf("head message %q: leftover-checkpoint notice printed = %v, want %v:\n%s", tc.message, got, tc.want, out)
+			}
+			if !strings.Contains(readCompactDoltLog(t, fixture), "SELECT HEX(message) FROM dolt_log WHERE commit_hash = '"+compactFakeHeadCommit+"'") {
+				t.Fatalf("the notice must read the captured head's own message:\n%s", readCompactDoltLog(t, fixture))
+			}
+			assertCompactReachedGCWithoutQuarantine(t, fixture)
+		})
+	}
+}
+
+// compactDecodeMarker is a fragment of diff_stat_names' awk program text; the
+// decode-failing awk wrapper recognises that decoder's calls by it.
+const compactDecodeMarker = "the whole cell, or nothing"
+
+// writeCompactDecodeFailingAwk puts an awk first on the fixture's PATH that
+// counts each diff_stat_names decode (by its program text) in a file and
+// exits 2 with no output on the GC_FAKE_AWK_DECODE_FAIL_AT-th; every other
+// call, and every other awk program, runs the real awk. Returns the count
+// file.
+func writeCompactDecodeFailingAwk(t *testing.T, binDir string) string {
+	t.Helper()
+	realAwk, err := exec.LookPath("awk")
+	if err != nil {
+		t.Fatalf("find awk: %v", err)
+	}
+	countFile := filepath.Join(binDir, "decode-calls")
+	writeExecutable(t, filepath.Join(binDir, "awk"), fmt.Sprintf(`#!/bin/sh
+case "$*" in
+  *%s*)
+    n=$(cat %s 2>/dev/null || echo 0)
+    n=$((n + 1))
+    printf '%%s\n' "$n" > %s
+    if [ "$n" = "${GC_FAKE_AWK_DECODE_FAIL_AT:-0}" ]; then
+      exit 2
+    fi
+    ;;
+esac
+exec %s "$@"
+`, shellQuote(compactDecodeMarker), shellQuote(countFile), shellQuote(countFile), shellQuote(realAwk)))
+	return countFile
+}
+
+// A name decode that fails after its probe succeeded with rows must never
+// read as "no tables" (ga-xluyfg.2): the flatten quarantines as an unproven
+// content proof, and no full GC or pending-GC marker follows. The decode is
+// broken deterministically on one call: the pre-flight head against the
+// pre-reset head (tables_gone_between, the first decode of the proof, whose
+// probe names a dropped table), and the schema probe of the content proof
+// (its fourth decode, after the changed and the dropped names; its probe
+// names a table whose schema changed).
+func TestCompactScriptQuarantinesWhenATableNameDecodeFails(t *testing.T) {
+	cases := []struct {
+		name    string
+		mode    string
+		failAt  string
+		content string
+	}{
+		{"pre_flight_head_against_pre_reset_head", "dropped_before_reset", "1",
+			"flatten_content_check=failed: DOLT_DIFF_SUMMARY probe or name decode of the pre-flight head against the pre-reset head failed"},
+		{"schema_names_of_the_content_proof", "content_schema_change", "4",
+			"flatten_content_check=failed: DOLT_DIFF_SUMMARY schema names could not be decoded"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newCompactScriptFixture(t)
+			countFile := writeCompactDecodeFailingAwk(t, fixture.binDir)
+			out, err := fixture.run(t, tc.mode, "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500", "GC_FAKE_AWK_DECODE_FAIL_AT="+tc.failAt)
+			if err == nil {
+				t.Fatalf("compact succeeded despite a failed table-name decode:\n%s", out)
+			}
+			if !strings.Contains(out, "decision=probe_failed") ||
+				!strings.Contains(out, "post-flatten content proof failed — quarantine and investigate before GC") {
+				t.Fatalf("output missing the probe_failed decision and its quarantine:\n%s", out)
+			}
+			marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
+			if reason := compactMarkerValue(t, marker, "reason"); reason != "post-flatten content proof failed" {
+				t.Fatalf("quarantine reason = %q, want %q", reason, "post-flatten content proof failed")
+			}
+			assertCompactMarkerHasEvidence(t, marker, "flatten_sequence_check=proven", tc.content)
+			assertCompactNoGCNoPendingGC(t, fixture)
+			assertCompactQuarantineRecord(t, fixture, "content")
+			// The injection fired on the decode the case names, and no later
+			// decode ran past it.
+			calls, readErr := os.ReadFile(countFile)
+			if readErr != nil || strings.TrimSpace(string(calls)) != tc.failAt {
+				t.Fatalf("decode calls = %q (err %v), want the run to stop at decode %s", calls, readErr, tc.failAt)
+			}
+		})
+	}
 }
 
 func TestCompactScriptRetriesPendingGCAfterWriterRaceDefer(t *testing.T) {
