@@ -426,6 +426,28 @@ If GC finishes but the size barely moves, the chunks are nearly all live
 possible writer interference before full GC. Operator dashboards and runbooks
 should treat these strings as the current vocabulary:
 
+Since ga-xluyfg.2 the flatten is judged by two proofs, not by comparison with
+the pre-flight snapshot. The flatten call first commits a checkpoint of the
+whole working set; `dolt_reflog` must then show the branch going from the
+pre-flight head through the checkpoint (and any writer commits after it; the
+last of these is the pre-reset head) to the watermark and the flatten commit,
+each a direct child of the one before; and `DOLT_DIFF_STAT(pre-reset head,
+flatten commit)` must show no change (certified, full GC) or rows added only
+(full GC deferred to the next run). A run writes one of these reasons:
+
+| Reason | Meaning |
+|--------|---------|
+| `post-flatten sequence unproven` | The reflog does not prove the sequence: the commit hashes could not be read from the flatten call, the pre-flight head has left Dolt's in-memory reflog ring (the newest 5,000 root updates; a server restart empties it), the branch came back to the pre-flight head after preflight read it, an entry is not a direct child of the one before, or the entry taken as the checkpoint or the flatten commit does not carry this run's own message. `flatten_sequence_check` says which. |
+| `post-flatten content differs from the pre-reset head` | The flatten commit deleted or modified rows of the pre-reset head, or a table committed at the pre-flight head is gone. `flatten_content_check` names the tables. |
+| `post-flatten content proof failed` | A diff or hash probe of the content proof failed, or the table names it returned could not be decoded. |
+| `flatten failed after its checkpoint and the branch could not be restored` | The flatten call failed after the checkpoint (for example the statement after the flatten commit), and the branch was neither at the pre-flight head nor at the base, so it was left where it was. Nothing proved what it holds; read `dolt_log` and `dolt_reflog('main')` before clearing. |
+| `post-flatten final fence unproven` | Before full GC (or a deferral of it), a fresh reflog read did not prove the branch still on the flatten commit: it moved to something that is not a descendant (a merge that keeps the commit before it as a parent counts as one), even if it came back, or the read failed. `flatten_fence_check` says which. |
+
+The markers carry `flatten_checkpoint`, `flatten_pre_reset_head_proven`,
+`flatten_sequence_check`, `flatten_content_check` and `flatten_fence_check`. None of these four
+reasons auto-clears. Markers written before ga-xluyfg.2 can carry the reasons
+below, which current runs no longer write:
+
 | Reason | Meaning |
 |--------|---------|
 | `post-flatten HEAD probe failed` | The compactor could not read the database HEAD after flatten. |
