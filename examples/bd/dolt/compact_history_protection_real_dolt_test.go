@@ -455,6 +455,9 @@ func TestCompactHistoryRealDoltOnlyGeneratedFlattenMessagesMarkOwnedHistory(t *t
 	}{
 		{"compaction: flatten history (manual import", false},
 		{"compaction: flatten history (manual import)", false},
+		{"compaction: flatten history (-audit 12.34)", false},
+		{"Compaction: Flatten History (beads 12.34)", false},
+		{"COMPACTION: FLATTEN HISTORY", false},
 		{"compaction: flatten history (beads 12.34)", true},
 		{"compaction: flatten history (audit_log 12.34)", true},
 	} {
@@ -497,5 +500,9 @@ func TestCompactHistoryRealDoltZeroThresholdOnTheWatermarkDoesNotQuarantine(t *t
 	}
 	if err != nil {
 		t.Fatalf("compact failed: %v\n%s", err, out)
+	}
+	// The run must have flattened and proven, not skipped early.
+	if !strings.Contains(out, "decision=certified") {
+		t.Fatalf("a zero-threshold run on the watermark should flatten and certify:\n%s", out)
 	}
 }

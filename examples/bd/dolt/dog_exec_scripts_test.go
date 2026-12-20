@@ -800,12 +800,19 @@ case "$query" in
         ;;
     esac
     case "$mode" in
-      final_fence_descendant|final_fence_left|final_fence_reflog_failure|two_db_defer_then_refused)
+      final_fence_descendant|final_fence_left|final_fence_reflog_failure|two_db_defer_then_refused|final_fence_orphan)
         # Read 1 is the proof after the flatten, read 2 the final fence's.
         if [ "$(bump "$state_file.reflog-reads")" -eq 2 ]; then
           case "$mode" in
             final_fence_descendant|two_db_defer_then_refused) commit_head "$D0" ;;
             final_fence_left) move_head "$S0" ;;
+            final_fence_orphan)
+              # A writer commits D on F, then the branch is reset back to F:
+              # the reflog holds F, D, F and D is orphaned.
+              fo_f="$(raw_head)"
+              commit_head "$D0"
+              move_head "$fo_f"
+              ;;
             final_fence_reflog_failure)
               printf 'reflog unavailable at the final fence\n' >&2
               exit 62
@@ -871,9 +878,19 @@ case "$query" in
       set_message "$f" "$fmsg"
     fi
     commit_head "$k"
-    if [ "$mode" != "flatten_hashes_unparseable" ]; then
+    if [ "$mode" != "flatten_hashes_unparseable" ] && [ "$mode" != "checkpoint_unbound_then_failure" ]; then
       print_result hash "$k"
       print_result gc_compact_step checkpoint
+    fi
+    if [ "$mode" = "checkpoint_unbound_then_failure" ]; then
+      # K is committed and its hash printed, but another result comes
+      # between the hash and the marker, so the marker binds nothing; the
+      # invocation then fails with the branch at K.
+      print_result hash "$k"
+      print_result status 0
+      print_result gc_compact_step checkpoint
+      printf 'reset exploded after an unbound checkpoint\n' >&2
+      exit 44
     fi
     if [ "$mode" = "reset_failure_after_checkpoint" ]; then
       printf 'reset exploded after checkpoint\n' >&2
@@ -989,32 +1006,49 @@ case "$query" in
       # Evaluate the query's own message predicate against the root child's
       # message (GC_FAKE_DOLT_ROOT_CHILD_MESSAGE): the equality literal, and
       # the REGEXP (as a POSIX ERE, through bash's =~) or LIKE (as a glob)
-      # literal, whichever the query carries.
+      # literal, whichever the query carries. Each arm may name a collation
+      # ("l.message COLLATE <name> ="); an arm with a *_bin collation compares
+      # bytes, and an arm without one compares case-insensitively, as a
+      # case-insensitive default collation would.
       msg="${GC_FAKE_DOLT_ROOT_CHILD_MESSAGE:-}"
       owned=0
-      eq=$(printf '%s' "$query" | sed -n "s/.*l\.message = '\([^']*\)'.*/\1/p")
-      if [ -n "$eq" ] && [ "$msg" = "$eq" ]; then
-        owned=1
-      fi
+      # arm OPERATOR — "<collation>|<literal>" for the arm using OPERATOR
+      # (the collation empty for none), or nothing.
+      arm() {
+        printf '%s' "$query" | sed -n "s/.*l\.message\( COLLATE \([A-Za-z0-9_]*\)\)\{0,1\} $1 '\([^']*\)'.*/\2|\3/p"
+      }
+      # arm_ci COLLATION — compare case-insensitively unless it is binary.
+      arm_ci() {
+        case "$1" in
+          *_bin) return 1 ;;
+        esac
+        return 0
+      }
+      for op in = REGEXP LIKE; do
+        a=$(arm "$op")
+        [ -n "$a" ] || continue
+        coll="${a%%|*}"
+        lit="${a#*|}"
+        if arm_ci "$coll"; then shopt -s nocasematch; else shopt -u nocasematch; fi
+        case "$op" in
+          =)
+            [[ "$msg" == "$lit" ]] && owned=1
+            ;;
+          REGEXP)
+            [[ "$msg" =~ $lit ]] && owned=1
+            ;;
+          LIKE)
+            glob="${lit//%/*}"
+            glob="${glob//_/?}"
+            [[ "$msg" == $glob ]] && owned=1
+            ;;
+        esac
+        shopt -u nocasematch
+      done
       case "$query" in
-        *"l.message REGEXP '"*)
-          re="${query#*l.message REGEXP \'}"
-          re="${re%%\'*}"
-          if [[ "$msg" =~ $re ]]; then
-            owned=1
-          fi
-          ;;
-        *"l.message LIKE '"*)
-          like="${query#*l.message LIKE \'}"
-          like="${like%%\'*}"
-          glob="${like//%/*}"
-          glob="${glob//_/?}"
-          if [[ "$msg" == $glob ]]; then
-            owned=1
-          fi
-          ;;
+        *"l.message"*) ;;
+        *) printf 'provenance probe without a message predicate: %s\n' "$query" >&2; exit 65 ;;
       esac
-      printf '%s\n' "$query" | grep -q "l.message" || { printf 'provenance probe without a message predicate: %s\n' "$query" >&2; exit 65; }
       print_cell "$owned"
       exit 0
     fi
@@ -7055,10 +7089,12 @@ func TestCompactScriptRejectedFlattenCandidateIsNotRecordedAsParsed(t *testing.T
 
 // The owned-history probe counts only a root child whose message the
 // compactor generates: the legacy exact message, or the message with its run
-// token "(<db> <pid>.<epoch>)" in exactly that grammar (round 4 on #411). The
-// fake dolt evaluates the predicate from the query's own text (its equality
-// literal, and its REGEXP literal as a POSIX ERE), so this exercises the
-// pattern run.sh sends.
+// token "(<db> <pid>.<epoch>)" in exactly that grammar, the db token starting
+// with a letter, digit or "_", compared byte for byte (rounds 4 and 5 on
+// #411). The fake dolt evaluates the predicate from the query's own text: its
+// equality literal, and its REGEXP literal as a POSIX ERE, each arm
+// case-sensitive only under a *_bin COLLATE clause (a stand-in for a
+// case-insensitive default collation), so this exercises what run.sh sends.
 func TestCompactScriptOwnedHistoryRequiresTheGeneratedFlattenMessage(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -7069,6 +7105,9 @@ func TestCompactScriptOwnedHistoryRequiresTheGeneratedFlattenMessage(t *testing.
 		{"run_token_message", "compaction: flatten history (audit_log 12.34)", true},
 		{"unclosed_hand_written_message", "compaction: flatten history (manual import", false},
 		{"hand_written_parenthesised_message", "compaction: flatten history (manual import)", false},
+		{"db_token_with_a_leading_hyphen", "compaction: flatten history (-audit 12.34)", false},
+		{"other_letter_case", "Compaction: Flatten History (beads 12.34)", false},
+		{"legacy_message_in_other_letter_case", "Compaction: Flatten History", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -7085,9 +7124,191 @@ func TestCompactScriptOwnedHistoryRequiresTheGeneratedFlattenMessage(t *testing.
 			if owned != tc.owned || protected == tc.owned {
 				t.Fatalf("root child message %q: owned = %v, protected = %v, want owned %v:\n%s", tc.message, owned, protected, tc.owned, out)
 			}
-			if log := readCompactDoltLog(t, fixture); !strings.Contains(log, "l.message REGEXP '^compaction: flatten history [(][A-Za-z0-9_-]+ [0-9]+[.][0-9]+[)]$'") {
+			if log := readCompactDoltLog(t, fixture); !strings.Contains(log, "l.message COLLATE utf8mb4_0900_bin = 'compaction: flatten history'") ||
+				!strings.Contains(log, "l.message COLLATE utf8mb4_0900_bin REGEXP '^compaction: flatten history [(][A-Za-z0-9_][A-Za-z0-9_-]* [0-9]+[.][0-9]+[)]$'") {
 				t.Fatalf("the provenance probe should carry the run-token REGEXP:\n%s", log)
 			}
 		})
+	}
+}
+
+// writeCompactFenceAnchorCutAwk puts an awk first on the fixture's PATH that,
+// on the second run of the reflog anchor/suffix step (recognised by its
+// "ki = n + 1" line; the second run is the final fence's read), prints the
+// suffix only through the first flatten commit and exits 1. Every other awk
+// program, and the first anchor run, runs the real awk. Returns the file
+// counting the anchor step's calls.
+func writeCompactFenceAnchorCutAwk(t *testing.T, binDir string) string {
+	t.Helper()
+	realAwk, err := exec.LookPath("awk")
+	if err != nil {
+		t.Fatalf("find awk: %v", err)
+	}
+	countFile := filepath.Join(binDir, "anchor-calls")
+	writeExecutable(t, filepath.Join(binDir, "awk"), fmt.Sprintf(`#!/bin/sh
+case "$*" in
+  *'ki = n + 1'*)
+    n=$(cat %s 2>/dev/null || echo 0)
+    n=$((n + 1))
+    printf '%%s\n' "$n" > %s
+    if [ "$n" = 2 ]; then
+      out=$(%s "$@")
+      printf '%%s\n' "$out" | %s '{ print } $1 ~ /^compactcommit/ { exit }'
+      exit 1
+    fi
+    ;;
+esac
+exec %s "$@"
+`, shellQuote(countFile), shellQuote(countFile), shellQuote(realAwk), shellQuote(realAwk), shellQuote(realAwk)))
+	return countFile
+}
+
+// The final fence's reflog read holds F, D, F: a writer committed D on the
+// flatten commit and the branch was reset back to F, orphaning D. Read whole,
+// the walk refuses it. When the anchor/suffix step prints the suffix only
+// through F and then fails, its status must fail the fence too (round 5 on
+// #411): a suffix cut short would read as "F with nothing after it" and let
+// full GC reclaim D.
+func TestCompactScriptFinalFenceFailsWhenItsAnchorStepFails(t *testing.T) {
+	cases := []struct {
+		name  string
+		cut   bool
+		fence string
+	}{
+		{"anchor_step_fails_after_printing_through_F", true,
+			"flatten_fence_check=unproven: the reflog anchor check failed"},
+		{"control_whole_read", false,
+			"flatten_fence_check=unproven: reflog entry " + compactFakeFlattenCommit(1) + " after the flatten commit does not keep the commit before it as a parent"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newCompactScriptFixture(t)
+			countFile := ""
+			if tc.cut {
+				countFile = writeCompactFenceAnchorCutAwk(t, fixture.binDir)
+			}
+			out, err := fixture.run(t, "final_fence_orphan", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+			if err == nil {
+				t.Fatalf("compact succeeded although the final fence could not prove the branch stayed on F:\n%s", out)
+			}
+			if !strings.Contains(out, "decision=certified") ||
+				!strings.Contains(out, "the final reflog proof does not show the branch still on the flatten commit") {
+				t.Fatalf("output missing the certified first proof and the final-fence quarantine:\n%s", out)
+			}
+			marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
+			if reason := compactMarkerValue(t, marker, "reason"); reason != "post-flatten final fence unproven" {
+				t.Fatalf("quarantine reason = %q, want post-flatten final fence unproven", reason)
+			}
+			assertCompactMarkerHasEvidence(t, marker, "flatten_sequence_check=proven", tc.fence)
+			assertCompactNoGCNoPendingGC(t, fixture)
+			assertCompactQuarantineRecord(t, fixture, "final_fence")
+			if tc.cut {
+				if calls, readErr := os.ReadFile(countFile); readErr != nil || strings.TrimSpace(string(calls)) != "2" {
+					t.Fatalf("the anchor step should run twice, cut on the fence's read; calls = %q (err %v)", calls, readErr)
+				}
+			}
+		})
+	}
+}
+
+// writeCompactIgnoreRulesCutCat puts a cat first on the fixture's PATH that,
+// when it reads a single file whose first line is the decoded rule
+// "1 =audit*" (the dolt_ignore decoder's temp file, read back by
+// flatten_proof_ignored_tables), prints only that line and exits 1. Every
+// other cat runs the real cat. Returns the file counting the cut reads.
+func writeCompactIgnoreRulesCutCat(t *testing.T, binDir string) string {
+	t.Helper()
+	realCat, err := exec.LookPath("cat")
+	if err != nil {
+		t.Fatalf("find cat: %v", err)
+	}
+	countFile := filepath.Join(binDir, "ignore-rules-cut-reads")
+	writeExecutable(t, filepath.Join(binDir, "cat"), fmt.Sprintf(`#!/bin/sh
+if [ "$#" -eq 1 ] && [ -f "$1" ] && [ "$(head -n 1 "$1" 2>/dev/null)" = '1 =audit*' ]; then
+  printf 'x\n' >> %s
+  head -n 1 "$1"
+  exit 1
+fi
+exec %s "$@"
+`, shellQuote(countFile), shellQuote(realCat)))
+	return countFile
+}
+
+// Reading the decoded dolt_ignore rules back is checked too (round 5 on
+// #411): a read that returns only the first rule (audit* ignored) and fails
+// would drop the unignore (auditlog) and excuse auditlog's loss, intact in
+// the working set or not. It excuses nothing instead.
+func TestCompactScriptFailedIgnoreRulesReadExcusesNothing(t *testing.T) {
+	fixture := newCompactScriptFixture(t)
+	countFile := writeCompactIgnoreRulesCutCat(t, fixture.binDir)
+	out, err := runCompactIgnoredDrift(t, fixture, "audit*:1 auditlog:0", "auditlog")
+	assertCompactContentQuarantine(t, fixture, out, err,
+		"post-flatten content differs from the pre-reset head",
+		"flatten_content_check=unexplained: auditlog (missing from the flatten commit)")
+	if reads, readErr := os.ReadFile(countFile); readErr != nil || strings.Count(string(reads), "x") != 1 {
+		t.Fatalf("the rules read-back should have been cut exactly once; reads = %q (err %v)", reads, readErr)
+	}
+}
+
+// write_quarantine_marker records post_verify_head and postflight_hash, and
+// nothing in the flatten flow sets them: a value inherited from the
+// environment must never read as an observation (round 5 on #411).
+func TestCompactScriptRestoreQuarantineIgnoresInheritedLegacyEvidence(t *testing.T) {
+	fixture := newCompactScriptFixture(t)
+	out, err := fixture.run(t, "commit_failure_after_external_head_advance", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500",
+		"post_verify_head=leak", "postflight_hash=leak")
+	if err == nil {
+		t.Fatalf("compact succeeded despite a failed flatten it could not restore:\n%s", out)
+	}
+	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
+	if reason := compactMarkerValue(t, marker, "reason"); reason != compactRestoreQuarantineReason {
+		t.Fatalf("quarantine reason = %q, want %q", reason, compactRestoreQuarantineReason)
+	}
+	for _, key := range []string{"flatten_post_verify_head", "postflight_db_value_hash"} {
+		if got := compactMarkerValue(t, marker, key); got != "" {
+			t.Fatalf("marker %s = %q, want empty (an inherited value is not an observation)", key, got)
+		}
+	}
+}
+
+// K committed but its hash was not bound to its marker (another result came
+// between them), and the invocation then failed with the branch at K. Without
+// a parsed K the at-checkpoint shortcut cannot apply, the restore refuses
+// (HEAD is neither the pre-flight head nor the base), and the quarantine says
+// the checkpoint was not parsed rather than claiming the failure came before
+// it (round 5 on #411).
+func TestCompactScriptRestoreQuarantineNamesAnUnparsedCheckpoint(t *testing.T) {
+	const reason = "flatten failed, its checkpoint not parsed, and the branch could not be restored"
+	fixture := newCompactScriptFixture(t)
+	out, err := fixture.run(t, "checkpoint_unbound_then_failure", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	if err == nil {
+		t.Fatalf("compact succeeded despite a failed flatten it could not restore:\n%s", out)
+	}
+	if strings.Contains(out, "HEAD is the checkpoint, nothing to restore") {
+		t.Fatalf("an unbound checkpoint must not take the at-checkpoint shortcut:\n%s", out)
+	}
+	if !strings.Contains(out, reason+" — quarantine and investigate before GC") {
+		t.Fatalf("output missing the unparsed-checkpoint restore quarantine:\n%s", out)
+	}
+	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
+	if got := compactMarkerValue(t, marker, "reason"); got != reason {
+		t.Fatalf("quarantine reason = %q, want %q", got, reason)
+	}
+	for key, want := range map[string]string{"flatten_checkpoint": "", "flatten_head": ""} {
+		if got := compactMarkerValue(t, marker, key); got != want {
+			t.Fatalf("marker %s = %q, want %q", key, got, want)
+		}
+	}
+	state, readErr := os.ReadFile(fixture.stateFile)
+	if readErr != nil {
+		t.Fatalf("read fake dolt state: %v", readErr)
+	}
+	if got := strings.TrimSpace(string(state)); got != compactFakeCheckpointCommit(1) {
+		t.Fatalf("HEAD = %q, want the unbound checkpoint %q left in place", got, compactFakeCheckpointCommit(1))
+	}
+	assertCompactNoGCNoPendingGC(t, fixture)
+	assertCompactRestoreRecord(t, fixture, "refused")
+	if q := readCompactDecisionRecords(t, fixture.cityPath)[1]; q.Checkpoint != "unknown" {
+		t.Fatalf("restore quarantine record checkpoint = %q, want unknown", q.Checkpoint)
 	}
 }
