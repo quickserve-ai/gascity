@@ -66,7 +66,8 @@ const (
 	NudgeDeferReasonComposerNotFound = "composer_not_found"
 	// NudgeDeferReasonShellMode: an ATTACHED claude pane's composer is in
 	// shell ("!") mode and empty. That is not a draft, but a nudge typed
-	// there would be submitted as a shell command (ga-o96ljt).
+	// there would be submitted as a shell command (ga-o96ljt). Before a
+	// submit key it means the box holding the typed nudge is in shell mode.
 	NudgeDeferReasonShellMode = "shell_mode"
 	// NudgeDeferReasonCaptureFailed: the pane could not be read, so a prompt
 	// could not be ruled out. The guard fails closed.
@@ -232,13 +233,19 @@ func classifyHumanPrompt(lines []string, promptPrefix string, checkDraft bool) s
 		return NudgeDeferReasonConfirmDialog
 	}
 	composerIdx, _ := lastComposerLine(lines, promptPrefix)
+	box, boxed := readComposerBox(lines, promptPrefix)
+	if boxed && box.shell {
+		// The live composer has no prompt glyph in shell mode, so the last
+		// prompt-looking line is scrollback.
+		composerIdx = max(composerIdx, box.row)
+	}
 	if reason := classifyDialog(lines[composerIdx+1:]); reason != "" {
 		return reason
 	}
 	if checkDraft && composerHoldsHumanDraft(lines, promptPrefix) {
 		return NudgeDeferReasonHumanDraft
 	}
-	if checkDraft && composerInEmptyShellMode(lines, promptPrefix) {
+	if checkDraft && boxed && box.shell && box.text == "" {
 		return NudgeDeferReasonShellMode
 	}
 	if checkDraft && composerNotFoundOverText(lines, promptPrefix) {
@@ -252,10 +259,11 @@ func classifyHumanPrompt(lines []string, promptPrefix string, checkDraft bool) s
 // applies it only where the caller says a draft can be a person's. Only text
 // read inside the composer box counts (ga-bz7eo5): without a box, the last
 // prompt-looking line is as likely a scrollback echo as a draft, and calling
-// it a person's text held a seat deaf for two days.
+// it a person's text held a seat deaf for two days. In shell mode gc's own
+// reminder text gets no exemption: gc never opens that mode.
 func composerHoldsHumanDraft(lines []string, promptPrefix string) bool {
-	text, boxed := composerBoxText(lines, promptPrefix)
-	return boxed && text != "" && !isGCNudgeDraft(text)
+	box, boxed := readComposerBox(lines, promptPrefix)
+	return boxed && box.text != "" && (box.shell || !isGCNudgeDraft(box.text))
 }
 
 // composerNotFoundOverText reports the case composerHoldsHumanDraft no longer
@@ -291,22 +299,23 @@ func composerDraft(lines []string, promptPrefix string) (bool, string) {
 // has no marker of its own in that version: "#" is text after the prompt.
 const shellModeMarker = "!\u00a0"
 
-// composerInEmptyShellMode reports a composer box in shell mode with nothing
-// typed after the marker.
-func composerInEmptyShellMode(lines []string, promptPrefix string) bool {
-	text, shell, boxed := readComposerBox(lines, promptPrefix)
-	return boxed && shell && text == ""
+// composerBox is Claude's composer as read between the last two horizontal
+// rules of a capture: its text without the prompt glyph or the shell-mode
+// marker, whether it is in shell mode, and the line it opens on.
+type composerBox struct {
+	text  string
+	shell bool
+	row   int
 }
 
-// composerBoxText returns the text inside the composer box, without the
-// prompt glyph or the shell-mode marker, and whether a box was found.
+// composerBoxText returns the text inside the composer box, and whether a box
+// was found.
 func composerBoxText(lines []string, promptPrefix string) (string, bool) {
-	text, _, boxed := readComposerBox(lines, promptPrefix)
-	return text, boxed
+	box, ok := readComposerBox(lines, promptPrefix)
+	return box.text, ok
 }
 
-// readComposerBox is composerBoxText plus whether the box is in shell mode.
-func readComposerBox(lines []string, promptPrefix string) (text string, shell, boxed bool) {
+func readComposerBox(lines []string, promptPrefix string) (composerBox, bool) {
 	var rules []int
 	for i, line := range lines {
 		if isHorizontalRule(line) {
@@ -314,39 +323,41 @@ func readComposerBox(lines []string, promptPrefix string) (text string, shell, b
 		}
 	}
 	if len(rules) < 2 {
-		return "", false, false
+		return composerBox{}, false
 	}
 	top, bottom := rules[len(rules)-2], rules[len(rules)-1]
 	prefix := strings.ReplaceAll(promptPrefix, "\u00a0", " ")
 	bare := strings.TrimSpace(prefix)
+	var box composerBox
 	var parts []string
 	opened := false
-	for _, line := range lines[top+1 : bottom] {
+	for i, line := range lines[top+1 : bottom] {
 		s := normalizePaneLine(line)
 		if !opened {
 			if s == "" {
 				continue
 			}
 			switch {
+			case strings.HasPrefix(stripLeadingBoxBorder(line), shellModeMarker):
+				s, box.shell = strings.TrimPrefix(s, "!"), true
 			case prefix != "" && strings.HasPrefix(s, prefix):
 				s = s[len(prefix):]
 			case bare != "" && strings.HasPrefix(s, bare):
 				s = s[len(bare):]
-			case strings.HasPrefix(stripLeadingBoxBorder(strings.TrimLeft(line, " \t")), shellModeMarker):
-				s, shell = strings.TrimPrefix(s, "!"), true
 			default:
-				return "", false, false
+				return composerBox{}, false
 			}
-			opened = true
+			opened, box.row = true, top+1+i
 		}
 		if s = strings.TrimSpace(s); s != "" {
 			parts = append(parts, s)
 		}
 	}
 	if !opened {
-		return "", false, false
+		return composerBox{}, false
 	}
-	return strings.Join(parts, "\n"), shell, true
+	box.text = strings.Join(parts, "\n")
+	return box, true
 }
 
 // isHorizontalRule reports whether a captured line is a full-width rule such
@@ -833,6 +844,14 @@ func (t *Tmux) humanPromptGuardOwning(session, target, stage string, checkDraft 
 		return &NudgeDeferredError{Session: session, Reason: NudgeDeferReasonCaptureFailed, Stage: stage, Err: err}
 	}
 	reason := t.classifyPaneLines(session, target, lines, checkDraft)
+	if reason == "" && stage == nudgeGuardStageBeforeSubmit {
+		// A person can open shell mode between our read and our text: the
+		// submit key would then run the nudge as a command (ga-o96ljt).
+		if box, ok := readComposerBox(lines, t.resolveIdlePromptPrefix(session)); ok && box.shell &&
+			t.sessionClientCount(session) != 0 && t.paneIsClaudeFamily(target) {
+			reason = NudgeDeferReasonShellMode
+		}
+	}
 	if reason == "" && owner != nil && t.draftIsNotOurs(session, target, lines, owner) {
 		reason = NudgeDeferReasonHumanDraft
 		if _, boxed := composerBoxText(lines, t.resolveIdlePromptPrefix(session)); !boxed {
@@ -996,6 +1015,9 @@ func (t *Tmux) undimmedComposerDraft(target, promptPrefix string) (bool, string)
 	}
 	if classifyHumanPrompt(plain, promptPrefix, false) != "" {
 		return false, ""
+	}
+	if box, ok := readComposerBox(undimmed, promptPrefix); ok && box.shell {
+		return false, "" // an empty shell-mode box is no empty prompt: it clears nothing
 	}
 	return composerDraft(undimmed, promptPrefix)
 }
