@@ -780,18 +780,16 @@ func awaitFirstFirings(ctx context.Context, t *testing.T, run func() (string, er
 		out, _ := run()
 		var report doctorReport
 		lastJSONLine(t, out, &report)
-		still := stillNeverFired(report, orders)
-		if ctx.Err() != nil {
-			still = orders // read after the deadline: too late to count
+		if ctx.Err() != nil { // first: a read that ended after the deadline shows nothing
+			t.Fatalf("on %s: %s not shown to have fired within %s of the tolerated doctor read: a skipped order, not scheduler lag\nlast doctor read:\n%s",
+				label, strings.Join(orders, ", "), schedulerColdStart, out)
 		}
-		if len(still) == 0 {
+		if len(stillNeverFired(report, orders)) == 0 {
 			t.Logf("on %s: %s fired after the tolerated doctor read", label, strings.Join(orders, ", "))
 			return
 		}
-		select {
+		select { // either way, one more read; past the deadline it fails above
 		case <-ctx.Done():
-			t.Fatalf("on %s: %s not shown to have fired within %s of the tolerated doctor read: a skipped order, not scheduler lag\nlast doctor read:\n%s",
-				label, strings.Join(still, ", "), schedulerColdStart, out)
 		case <-tick.C:
 		}
 	}
@@ -826,14 +824,16 @@ func awaitDispatchEnd(ctx context.Context, t *testing.T, env *helpers.Env, dir, 
 	defer tick.Stop()
 	for {
 		stdout, stderr, err := helpers.RunGCStreams(env, dir, "bd", "show", bead, "--json")
-		if err == nil && ctx.Err() == nil && beadShownClosed(stdout, bead) {
+		if ctx.Err() != nil { // as in awaitFirstFirings
+			t.Fatalf("on %s: order-tracking bead %s not closed %s after doctor read it as a dispatch in flight\nlast gc bd show: %v\n%s\n%s",
+				label, bead, schedulerColdStart, err, stdout, stderr)
+		}
+		if err == nil && beadShownClosed(stdout, bead) {
 			t.Logf("on %s: the dispatch tracked by %s ended after the tolerated doctor read", label, bead)
 			return
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf("on %s: order-tracking bead %s not closed %s after doctor read it as a dispatch in flight\nlast gc bd show: %v\n%s\n%s",
-				label, bead, schedulerColdStart, err, stdout, stderr)
 		case <-tick.C:
 		}
 	}
