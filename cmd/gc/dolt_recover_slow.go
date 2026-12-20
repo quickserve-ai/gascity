@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -214,15 +215,31 @@ const (
 )
 
 // managedDoltRecoverDecision is one line of dolt-recover-decisions.jsonl.
+// PID is the server the decision is about; ObservedPID is the managed pid the
+// liveness read found, which Liveness describes (they differ only when a new
+// server is not the managed one). WaitedS and PIDWaitedS appear only on the
+// decisions that measured them from the grace marker.
 type managedDoltRecoverDecision struct {
-	Time       string `json:"time"`
-	Decision   string `json:"decision"`
-	PID        int    `json:"pid"`
-	Port       string `json:"port"`
-	Liveness   string `json:"liveness"`
-	WaitedS    int64  `json:"waited_s"`
-	PIDWaitedS int64  `json:"pid_waited_s"`
-	Detail     string `json:"detail,omitempty"`
+	Time        string `json:"time"`
+	Decision    string `json:"decision"`
+	PID         int    `json:"pid"`
+	Port        string `json:"port"`
+	ObservedPID int    `json:"observed_pid"`
+	Liveness    string `json:"liveness"`
+	WaitedS     *int64 `json:"waited_s,omitempty"`
+	PIDWaitedS  *int64 `json:"pid_waited_s,omitempty"`
+	Detail      string `json:"detail,omitempty"`
+}
+
+// managedDoltLivenessWord spells liveness the way the decision words are
+// spelled (not_live, not "not live"), so one grep finds both.
+func managedDoltLivenessWord(l managedDoltLiveness) string {
+	return strings.ReplaceAll(l.String(), " ", "_")
+}
+
+func managedDoltSeconds(d time.Duration) *int64 {
+	s := int64(d / time.Second)
+	return &s
 }
 
 func managedDoltRecoverDecisionsPath(cityPath string) string {
@@ -246,15 +263,35 @@ func recordManagedDoltRecoverDecision(cityPath string, d managedDoltRecoverDecis
 		managedDoltCleanupLogf("recovery decision %s not recorded: %v", d.Decision, err)
 		return
 	}
-	if info, err := os.Stat(path); err == nil && info.Size() >= managedDoltRecoverDecisionsMax {
-		_ = os.Rename(path, path+".1")
+	if info, err := os.Lstat(path); err == nil {
+		// Only a regular file: opening a FIFO with no reader would block
+		// recovery while it holds the lifecycle lock.
+		if !info.Mode().IsRegular() {
+			managedDoltCleanupLogf("recovery decision %s not recorded: %s is not a regular file", d.Decision, path)
+			return
+		}
+		if info.Size() >= managedDoltRecoverDecisionsMax {
+			// The bound holds even when rotation fails: no rotation, no append.
+			if err := os.Rename(path, path+".1"); err != nil {
+				managedDoltCleanupLogf("recovery decision %s not recorded: rotate: %v", d.Decision, err)
+				return
+			}
+		}
 	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_RDWR|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0o644)
 	if err != nil {
 		managedDoltCleanupLogf("recovery decision %s not recorded: %v", d.Decision, err)
 		return
 	}
 	defer f.Close() //nolint:errcheck // the write error below is the one that matters
+	// A write cut short (a full disk) leaves a line with no newline; start on a
+	// fresh line so this decision does not join it.
+	if info, err := f.Stat(); err == nil && info.Size() > 0 {
+		last := make([]byte, 1)
+		if _, err := f.ReadAt(last, info.Size()-1); err == nil && last[0] != '\n' {
+			line = append([]byte{'\n'}, line...)
+		}
+	}
 	if _, err := f.Write(append(line, '\n')); err != nil {
 		managedDoltCleanupLogf("recovery decision %s not recorded: %v", d.Decision, err)
 	}
@@ -273,15 +310,15 @@ func recoverManagedDoltDeclineSlowServer(cityPath, host, port, user string, ops 
 		return false
 	}
 	pid, liveness := ops.liveListener(cityPath, host, port)
-	record := func(decision string, waited, pidWaited time.Duration, detail string) {
-		recordManagedDoltRecoverDecision(cityPath, managedDoltRecoverDecision{
-			Decision: decision, PID: pid, Port: port, Liveness: liveness.String(),
-			WaitedS: int64(waited / time.Second), PIDWaitedS: int64(pidWaited / time.Second), Detail: detail,
-		})
+	decision := func(word, detail string) managedDoltRecoverDecision {
+		return managedDoltRecoverDecision{
+			Decision: word, PID: pid, Port: port, ObservedPID: pid,
+			Liveness: managedDoltLivenessWord(liveness), Detail: detail,
+		}
 	}
 	if liveness == managedDoltNotLive {
 		clearManagedDoltRecoverSlowMarker(cityPath)
-		record(managedDoltDecisionNotLive, 0, 0, "")
+		recordManagedDoltRecoverDecision(cityPath, decision(managedDoltDecisionNotLive, ""))
 		return false
 	}
 	now := managedDoltRecoverNow()
@@ -292,6 +329,11 @@ func recoverManagedDoltDeclineSlowServer(cityPath, host, port, user string, ops 
 	marker := advanceManagedDoltRecoverSlowMarker(readManagedDoltRecoverSlowMarker(path), pid, now)
 	waited := now.Sub(time.Unix(marker.FirstUnix, 0))
 	pidWaited := now.Sub(time.Unix(marker.PIDFirstUnix, 0))
+	record := func(word, detail string) {
+		d := decision(word, detail)
+		d.WaitedS, d.PIDWaitedS = managedDoltSeconds(waited), managedDoltSeconds(pidWaited)
+		recordManagedDoltRecoverDecision(cityPath, d)
+	}
 	if waited >= managedDoltRecoverSlowGrace || pidWaited >= managedDoltRecoverSlowPIDCap {
 		clearManagedDoltRecoverSlowMarker(cityPath)
 		// The grace counts recovery calls, not continuous failure, so probe
@@ -301,7 +343,7 @@ func recoverManagedDoltDeclineSlowServer(cityPath, host, port, user string, ops 
 			time.Sleep(managedDoltRecoverReprobeDelay)
 			if ops.queryProbe(host, port, user) == nil {
 				managedDoltCleanupLogf("recovery declined at the end of the grace: pid %d on port %s answered a re-probe", pid, port)
-				record(managedDoltDecisionDeclinedReprobe, waited, pidWaited, fmt.Sprintf("re-probe %d of %d answered", i+1, managedDoltRecoverReprobes))
+				record(managedDoltDecisionDeclinedReprobe, fmt.Sprintf("re-probe %d of %d answered", i+1, managedDoltRecoverReprobes))
 				if report != nil {
 					report.HadPID = true
 					report.PID = pid
@@ -310,19 +352,19 @@ func recoverManagedDoltDeclineSlowServer(cityPath, host, port, user string, ops 
 				return true
 			}
 		}
-		record(managedDoltDecisionRestartAfterGrace, waited, pidWaited, fmt.Sprintf("%d re-probes failed", managedDoltRecoverReprobes))
+		record(managedDoltDecisionRestartAfterGrace, fmt.Sprintf("%d re-probes failed", managedDoltRecoverReprobes))
 		return false // wedged: restart
 	}
 	// Decline only with the marker on disk. Without it every attempt would
 	// start a fresh grace, and a wedged server would never be restarted.
 	if err := managedDoltRecoverWriteMarker(path, marker); err != nil {
 		managedDoltCleanupLogf("recovery not declined for pid %d: grace marker not written: %v", pid, err)
-		record(managedDoltDecisionMarkerUnwritten, waited, pidWaited, err.Error())
+		record(managedDoltDecisionMarkerUnwritten, err.Error())
 		return false
 	}
 	managedDoltCleanupLogf("recovery declined: pid %d on port %s is %s; slow for %s of %s",
 		pid, port, liveness, waited.Truncate(time.Second), managedDoltRecoverSlowGrace)
-	record(managedDoltDecisionDeclined, waited, pidWaited, "")
+	record(managedDoltDecisionDeclined, "")
 	if report != nil {
 		report.HadPID = true
 		report.PID = pid
@@ -371,14 +413,22 @@ func clearManagedDoltRecoverSlowMarker(cityPath string) {
 // (report.KeptSlowNew) so the caller's retry runs. A dead server, a different
 // pid, or a failed publish falls back to the cleanup, as before.
 func recoverManagedDoltKeepSlowNewServer(cityPath, host string, ops managedDoltRecoveryOps, report *managedDoltRecoverReport, cause error) bool {
-	if ops.liveListener == nil || report == nil || report.PID <= 0 || report.Port <= 0 {
+	if ops.liveListener == nil || report == nil {
+		return false
+	}
+	if report.PID <= 0 || report.Port <= 0 {
+		recordManagedDoltRecoverDecision(cityPath, managedDoltRecoverDecision{
+			Decision: managedDoltDecisionNewNotKept, PID: report.PID, Port: strconv.Itoa(report.Port),
+			Liveness: "unread", Detail: fmt.Sprintf("start report has no pid or port; first health check: %v", cause),
+		})
 		return false
 	}
 	port := strconv.Itoa(report.Port)
 	pid, liveness := ops.liveListener(cityPath, host, port)
-	record := func(decision, detail string) {
+	record := func(word, detail string) {
 		recordManagedDoltRecoverDecision(cityPath, managedDoltRecoverDecision{
-			Decision: decision, PID: report.PID, Port: port, Liveness: liveness.String(), Detail: detail,
+			Decision: word, PID: report.PID, Port: port, ObservedPID: pid,
+			Liveness: managedDoltLivenessWord(liveness), Detail: detail,
 		})
 	}
 	if liveness == managedDoltNotLive {
