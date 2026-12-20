@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/gastownhall/gascity/internal/runtime"
@@ -249,6 +250,15 @@ func classifyHumanPrompt(lines []string, promptPrefix string, checkDraft bool) s
 	if checkDraft && boxed && box.shell && box.text == "" {
 		return NudgeDeferReasonShellMode
 	}
+	// A shell-mode box under a labeled top rule is held as shell_mode whether
+	// or not it holds text: shell_mode is the one reason the faint-text
+	// reread (classifyPaneLines) cannot clear, and a stale empty prompt
+	// higher up must not let a nudge type into a person's command.
+	if checkDraft && !boxed {
+		if _, ok := labeledShellBox(lines, promptPrefix); ok {
+			return NudgeDeferReasonShellMode
+		}
+	}
 	if checkDraft && composerNotFoundOverText(lines, promptPrefix) {
 		return NudgeDeferReasonComposerNotFound
 	}
@@ -380,6 +390,89 @@ func readComposerBoxBetween(lines []string, top, bottom int, promptPrefix string
 	}
 	box.text = strings.Join(parts, "\n")
 	return box, true
+}
+
+// labeledShellBox reports a shell-mode composer box drawn under a LABELED top
+// rule ("──── <name> ─"), the form Claude draws on a named session (15 of 16
+// live seats on 2026-12-20, ga-hx6d39), which readComposerBox does not read.
+// Callers consult it only where readComposerBox found no box, and only to
+// HOLD: it never makes any answer "safe to type", so a shape it misreads can
+// cost a held nudge, never a nudge typed into a person's text or run as a
+// shell command. It is read by structure only: the last rule is the bottom;
+// the nearest rule above it, with no plain rule between, is labeled; the
+// first non-blank row under that label opens with the shell-mode marker; no
+// prompt line sits below the bottom, and only a status block does. It returns the box's text without the
+// marker.
+func labeledShellBox(lines []string, promptPrefix string) (string, bool) {
+	bottom := -1
+	for i := len(lines) - 1; i >= 0; i-- {
+		if isHorizontalRule(lines[i]) {
+			bottom = i
+			break
+		}
+	}
+	if bottom < 0 {
+		return "", false
+	}
+	// Claude draws only its status block under the live box: a few rows,
+	// each blank or indented (3 to 6 on 17 live panes, 2026-12-20). A row at
+	// column 0 under the bottom, or too many rows, means a box quoted in
+	// output: no hold is added for it.
+	below := 0
+	for _, line := range lines[bottom+1:] {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		below++
+		if r, _ := utf8.DecodeRuneInString(line); below > labeledBoxMaxRowsBelow || !unicode.IsSpace(r) {
+			return "", false
+		}
+	}
+	top := -1
+	for i := bottom - 1; i >= 0; i-- {
+		if isHorizontalRule(lines[i]) {
+			return "", false
+		}
+		if isLabeledRule(lines[i]) {
+			top = i
+			break
+		}
+	}
+	if top < 0 {
+		return "", false
+	}
+	if idx, _ := lastComposerLine(lines, promptPrefix); idx > bottom {
+		return "", false
+	}
+	box, ok := readComposerBoxBetween(lines, top, bottom, promptPrefix)
+	if !ok || !box.shell {
+		return "", false
+	}
+	return box.text, true
+}
+
+// labeledBoxMaxRowsBelow bounds the non-blank rows a labeled box may have
+// under its bottom rule: Claude's status block, 3 to 6 rows on live panes.
+const labeledBoxMaxRowsBelow = 8
+
+// isLabeledRule reports whether a captured line is a rule with one label set
+// into it: two or more rule characters, a space, a label with no rule
+// characters, a space, one or more rule characters, at least 8 runes in all.
+// It is read by structure only, never by the label's text.
+func isLabeledRule(line string) bool {
+	s := strings.TrimSpace(strings.ReplaceAll(line, "\u00a0", " "))
+	if utf8.RuneCountInString(s) < 8 {
+		return false
+	}
+	body := strings.TrimLeft(s, "─━")
+	if utf8.RuneCountInString(s)-utf8.RuneCountInString(body) < 2 {
+		return false
+	}
+	middle := strings.TrimRight(body, "─━")
+	if len(middle) == len(body) || len(middle) < 3 || middle[0] != ' ' || middle[len(middle)-1] != ' ' {
+		return false
+	}
+	return strings.TrimSpace(middle) != "" && !strings.ContainsAny(middle, "─━")
 }
 
 // isHorizontalRule reports whether a captured line is a full-width rule such
@@ -873,8 +966,13 @@ func (t *Tmux) humanPromptGuardOwning(session, target, stage string, checkDraft 
 		// it and left between the clear and this key, and NudgePane types
 		// with no clear at all. The text stays in the box unsubmitted; the
 		// next nudge's clear takes it out.
-		if box, ok := readComposerBox(lines, t.resolveIdlePromptPrefix(session)); ok && box.shell &&
-			t.paneIsClaudeFamily(target) {
+		prefix := t.resolveIdlePromptPrefix(session)
+		box, ok := readComposerBox(lines, prefix)
+		shell := ok && box.shell
+		if !ok {
+			_, shell = labeledShellBox(lines, prefix)
+		}
+		if shell && t.paneIsClaudeFamily(target) {
 			reason = NudgeDeferReasonShellMode
 		}
 	}
