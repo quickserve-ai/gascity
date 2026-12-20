@@ -279,11 +279,26 @@ func (t *Tmux) isClaudeTarget(target string) bool {
 // runtime.ErrInputClearSkipped, and the nudge must not paste onto what is left
 // of the draft (#5192). When the input box cannot be read, and for other
 // providers, it sends the single Ctrl-U it always has.
+//
+// A Claude input box left in shell mode (a person typed "!" and detached) is
+// first taken out of that mode by leaveShellMode, or the nudge is deferred:
+// text submitted there runs as a shell command (ga-ty5vno).
 func (t *Tmux) clearInputBeforePaste(session, target string) error {
 	if t.isClaudeTarget(target) {
-		in, ok, err := t.readInput(target)
-		if err == nil && ok {
-			return t.emptyInput(target, in, func() error { return t.noClientAttached(session) })
+		mayType := func() error { return t.noClientAttached(session) }
+		lines, err := t.captureInputLines(target)
+		if err == nil {
+			if box, boxed := readComposerBox(lines, DefaultReadyPromptPrefix); boxed && box.shell {
+				if err := t.leaveShellMode(session, target, box, mayType); err != nil {
+					return err
+				}
+				lines, err = t.captureInputLines(target)
+			}
+		}
+		if err == nil {
+			if in, ok := readClaudeInput(lines); ok {
+				return t.emptyInput(target, in, mayType)
+			}
 		}
 	}
 	if _, err := t.run("send-keys", "-t", paneTarget(target), "C-u"); err != nil {
@@ -367,5 +382,85 @@ func (t *Tmux) ClearInput(ctx context.Context, session string, restoreWindow tim
 		if err := sleepWithContext(ctx, min(remaining, inputRestorePoll)); err != nil {
 			return err
 		}
+	}
+}
+
+// shellModeExitKey leaves Claude's shell mode when the input box is empty:
+// Backspace, read from a scratch Claude Code 2.1.353 pane on 2026-12-20 in
+// vim INSERT and NORMAL mode alike (ga-ty5vno). It never submits or runs the
+// text, and on an empty prompt box it does nothing. Ctrl-U Ctrl-K empties a
+// shell-mode box without leaving the mode, so the box is emptied first.
+const shellModeExitKey = "BSpace"
+
+// readShellInput reads target's composer box. shell reports whether it is in
+// shell mode; in is its text, for emptyClaudeInput.
+func (t *Tmux) readShellInput(target string) (in claudeInput, shell bool, err error) {
+	lines, err := t.captureInputLines(target)
+	if err != nil {
+		return claudeInput{}, false, err
+	}
+	box, ok := readComposerBox(lines, DefaultReadyPromptPrefix)
+	if !ok || !box.shell {
+		return claudeInput{}, false, nil
+	}
+	return claudeInput{rows: []string{box.text}}, true, nil
+}
+
+// leaveShellMode takes target's input box out of shell mode before a nudge
+// types into it (ga-ty5vno); box is the shell-mode box the caller just read.
+// It empties the box, presses shellModeExitKey once, and waits for the prompt
+// glyph to come back. If it does not, it returns a *NudgeDeferredError with
+// reason shell_mode and nothing is typed; the next nudge tries again, so a
+// detached pane is never held for good by one slow redraw. mayType runs
+// before every key.
+func (t *Tmux) leaveShellMode(session, target string, box composerBox, mayType func() error) error {
+	deferred := func(reason string, err error) error {
+		return &NudgeDeferredError{Session: session, Reason: reason, Stage: nudgeGuardStageBeforeType, Err: err}
+	}
+	read := func() (claudeInput, bool, error) {
+		in, shell, err := t.readShellInput(target)
+		if err != nil {
+			return claudeInput{}, false, err
+		}
+		if !shell {
+			// The box left shell mode some other way: nothing is left to
+			// empty here, and the prompt check below decides.
+			return claudeInput{}, true, nil
+		}
+		return in, true, nil
+	}
+	press := func() error {
+		if err := mayType(); err != nil {
+			return err
+		}
+		args := append([]string{"send-keys", "-t", paneTarget(target)}, inputClearKeys...)
+		_, err := t.run(args...)
+		return err
+	}
+	if err := emptyClaudeInput(claudeInput{rows: []string{box.text}}, read, press, time.Sleep); err != nil {
+		return err
+	}
+	if _, shell, err := t.readShellInput(target); err != nil {
+		return deferred(NudgeDeferReasonCaptureFailed, err)
+	} else if shell {
+		if err := mayType(); err != nil {
+			return err
+		}
+		if _, err := t.run("send-keys", "-t", paneTarget(target), shellModeExitKey); err != nil {
+			return err
+		}
+	}
+	for waited := time.Duration(0); ; waited += inputRedrawPoll {
+		if lines, err := t.captureInputLines(target); err == nil {
+			if _, ok := readClaudeInput(lines); ok {
+				if box, boxed := readComposerBox(lines, DefaultReadyPromptPrefix); !boxed || !box.shell {
+					return nil
+				}
+			}
+		}
+		if waited >= inputRedrawWait {
+			return deferred(NudgeDeferReasonShellMode, nil)
+		}
+		time.Sleep(inputRedrawPoll)
 	}
 }

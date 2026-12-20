@@ -161,6 +161,17 @@ type fakeClaudePane struct {
 	captureErrOnCapture  int
 	captureErrAfterPaste int
 
+	// shell puts the input box in shell mode, as a person typing "!" does
+	// (ga-ty5vno): the box opens with shellModeLine instead of the prompt
+	// glyph, Enter runs the draft as a command, and Backspace on an empty
+	// box leaves the mode (read from a scratch v2.1.353 pane on
+	// 2026-12-20, vim INSERT and NORMAL mode alike). stuckInShell makes
+	// that Backspace a no-op: a box that will not leave shell mode.
+	shell        bool
+	stuckInShell bool
+	// shellRan is every draft Enter ran as a shell command.
+	shellRan []string
+
 	captures    int
 	keys        []string // every non-literal send-keys key, in order
 	submitted   []string // every message Enter sent
@@ -279,7 +290,11 @@ func (f *fakeClaudePane) renderStyled(escapes bool) []string {
 					row = f.placeholder
 				}
 			}
-			lines = append(lines, "❯ "+row)
+			if f.shell {
+				lines = append(lines, shellModeLine+row)
+			} else {
+				lines = append(lines, "❯ "+row)
+			}
 			continue
 		}
 		lines = append(lines, "  "+row)
@@ -422,7 +437,21 @@ func (f *fakeClaudePane) sendKeys(args []string) {
 			}
 			f.draft = ""
 			f.cursor = draftEnd
+		case "BSpace":
+			switch c := f.cur(); {
+			case f.draft == "" && f.shell && !f.stuckInShell:
+				f.shell = false
+			case c > 0:
+				f.draft = f.draft[:c-1] + f.draft[c:]
+				f.setCursor(c - 1)
+			}
 		case "Enter":
+			if f.shell && !f.swallowEnter {
+				f.shellRan = append(f.shellRan, f.draft)
+				f.draft = ""
+				f.cursor = draftEnd
+				continue
+			}
 			if f.draft != "" && !f.swallowEnter {
 				f.submitted = append(f.submitted, f.draft)
 				f.draft = ""
@@ -788,5 +817,87 @@ func TestNudgeSessionClearsDraftWithCursorInTheMiddle(t *testing.T) {
 	}
 	if !slices.Equal(pane.submitted, []string{b}) {
 		t.Fatalf("Claude received %q, want only %q", pane.submitted, b)
+	}
+}
+
+// ga-ty5vno: on a DETACHED Claude pane whose input box was left in shell mode,
+// the guard's draft rule does not run (it is for attached panes), so the clear
+// before the paste must leave the mode itself: empty the box, press one
+// Backspace, and see the prompt glyph back. Nothing may ever run as a command.
+func TestNudgeSessionLeavesShellModeOnDetachedClaudePane(t *testing.T) {
+	for name, draft := range map[string]string{
+		"empty box":         "",
+		"box holding text":  "git push --force origin main",
+		"box holding a key": "export TOKEN=sk-not-a-real-key",
+	} {
+		t.Run(name, func(t *testing.T) {
+			pane := newFakeClaudePane(draft)
+			pane.shell = true
+			tm := newFakeClaudeTmux(pane)
+			const msg = "ga-ty5vno probe: a nudge for the seat"
+
+			if err := tm.NudgeSession(pane.sessionName, msg); err != nil {
+				t.Fatalf("NudgeSession: %v", err)
+			}
+			if len(pane.shellRan) != 0 {
+				t.Fatalf("ran as shell commands: %q", pane.shellRan)
+			}
+			if pane.shell {
+				t.Fatal("input box is still in shell mode")
+			}
+			if !slices.Equal(pane.submitted, []string{msg}) {
+				t.Fatalf("Claude received %q, want only %q", pane.submitted, msg)
+			}
+			if n := pane.keyCount("BSpace"); n != 1 {
+				t.Fatalf("pressed Backspace %d times, want exactly 1 (keys %q)", n, pane.keys)
+			}
+		})
+	}
+}
+
+// A box that does not leave shell mode after the one Backspace: the nudge
+// defers as shell_mode and types nothing, and presses no second Backspace.
+func TestNudgeSessionDefersWhenShellModeWillNotClear(t *testing.T) {
+	for name, draft := range map[string]string{
+		"empty box":        "",
+		"box holding text": "echo should-never-run",
+	} {
+		t.Run(name, func(t *testing.T) {
+			pane := newFakeClaudePane(draft)
+			pane.shell, pane.stuckInShell = true, true
+			tm := newFakeClaudeTmux(pane)
+
+			err := tm.NudgeSession(pane.sessionName, "ga-ty5vno probe")
+			assertDeferred(t, err, NudgeDeferReasonShellMode)
+			if len(pane.shellRan) != 0 || len(pane.submitted) != 0 {
+				t.Fatalf("ran %q, submitted %q; want nothing", pane.shellRan, pane.submitted)
+			}
+			if pane.draft != "" {
+				t.Fatalf("box holds %q; want the text cleared and nothing typed", pane.draft)
+			}
+			if n := pane.keyCount("BSpace"); n != 1 {
+				t.Fatalf("pressed Backspace %d times, want exactly 1", n)
+			}
+			if pane.keyCount("Enter") != 0 {
+				t.Fatalf("keys = %q, want no Enter", pane.keys)
+			}
+		})
+	}
+}
+
+// A person who attaches after the guard looked stops the clear before any key
+// reaches the shell-mode box, the same rule as a draft (#5192).
+func TestNudgeSessionSendsNoShellModeKeysOnceAClientAttaches(t *testing.T) {
+	pane := newFakeClaudePane("ls")
+	pane.shell = true
+	pane.attachOnCapture = 3
+	tm := newFakeClaudeTmux(pane)
+
+	_ = tm.NudgeSession(pane.sessionName, "ga-ty5vno probe")
+	if pane.keyCount("BSpace") != 0 || pane.keyCount("C-u") != 0 {
+		t.Fatalf("keys = %q, want none once a client attached", pane.keys)
+	}
+	if len(pane.shellRan) != 0 || len(pane.submitted) != 0 {
+		t.Fatalf("ran %q, submitted %q; want nothing", pane.shellRan, pane.submitted)
 	}
 }
