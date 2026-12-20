@@ -603,12 +603,11 @@ func TestSchedulerLagOnly(t *testing.T) {
 	t.Run("status reads", testReadStatus)
 }
 
-// statusReadLimit bounds how many times readStatus runs gc status, and
-// statusReadPause is the wait between two of them.
-const (
-	statusReadLimit = 4
-	statusReadPause = 2 * time.Second
-)
+// statusReadLimit bounds how many times readStatus runs gc status. A read that
+// timed out has already spent its 3 seconds, so the next one starts at once:
+// no fixed sleep (the resource ledger, test/test-resources.toml, lets that
+// count only fall).
+const statusReadLimit = 4
 
 // statusRead is one run of gc status: its combined output, its exit and its
 // wall time.
@@ -625,7 +624,9 @@ type statusRead struct {
 // another failure, so it makes the answer false. The advisories below never
 // change the exit code.
 func statusReadTimedOut(out string, err error) bool {
-	var exit *exec.ExitError
+	// An interface, not *exec.ExitError, so the rule's table test needs no child
+	// process to make an exit code.
+	var exit interface{ ExitCode() int }
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
 		return false
 	}
@@ -649,7 +650,7 @@ func statusReadTimedOut(out string, err error) bool {
 // that timed out still carries its error. reset runs before every read,
 // outside its wall time, so a fork recorder's count belongs to the last read
 // alone.
-func readStatus(reset func(), run func() (string, error), pause time.Duration) []statusRead {
+func readStatus(reset func(), run func() (string, error)) []statusRead {
 	var reads []statusRead
 	for {
 		reset()
@@ -659,14 +660,13 @@ func readStatus(reset func(), run func() (string, error), pause time.Duration) [
 		if !statusReadTimedOut(out, err) || len(reads) == statusReadLimit {
 			return reads
 		}
-		time.Sleep(pause)
 	}
 }
 
 // mustReadStatus is readStatus with the last read required to succeed.
 func mustReadStatus(t *testing.T, label string, reset func(), run func() (string, error)) []statusRead {
 	t.Helper()
-	reads := readStatus(reset, run, statusReadPause)
+	reads := readStatus(reset, run)
 	for i, read := range reads[:len(reads)-1] {
 		t.Logf("%s: read %d timed out after %s, read again", label, i+1, read.wall.Round(time.Millisecond))
 	}
@@ -680,9 +680,7 @@ func mustReadStatus(t *testing.T, label string, reset func(), run func() (string
 // reads stop at the bound with the failure kept. A subtest of
 // TestSchedulerLagOnly for testNeverFiredOrders' reason.
 func testReadStatus(t *testing.T) {
-	exit := func(code int) error {
-		return exec.Command("sh", "-c", fmt.Sprintf("exit %d", code)).Run()
-	}
+	exit := func(code int) error { return statusExit(code) }
 	// gascity #406, bazel / acceptance job 156024340766.
 	const timedOut = "gc status: loading session snapshot timed out after 3s; continuing with runtime-only status\n"
 	const payload = "{\n  \"city_name\": \"x\"\n}\n"
@@ -730,7 +728,7 @@ func testReadStatus(t *testing.T) {
 			read := tc.script[next]
 			next++
 			return read.out, read.err
-		}, 0)
+		})
 		if resets != len(reads) {
 			t.Errorf("%s: %d reset(s) for %d read(s), want one before each", tc.name, resets, len(reads))
 		}
@@ -740,6 +738,13 @@ func testReadStatus(t *testing.T) {
 		}
 	}
 }
+
+// statusExit stands in for the *exec.ExitError a gc status run returns, in
+// testReadStatus.
+type statusExit int
+
+func (e statusExit) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
+func (e statusExit) ExitCode() int { return int(e) }
 
 // testRepeatDispatchBeads pins which beads awaitDispatchEnd waits on and what
 // shows one closed. A subtest of TestSchedulerLagOnly for testNeverFiredOrders'
