@@ -903,7 +903,7 @@ func (t *Tmux) draftIsNotOurs(session, target string, lines []string, owner *dra
 	if !found || owner.owns(text) || t.sessionClientCount(session) == 0 || !t.paneIsClaudeFamily(target) {
 		return false
 	}
-	undimmedFound, undimmed := t.undimmedComposerDraft(target, prefix)
+	undimmedFound, undimmed := t.undimmedComposerDraft(target, prefix, false)
 	if !undimmedFound {
 		// A failed re-read, or a dialog on the newer capture: never ours,
 		// whatever the input marks say (an agent can raise a question with
@@ -957,7 +957,7 @@ func (t *Tmux) classifyPaneLines(session, target string, lines []string, checkDr
 	// A faint placeholder is an empty composer whether or not the box was
 	// found: composer_not_found gets the same attribute re-read human_draft
 	// does, so a no-box placeholder still delivers as it did before ga-bz7eo5.
-	if (reason == NudgeDeferReasonHumanDraft || reason == NudgeDeferReasonComposerNotFound) && t.composerHoldsOnlyDimText(target, prefix) {
+	if (reason == NudgeDeferReasonHumanDraft || reason == NudgeDeferReasonComposerNotFound) && t.composerHoldsOnlyDimText(target, prefix, false) {
 		reason = ""
 	}
 	return reason
@@ -996,7 +996,7 @@ func (t *Tmux) classifyLifecycleHumanPrompt(session, target string, lines []stri
 			return ""
 		}
 	case NudgeDeferReasonHumanDraft:
-		if t.composerHoldsOnlyDimText(target, prefix) {
+		if t.composerHoldsOnlyDimText(target, prefix, true) {
 			return ""
 		}
 	}
@@ -1013,8 +1013,13 @@ func (t *Tmux) classifyLifecycleHumanPrompt(session, target string, lines []stri
 // 2026-09-29). Only faint runs are discounted: treating any other styled text
 // as a placeholder would let a nudge type into a real draft, and a capture
 // that fails keeps the draft rule in force.
-func (t *Tmux) composerHoldsOnlyDimText(target, promptPrefix string) bool {
-	found, text := t.undimmedComposerDraft(target, promptPrefix)
+//
+// emptyShellIsEmpty is the lifecycle path's rule: there an empty shell-mode box
+// holds nothing, as an empty prompt does not (ga-o96ljt's done condition), so
+// a re-read that shows one clears the hold. The nudge path passes false: a
+// shell-mode box, empty or not, never clears a nudge veto.
+func (t *Tmux) composerHoldsOnlyDimText(target, promptPrefix string, emptyShellIsEmpty bool) bool {
+	found, text := t.undimmedComposerDraft(target, promptPrefix, emptyShellIsEmpty)
 	return found && text == ""
 }
 
@@ -1023,7 +1028,7 @@ func (t *Tmux) composerHoldsOnlyDimText(target, promptPrefix string) bool {
 // empty capture reports no composer, and so does one that shows a dialog
 // (classifyHumanPrompt): being newer than the read it clears, it must pass
 // the same dialog check before it can clear anything.
-func (t *Tmux) undimmedComposerDraft(target, promptPrefix string) (bool, string) {
+func (t *Tmux) undimmedComposerDraft(target, promptPrefix string, emptyShellIsEmpty bool) (bool, string) {
 	out, err := t.run("capture-pane", "-p", "-e", "-t", paneTarget(target), "-S", fmt.Sprintf("-%d", promptObservationLines))
 	if err != nil || out == "" {
 		return false, ""
@@ -1041,9 +1046,17 @@ func (t *Tmux) undimmedComposerDraft(target, promptPrefix string) (bool, string)
 	// Shell mode is read before faint runs are dropped: a faint "!" marker
 	// stripped away would leave the box read as a plain draft, or not at all,
 	// and an older empty prompt could then clear the hold (#408 review, round
-	// 5). A shell-mode box, empty or not, clears nothing.
+	// 5). On the nudge path a shell-mode box, empty or not, clears nothing. On
+	// the lifecycle path (emptyShellIsEmpty) a shell-mode box whose text,
+	// faint runs dropped, is empty reads as an empty composer; any other
+	// shell-mode box, or one whose emptiness cannot be read, clears nothing.
 	for _, view := range [][]string{plain, undimmed} {
 		if box, ok := readComposerBox(view, promptPrefix); ok && box.shell {
+			if emptyShellIsEmpty {
+				if ub, uok := readComposerBox(undimmed, promptPrefix); uok && ub.shell && ub.text == "" {
+					return true, ""
+				}
+			}
 			return false, ""
 		}
 	}
