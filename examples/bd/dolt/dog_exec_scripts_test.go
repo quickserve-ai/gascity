@@ -1737,6 +1737,11 @@ func TestCompactScriptFlattensAndVerifies(t *testing.T) {
 	}
 	// The content proof compared P with F (the first child of the base), and
 	// the final fence read no commit on top of F.
+	if records[0].FlattenCommitParsed == nil || !*records[0].FlattenCommitParsed ||
+		records[0].FlattenCommitAttributed == nil || !*records[0].FlattenCommitAttributed {
+		t.Fatalf("a certified flatten's record should carry flatten_commit_parsed=true and flatten_commit_attributed=true, got parsed %v attributed %v",
+			records[0].FlattenCommitParsed, records[0].FlattenCommitAttributed)
+	}
 	if records[0].ContentTarget != compactFakeFlattenCommit(1) || records[0].DescendantsAfter != "0" {
 		t.Fatalf("certify record content_target/descendants_after = %q/%q, want %s/0",
 			records[0].ContentTarget, records[0].DescendantsAfter, compactFakeFlattenCommit(1))
@@ -6890,9 +6895,10 @@ func TestCompactScriptRestoreQuarantineCarriesNoEvidenceFromAnEarlierDatabase(t 
 
 // A hash bound at the flatten marker whose reflog entry carries another
 // run's flatten message is not this run's F: the sequence is unproven, and
-// the record says no flatten commit was parsed and names no flatten head
-// (round 4 on #411).
-func TestCompactScriptRejectedFlattenCandidateIsNotRecordedAsParsed(t *testing.T) {
+// the record says a flatten commit was parsed (a hash bound at the marker)
+// but not attributed to this run, and names no flatten head (rounds 4 and 6
+// on #411).
+func TestCompactScriptRejectedFlattenCandidateIsParsedButNotAttributed(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
 	out, err := fixture.run(t, "flatten_message_mismatch", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
 	if err == nil {
@@ -6912,16 +6918,18 @@ func TestCompactScriptRejectedFlattenCandidateIsNotRecordedAsParsed(t *testing.T
 	assertCompactNoGCNoPendingGC(t, fixture)
 	assertCompactQuarantineRecord(t, fixture, "sequence")
 	r := readCompactDecisionRecords(t, fixture.cityPath)[0]
-	if r.FlattenCommitParsed == nil || *r.FlattenCommitParsed || r.FlattenHead != "unknown" || r.Checkpoint != compactFakeCheckpointCommit(1) {
-		t.Fatalf("record should name the checkpoint but no parsed flatten commit and no flatten head: %+v (parsed %v)", r, r.FlattenCommitParsed)
+	if r.FlattenCommitParsed == nil || !*r.FlattenCommitParsed || r.FlattenCommitAttributed == nil || *r.FlattenCommitAttributed ||
+		r.FlattenHead != "unknown" || r.Checkpoint != compactFakeCheckpointCommit(1) {
+		t.Fatalf("record should name the checkpoint, a parsed but unattributed flatten commit, and no flatten head: %+v (parsed %v, attributed %v)",
+			r, r.FlattenCommitParsed, r.FlattenCommitAttributed)
 	}
 }
 
 // The owned-history probe counts only a root child whose message the
-// compactor generates: the legacy exact message, or the message with its run
-// token "(<db> <pid>.<epoch>)" in exactly that grammar, the db token starting
-// with a letter, digit or "_", compared byte for byte (rounds 4 and 5 on
-// #411). The fake dolt evaluates the predicate from the query's own text: its
+// compactor generates for THIS database: the legacy exact message, or the
+// message with its run token "(<db> <pid>.<epoch>)", <db> this database's own
+// name and pid and epoch positive integers, compared byte for byte (rounds
+// 4-6 on #411). The fake dolt evaluates the predicate from the query's own text: its
 // equality literal, and its REGEXP literal as a POSIX ERE, each arm
 // case-sensitive only under a *_bin COLLATE clause (a stand-in for a
 // case-insensitive default collation), so this exercises what run.sh sends.
@@ -6932,7 +6940,11 @@ func TestCompactScriptOwnedHistoryRequiresTheGeneratedFlattenMessage(t *testing.
 		owned   bool
 	}{
 		{"legacy_exact_message", "compaction: flatten history", true},
-		{"run_token_message", "compaction: flatten history (audit_log 12.34)", true},
+		{"run_token_message_of_this_db", "compaction: flatten history (beads 12.34)", true},
+		{"run_token_message_of_another_db", "compaction: flatten history (audit_log 12.34)", false},
+		{"run_token_naming_a_system_db", "compaction: flatten history (mysql 12.34)", false},
+		{"pid_with_a_leading_zero", "compaction: flatten history (beads 0.34)", false},
+		{"epoch_with_a_leading_zero", "compaction: flatten history (beads 12.034)", false},
 		{"unclosed_hand_written_message", "compaction: flatten history (manual import", false},
 		{"hand_written_parenthesised_message", "compaction: flatten history (manual import)", false},
 		{"db_token_with_a_leading_hyphen", "compaction: flatten history (-audit 12.34)", false},
@@ -6955,7 +6967,7 @@ func TestCompactScriptOwnedHistoryRequiresTheGeneratedFlattenMessage(t *testing.
 				t.Fatalf("root child message %q: owned = %v, protected = %v, want owned %v:\n%s", tc.message, owned, protected, tc.owned, out)
 			}
 			if log := readCompactDoltLog(t, fixture); !strings.Contains(log, "l.message COLLATE utf8mb4_0900_bin = 'compaction: flatten history'") ||
-				!strings.Contains(log, "l.message COLLATE utf8mb4_0900_bin REGEXP '^compaction: flatten history [(][A-Za-z0-9_][A-Za-z0-9_-]* [0-9]+[.][0-9]+[)]$'") {
+				!strings.Contains(log, "l.message COLLATE utf8mb4_0900_bin REGEXP '^compaction: flatten history [(]beads [1-9][0-9]*[.][1-9][0-9]*[)]$'") {
 				t.Fatalf("the provenance probe should carry the run-token REGEXP:\n%s", log)
 			}
 		})
@@ -7101,5 +7113,87 @@ func TestCompactScriptRestoreQuarantineNamesAnUnparsedCheckpoint(t *testing.T) {
 	assertCompactRestoreRecord(t, fixture, "refused")
 	if q := readCompactDecisionRecords(t, fixture.cityPath)[1]; q.Checkpoint != "unknown" {
 		t.Fatalf("restore quarantine record checkpoint = %q, want unknown", q.Checkpoint)
+	}
+}
+
+// writeCompactMalformedVerdictAwk puts an awk first on the fixture's PATH
+// that, on the first run of the sequence walk (recognised by its
+// "--entries--" separator: the first proof, not the final fence's), runs the
+// real walk and, when it says "proven", bends its verdict line with the given
+// awk action on the fields before printing it and exiting 0. Every other awk
+// program runs the real awk. Returns the file counting the walk's calls.
+func writeCompactMalformedVerdictAwk(t *testing.T, binDir, bend string) string {
+	t.Helper()
+	realAwk, err := exec.LookPath("awk")
+	if err != nil {
+		t.Fatalf("find awk: %v", err)
+	}
+	countFile := filepath.Join(binDir, "walk-calls")
+	writeExecutable(t, filepath.Join(binDir, "awk"), fmt.Sprintf(`#!/bin/sh
+case "$*" in
+  *'--entries--'*)
+    n=$(cat %s 2>/dev/null || echo 0)
+    n=$((n + 1))
+    printf '%%s\n' "$n" > %s
+    if [ "$n" = 1 ]; then
+      out=$(%s "$@") || exit $?
+      printf '%%s\n' "$out" | %s %s
+      exit 0
+    fi
+    ;;
+esac
+exec %s "$@"
+`, shellQuote(countFile), shellQuote(countFile), shellQuote(realAwk), shellQuote(realAwk),
+		shellQuote(`$1 == "proven" { `+bend+` } { print }`), shellQuote(realAwk)))
+	return countFile
+}
+
+// The walk's "proven" verdict is read once, every field checked (round 6 on
+// #411): a pre-reset head that is not a 32-character Dolt hash, or an extra
+// field, must never stand in for a proven endpoint. The first proof reads it
+// as unproven and the run quarantines before any content probe or full GC.
+func TestCompactScriptMalformedSequenceVerdictIsUnproven(t *testing.T) {
+	cases := []struct {
+		name string
+		bend string
+	}{
+		{"short_pre_reset_head", `$2 = substr($2, 1, 31)`},
+		{"non_hash_pre_reset_head", `$2 = substr($2, 1, 31) "z"`},
+		{"extra_field", `$0 = $0 " junk"`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newCompactScriptFixture(t)
+			countFile := writeCompactMalformedVerdictAwk(t, fixture.binDir, tc.bend)
+			out, err := fixture.run(t, "success", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+			if err == nil {
+				t.Fatalf("compact succeeded despite a malformed sequence verdict:\n%s", out)
+			}
+			if !strings.Contains(out, "sequence=[unproven: the sequence verdict could not be read]") ||
+				!strings.Contains(out, "post-flatten sequence unproven — quarantine and investigate before GC") {
+				t.Fatalf("output missing the unreadable verdict and its quarantine:\n%s", out)
+			}
+			marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
+			assertCompactMarkerHasEvidence(t, marker,
+				"reason=post-flatten sequence unproven",
+				"flatten_sequence_check=unproven: the sequence verdict could not be read")
+			for _, key := range []string{"flatten_pre_reset_head_proven", "flatten_head"} {
+				if got := compactMarkerValue(t, marker, key); got != "" {
+					t.Fatalf("marker %s = %q, want empty after an unread verdict", key, got)
+				}
+			}
+			assertCompactNoGCNoPendingGC(t, fixture)
+			assertCompactQuarantineRecord(t, fixture, "sequence")
+			r := readCompactDecisionRecords(t, fixture.cityPath)[0]
+			if r.FlattenCommitAttributed == nil || *r.FlattenCommitAttributed || r.PreResetHeadProven != "unknown" {
+				t.Fatalf("an unread verdict attributes no flatten commit and proves no pre-reset head: %+v", r)
+			}
+			if log := readCompactDoltLog(t, fixture); strings.Contains(log, "DOLT_DIFF_STAT(") {
+				t.Fatalf("no content probe may run on an unread verdict:\n%s", log)
+			}
+			if calls, readErr := os.ReadFile(countFile); readErr != nil || strings.TrimSpace(string(calls)) != "1" {
+				t.Fatalf("the walk should run once, bent; calls = %q (err %v)", calls, readErr)
+			}
+		})
 	}
 }

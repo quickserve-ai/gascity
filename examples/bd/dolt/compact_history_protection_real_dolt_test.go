@@ -443,11 +443,11 @@ func TestCompactHistoryRealDoltPastDatedCommitDoesNotHideRoot(t *testing.T) {
 	}
 }
 
-// Only a message this compactor generates marks history as already
-// flattened: the legacy exact message, or the message with its run token in
-// exactly the generated grammar. A hand-written root child that merely
-// starts the same way does not, and its history stays protected (GPT-6.2
-// Astra round 4 on #411).
+// Only a message this compactor could have generated for THIS database marks
+// history as already flattened: the legacy exact message, or "(<this db>
+// <pid>.<epoch>)" with positive pid and epoch. A hand-written root child, one
+// naming another database, or an impossible token does not, and its history
+// stays protected (GPT-6.2 Astra rounds 4-6 on #411).
 func TestCompactHistoryRealDoltOnlyGeneratedFlattenMessagesMarkOwnedHistory(t *testing.T) {
 	for _, tc := range []struct {
 		message string
@@ -458,8 +458,10 @@ func TestCompactHistoryRealDoltOnlyGeneratedFlattenMessagesMarkOwnedHistory(t *t
 		{"compaction: flatten history (-audit 12.34)", false},
 		{"Compaction: Flatten History (beads 12.34)", false},
 		{"COMPACTION: FLATTEN HISTORY", false},
+		{"compaction: flatten history (beads 0.34)", false},
+		{"compaction: flatten history (mysql 12.34)", false},
+		{"compaction: flatten history (audit_log 12.34)", false},
 		{"compaction: flatten history (beads 12.34)", true},
-		{"compaction: flatten history (audit_log 12.34)", true},
 	} {
 		t.Run(tc.message, func(t *testing.T) {
 			c := newHistoryProtectionCity(t)
