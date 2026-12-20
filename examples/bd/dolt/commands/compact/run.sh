@@ -1916,10 +1916,11 @@ emit_compact_quarantine_event() {
 }
 
 # json_text VALUE — VALUE as the inside of a JSON string: backslash and
-# double quote escaped, control characters dropped. One sed, so its status is
-# the whole escape's.
+# double quote escaped, control characters (newlines included) dropped. Two
+# steps, each the last stage of its pipeline, so a failure in either is seen.
 json_text() {
-  printf '%s' "$1" | sed -e 's/[[:cntrl:]]//g' -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+  _jt_v=$(printf '%s' "$1" | tr -d '\000-\037') || return 1
+  printf '%s' "$_jt_v" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
 }
 
 # record_compact_decision DB KIND PATH OUTCOME — one durable record of a
