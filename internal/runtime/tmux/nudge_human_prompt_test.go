@@ -936,6 +936,41 @@ func TestNudgeSessionNeverTypesIntoShellMode(t *testing.T) {
 	}
 }
 
+// TestReadComposerBoxPastRuleLinesInADraft: a draft line of rule characters
+// reads as a rule, and taking the last two rules as the box then missed the
+// shell-mode marker and allowed typing (#408 review). The marker must still be
+// read, and the draft still be held.
+func TestReadComposerBoxPastRuleLinesInADraft(t *testing.T) {
+	ruleLine := strings.Repeat("─", 12)
+	for name, tc := range map[string]struct {
+		body  string
+		shell bool
+		text  string
+	}{
+		"shell mode, one rule line":  {shellModeLine + "ls\n" + ruleLine + "\nmore", true, "ls\n" + ruleLine + "\nmore"},
+		"shell mode, two rule lines": {shellModeLine + "a\n" + ruleLine + "\nb\n" + ruleLine + "\nc", true, "a\n" + ruleLine + "\nb\n" + ruleLine + "\nc"},
+		"a prompt draft":             {"❯ notes\n" + ruleLine + "\nend", false, "notes\n" + ruleLine + "\nend"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			box, ok := readComposerBox(strings.Split(composerFixture(tc.body), "\n"), "❯ ")
+			if !ok || box.shell != tc.shell || box.text != tc.text {
+				t.Fatalf("readComposerBox = %+v, %v; want shell %v, text %q", box, ok, tc.shell, tc.text)
+			}
+		})
+	}
+	t.Run("the nudge is not typed", func(t *testing.T) {
+		fe := &panePromptExecutor{screen: composerFixture(shellModeLine + "\n" + ruleLine + "\nmore"), attached: true}
+		tm, session := newGuardTestTmux(fe)
+		err := tm.NudgeSession(session, guardTestNudge)
+		if keys := fe.keyCalls(); len(keys) != 0 {
+			t.Fatalf("NudgeSession typed into a shell-mode draft holding a rule line: %q", keys)
+		}
+		if _, deferred := NudgeDeferredReason(err); !deferred {
+			t.Fatalf("NudgeSession = %v, want a deferral", err)
+		}
+	})
+}
+
 // TestNudgeSessionWithholdsEnterInShellMode: a person opens shell mode after
 // the guard's read, so the nudge lands in that box. Enter would run it.
 func TestNudgeSessionWithholdsEnterInShellMode(t *testing.T) {
