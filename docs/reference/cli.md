@@ -5026,6 +5026,17 @@ gc supervisor run
 Shows a city-wide overview: controller state, suspension,
 all agents with running status, rigs, and a summary count.
 
+A status read through the supervisor API can exit 0 and still be partial:
+"partial": true in --json, with each missing part named in
+"partial_errors". On a city whose beads are served by bd (a proxied
+store), "&lt;scope&gt; work ready: ... bead cache unavailable" is expected on
+a new city or an empty rig: status reads ready work from the bead cache
+only, and for such a store the cache counts as complete only after bd
+has listed a bead with a blocks dependency. The same message can also
+mean the cache is not live yet or has unsaved changes, so it does not by
+itself show the store is healthy. Use "gc ready" for the full,
+city-wide ready list.
+
 ```
 gc status [path|name] [flags]
 ```
