@@ -338,12 +338,46 @@ func readComposerBox(lines []string, promptPrefix string) (composerBox, bool) {
 	if box, ok := readComposerBoxBetween(lines, rules[len(rules)-2], bottom, promptPrefix); ok {
 		return box, true
 	}
+	// The search stops where a prompt shows the live input is elsewhere: a
+	// prompt line below the bottom rule (the composer is not boxed by these
+	// rules), or a rule whose next line opens a box of its own (a newer box
+	// between the candidate and the bottom). Either way an older shell opener
+	// is scrollback, and joining it to the output below would be a false
+	// human_draft (#408 review, round 3).
+	if promptBelow(lines[bottom+1:], promptPrefix) {
+		return composerBox{}, false
+	}
 	for k := len(rules) - 3; k >= 0; k-- {
+		if opensBox(lines, rules[k+1], bottom, promptPrefix) {
+			return composerBox{}, false
+		}
 		if box, ok := readComposerBoxBetween(lines, rules[k], bottom, promptPrefix); ok && box.shell {
 			return box, true
 		}
 	}
 	return composerBox{}, false
+}
+
+// promptBelow reports whether a line under the composer's bottom rule opens
+// with the prompt or the shell-mode marker.
+func promptBelow(lines []string, promptPrefix string) bool {
+	prefix := strings.TrimSpace(strings.ReplaceAll(promptPrefix, "\u00a0", " "))
+	for _, line := range lines {
+		if strings.HasPrefix(stripLeadingBoxBorder(line), shellModeMarker) {
+			return true
+		}
+		if s := normalizePaneLine(line); prefix != "" && strings.HasPrefix(s, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// opensBox reports whether the first non-blank line after rule row r (and
+// before bottom) opens a composer: the prompt or the shell-mode marker.
+func opensBox(lines []string, r, bottom int, promptPrefix string) bool {
+	_, ok := readComposerBoxBetween(lines, r, bottom, promptPrefix)
+	return ok
 }
 
 func readComposerBoxBetween(lines []string, top, bottom int, promptPrefix string) (composerBox, bool) {
