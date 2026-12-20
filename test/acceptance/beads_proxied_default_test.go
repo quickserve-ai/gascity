@@ -609,12 +609,24 @@ func TestSchedulerLagOnly(t *testing.T) {
 // count only fall).
 const statusReadLimit = 4
 
-// statusRead is one run of gc status: its combined output, its exit and its
-// wall time.
+// statusRead is one run of gc status: its stderr then its stdout (out, which
+// the retry rule and the failure messages read), its stdout alone (which a
+// --json row parses), its exit and its wall time.
 type statusRead struct {
-	out  string
-	err  error
-	wall time.Duration
+	out    string
+	stdout string
+	err    error
+	wall   time.Duration
+}
+
+// statusRun is one gc status invocation with its two streams kept apart.
+type statusRun func() (stdout, stderr string, err error)
+
+// gcStatus runs gc status with args in dir, streams apart.
+func gcStatus(env *helpers.Env, dir string, args ...string) statusRun {
+	return func() (string, string, error) {
+		return helpers.RunGCStreams(env, dir, append([]string{"status"}, args...)...)
+	}
 }
 
 // statusReadTimedOut reports whether gc status exited non-zero only because its
@@ -654,23 +666,23 @@ var (
 	statusObservationTimeoutLine = regexp.MustCompile(`^gc status: observing "(?:[^"\\]|\\.)*" timed out after \S+$`)
 )
 
-// statusJSONPartial reports whether a gc status --json read says its status is
-// partial. A read can exit 0 and still be partial (the supervisor API path
-// renders a partial snapshot with exit 0), so a --json row judges this too. The
-// output is combined, so stderr lines before the JSON are skipped; output with
-// no JSON object is an error, never "complete".
-func statusJSONPartial(out string) (bool, error) {
-	start := strings.Index(out, "\n{")
-	if strings.HasPrefix(out, "{") {
-		start = -1
-	} else if start < 0 {
-		return false, errors.New("no JSON object in gc status --json output")
-	}
+// statusJSONPartial reports whether gc status --json's stdout says its status
+// is partial. A read can exit 0 and still be partial (the supervisor API path
+// renders a partial snapshot with exit 0), so every --json row judges this
+// too. stdout must be one status object: anything else (no JSON, trailing
+// text, an {"error": ...} object, which the API path also writes with exit 0)
+// is an error, never "complete". city_path is the field every status carries;
+// partial itself is omitempty, so its absence means complete.
+func statusJSONPartial(stdout string) (bool, error) {
 	var view struct {
-		Partial bool `json:"partial"`
+		CityPath string `json:"city_path"`
+		Partial  bool   `json:"partial"`
 	}
-	if err := json.Unmarshal([]byte(out[start+1:]), &view); err != nil {
-		return false, fmt.Errorf("gc status --json output: %w", err)
+	if err := json.Unmarshal([]byte(stdout), &view); err != nil {
+		return false, fmt.Errorf("gc status --json stdout: %w", err)
+	}
+	if view.CityPath == "" {
+		return false, errors.New("gc status --json stdout has no city_path, so it is not a status")
 	}
 	return view.Partial, nil
 }
@@ -680,7 +692,7 @@ func statusJSONPartial(out string) (bool, error) {
 func mustCompleteStatusJSON(t *testing.T, label string, reads []statusRead) {
 	t.Helper()
 	last := reads[len(reads)-1]
-	partial, err := statusJSONPartial(last.out)
+	partial, err := statusJSONPartial(last.stdout)
 	if err != nil {
 		t.Fatalf("%s: read %d: %v\n%s", label, len(reads), err, last.out)
 	}
@@ -694,21 +706,22 @@ func mustCompleteStatusJSON(t *testing.T, label string, reads []statusRead) {
 // that timed out still carries its error. reset runs before every read,
 // outside its wall time, so a fork recorder's count belongs to the last read
 // alone.
-func readStatus(reset func(), run func() (string, error)) []statusRead {
+func readStatus(reset func(), run statusRun) []statusRead {
 	var reads []statusRead
 	for {
 		reset()
 		start := time.Now()
-		out, err := run()
-		reads = append(reads, statusRead{out, err, time.Since(start)})
-		if !statusReadTimedOut(out, err) || len(reads) == statusReadLimit {
+		stdout, stderr, err := run()
+		read := statusRead{out: stderr + stdout, stdout: stdout, err: err, wall: time.Since(start)}
+		reads = append(reads, read)
+		if !statusReadTimedOut(read.out, err) || len(reads) == statusReadLimit {
 			return reads
 		}
 	}
 }
 
 // mustReadStatus is readStatus with the last read required to succeed.
-func mustReadStatus(t *testing.T, label string, reset func(), run func() (string, error)) []statusRead {
+func mustReadStatus(t *testing.T, label string, reset func(), run statusRun) []statusRead {
 	t.Helper()
 	reads := readStatus(reset, run)
 	for i, read := range reads[:len(reads)-1] {
@@ -756,23 +769,38 @@ func testReadStatus(t *testing.T) {
 		}
 	}
 
+	const status = "{\n  \"city_path\": \"/c\"\n}\n"
 	for _, tc := range []struct {
 		name    string
-		out     string
+		stdout  string
 		partial bool
 		bad     bool
 	}{
-		{"complete", payload, false, false},
-		{"partial", "{\n  \"partial\": true\n}\n", true, false},
-		{"stderr before a partial", timedOut + "{\n  \"partial\": true,\n  \"partial_errors\": [\"x\"]\n}\n", true, false},
-		{"stderr before a complete one", "gc status: warning: x\n" + payload, false, false},
-		{"no JSON at all", timedOut, false, true},
-		{"cut-off JSON", "{\n  \"partial\": fa", false, true},
+		{"complete", status, false, false},
+		{"partial", "{\"city_path\": \"/c\", \"partial\": true, \"partial_errors\": [\"x\"]}\n", true, false},
+		{"an error object, which the API path writes with exit 0", "{\"error\": \"render failed\"}\n", false, true},
+		{"no city_path", payload, false, true},
+		{"nothing", "", false, true},
+		{"stderr text in stdout", "gc status: warning: x\n" + status, false, true},
+		{"trailing text", status + "more\n", false, true},
+		{"cut-off JSON", "{\n  \"city_path\": \"/c\", \"partial\": fa", false, true},
 	} {
-		partial, err := statusJSONPartial(tc.out)
+		partial, err := statusJSONPartial(tc.stdout)
 		if partial != tc.partial || (err != nil) != tc.bad {
 			t.Errorf("%s: statusJSONPartial = %v, %v; want %v, error %v", tc.name, partial, err, tc.partial, tc.bad)
 		}
+	}
+
+	// Streams apart: a warning on stderr after a complete stdout is still a
+	// complete status, and the retry rule still sees stderr.
+	reads := readStatus(func() {}, func() (string, string, error) {
+		return status, "gc status: warning: x\n", nil
+	})
+	if len(reads) != 1 || reads[0].stdout != status || !strings.Contains(reads[0].out, "gc status: warning: x") {
+		t.Errorf("readStatus kept stdout %q and out %q, want stdout alone and stderr in out", reads[0].stdout, reads[0].out)
+	}
+	if partial, err := statusJSONPartial(reads[0].stdout); partial || err != nil {
+		t.Errorf("a complete stdout beside a stderr warning: statusJSONPartial = %v, %v; want complete", partial, err)
 	}
 
 	slow, good := statusRead{out: timedOut, err: exit(1)}, statusRead{out: payload}
@@ -790,10 +818,10 @@ func testReadStatus(t *testing.T) {
 		{"a status that never completes fails at the bound", []statusRead{slow, slow, slow, slow, good}, statusReadLimit, true},
 	} {
 		next, resets := 0, 0
-		reads := readStatus(func() { resets++ }, func() (string, error) {
+		reads := readStatus(func() { resets++ }, func() (string, string, error) {
 			read := tc.script[next]
 			next++
-			return read.out, read.err
+			return read.stdout, read.out, read.err
 		})
 		if resets != len(reads) {
 			t.Errorf("%s: %d reset(s) for %d read(s), want one before each", tc.name, resets, len(reads))
@@ -1847,7 +1875,8 @@ func TestBeadsProxiedDefaultStart(t *testing.T) {
 	t.Run("start-default-pack", func(t *testing.T) {
 		p.city.StartWithSupervisor()
 
-		mustReadStatus(t, "gc status", func() {}, func() (string, error) { return p.city.GC("status") })
+		reads := mustReadStatus(t, "gc status --json", func() {}, gcStatus(p.city.Env, p.city.Dir, "--json"))
+		mustCompleteStatusJSON(t, "gc status --json", reads)
 
 		// The bd pack imports the dolt pack, whose orders fire on every city.
 		// mol-dog-stale-db's front door is `gc dolt-cleanup --json --probe`;
@@ -2275,9 +2304,7 @@ func runProxiedNativeLaneGates(t *testing.T, bdPath, doltPath string) {
 	// what makes the zero mean "the flag removed these forks".
 	var flagOffForks int
 	t.Run("status-flag-off-still-forks", func(t *testing.T) {
-		reads := mustReadStatus(t, "gc status --json (flag off)", bdCalls.Reset, func() (string, error) {
-			return helpers.RunGC(env, cityRoot, "status", "--json")
-		})
+		reads := mustReadStatus(t, "gc status --json (flag off)", bdCalls.Reset, gcStatus(env, cityRoot, "--json"))
 		mustCompleteStatusJSON(t, "gc status --json (flag off)", reads)
 		wall := reads[len(reads)-1].wall
 		flagOffForks = bdCalls.Count()
@@ -2290,9 +2317,7 @@ func runProxiedNativeLaneGates(t *testing.T, bdPath, doltPath string) {
 	})
 
 	t.Run("status-zero-forks", func(t *testing.T) {
-		reads := mustReadStatus(t, "gc status --json (flag on)", bdCalls.Reset, func() (string, error) {
-			return helpers.RunGC(lane, cityRoot, "status", "--json")
-		})
+		reads := mustReadStatus(t, "gc status --json (flag on)", bdCalls.Reset, gcStatus(lane, cityRoot, "--json"))
 		mustCompleteStatusJSON(t, "gc status --json (flag on)", reads)
 		// The first read's wall time: the perf lane judges the command as it
 		// ran, and a read that timed out is a slow one, not a missing one.
