@@ -410,10 +410,16 @@ func TestSeamBackedPeekReadsADeadPane(t *testing.T) {
 	if err := p.tm.SetRemainOnExit(paneTarget("rl"), true); err != nil {
 		t.Fatalf("remain-on-exit: %v", err)
 	}
-	if _, err := p.tm.run("respawn-pane", "-k", "-t", paneTarget("rl"), "sh -c 'echo You have hit your limit; echo /rate-limit-options; exit 1'"); err != nil {
+	if _, err := p.tm.run("respawn-pane", "-k", "-t", paneTarget("rl"), "sh -c 'echo You have hit your limit; echo /rate-limit-options; sleep 1; exit 1'"); err != nil {
 		t.Fatalf("respawn-pane: %v", err)
 	}
-	waitObjectCondition(t, "rl to become a corpse", func() bool { return objectFormat(t, p, "rl", "#{pane_dead}") == "1" })
+	// The sleep lets tmux draw the output before the pane dies, and the wait
+	// asks for both: a corpse whose last lines were never drawn says nothing
+	// about the seam (ga-kh4brq.9).
+	waitObjectCondition(t, "rl to become a corpse that shows its output", func() bool {
+		raw, err := p.Peek("rl", 40)
+		return objectFormat(t, p, "rl", "#{pane_dead}") == "1" && err == nil && strings.Contains(raw, "/rate-limit-options")
+	})
 	rt, tp := p.Seams()
 	seamBacked := &seamBackedProvider{Provider: p, seams: runtime.NewProviderFromSeams(rt, tp)}
 	if seamBacked.IsRunning("rl") {
