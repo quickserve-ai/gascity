@@ -326,24 +326,25 @@ func readComposerBox(lines []string, promptPrefix string) (composerBox, bool) {
 	if len(rules) < 2 {
 		return composerBox{}, false
 	}
-	// The box is the last rule and the nearest rule above it whose next
-	// non-blank line opens the composer. A draft line of 8+ rule characters
-	// reads as a rule too, so up to composerInteriorRules of them may sit
-	// inside the box: step back past each one (#408 review). Stepping back
-	// only finds a box where none was found, so it can add a refusal, never
-	// a nudge typed into a box the nearest pair missed.
+	// The box is the last two rules, as it always was. One exception, for
+	// shell mode only: a draft line of 8+ rule characters reads as a rule, so
+	// a shell-mode draft holding one hides its "!" marker from the last pair
+	// and the nudge was typed (#408 review). When the last pair opens no box,
+	// look further up for a shell-mode opener under the same bottom rule. A
+	// prompt-glyph box is never taken from further up: that could join an
+	// older box in scrollback to later output and hold a seat deaf on a false
+	// human draft (#408 review, round 2; the ga-bz7eo5 failure).
 	bottom := rules[len(rules)-1]
-	for k := len(rules) - 2; k >= 0 && k >= len(rules)-2-composerInteriorRules; k-- {
-		if box, ok := readComposerBoxBetween(lines, rules[k], bottom, promptPrefix); ok {
+	if box, ok := readComposerBoxBetween(lines, rules[len(rules)-2], bottom, promptPrefix); ok {
+		return box, true
+	}
+	for k := len(rules) - 3; k >= 0; k-- {
+		if box, ok := readComposerBoxBetween(lines, rules[k], bottom, promptPrefix); ok && box.shell {
 			return box, true
 		}
 	}
 	return composerBox{}, false
 }
-
-// composerInteriorRules bounds how many rule-looking lines a draft may hold
-// and still be read as one box.
-const composerInteriorRules = 2
 
 func readComposerBoxBetween(lines []string, top, bottom int, promptPrefix string) (composerBox, bool) {
 	prefix := strings.ReplaceAll(promptPrefix, "\u00a0", " ")

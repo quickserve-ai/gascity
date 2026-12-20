@@ -4510,13 +4510,14 @@ func withNudgePollerPIDLock(pidPath string, fn func() error) error {
 }
 
 // nudgeDeferralNotice is the stderr line for a nudge held back by a prompt meant
-// for a human. A deferral that came after text reached the pane (the submit
-// was withheld, or a paste was cut off) says so: "nothing was typed" would be
-// false there (ga-o96ljt, #408 review).
+// for a human. A deferral that came after text reached the pane (a later key
+// was withheld, or a paste was cut off) says only what gc saw: text was sent,
+// and further input was withheld. It does not say the text was never
+// submitted, which gc cannot know there (ga-o96ljt, #408 review).
 func nudgeDeferralNotice(agent, reason string, err error) string {
 	typed := "nothing was typed"
 	if tmux.NudgeDeferredAfterTyping(err) {
-		typed = "some text reached the input box and was not submitted"
+		typed = "text was sent to the input box and further input was withheld"
 	}
 	return fmt.Sprintf("gc session nudge: %s is showing a prompt meant for a human (%s); %s, queuing instead", agent, reason, typed)
 }

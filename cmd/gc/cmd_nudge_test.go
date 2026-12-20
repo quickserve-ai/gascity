@@ -7530,9 +7530,9 @@ func TestNudgeDeferralNoticeSaysWhetherTextWasTyped(t *testing.T) {
 		want string
 		not  string
 	}{
-		{"before typing", before, "nothing was typed", "reached the input box"},
-		{"after typing", after, "some text reached the input box and was not submitted", "nothing was typed"},
-		{"wrapped, after typing", fmt.Errorf("nudge: %w", after), "some text reached the input box", "nothing was typed"},
+		{"before typing", before, "nothing was typed", "sent to the input box"},
+		{"after typing", after, "text was sent to the input box and further input was withheld", "nothing was typed"},
+		{"wrapped, after typing", fmt.Errorf("nudge: %w", after), "text was sent to the input box", "not submitted"},
 	} {
 		got := nudgeDeferralNotice("a", tmux.NudgeDeferReasonShellMode, tc.err)
 		if !strings.Contains(got, tc.want) || strings.Contains(got, tc.not) {
