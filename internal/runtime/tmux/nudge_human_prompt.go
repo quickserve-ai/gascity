@@ -332,7 +332,19 @@ func readComposerBox(lines []string, promptPrefix string) (composerBox, bool) {
 	// #408 review). Every way tried of looking further up could also join an
 	// older box in scrollback to later output and hold a seat deaf on a false
 	// human_draft, the ga-bz7eo5 failure, which costs more.
-	return readComposerBoxBetween(lines, rules[len(rules)-2], rules[len(rules)-1], promptPrefix)
+	bottom := rules[len(rules)-1]
+	box, ok := readComposerBoxBetween(lines, rules[len(rules)-2], bottom, promptPrefix)
+	if ok && box.shell {
+		// A prompt line below the box means the live input is that prompt,
+		// and the shell box is scrollback: reading it would veto a seat on a
+		// draft that is not there (#408 review, round 5). lastComposerLine
+		// is the strict prompt matcher (a status row such as "❯main" is not
+		// a prompt).
+		if idx, _ := lastComposerLine(lines, promptPrefix); idx > bottom {
+			return composerBox{}, false
+		}
+	}
+	return box, ok
 }
 
 func readComposerBoxBetween(lines []string, top, bottom int, promptPrefix string) (composerBox, bool) {
@@ -970,6 +982,14 @@ func (t *Tmux) classifyPaneLines(session, target string, lines []string, checkDr
 // no probe beyond its one capture.
 func (t *Tmux) classifyLifecycleHumanPrompt(session, target string, lines []string, prefix string) string {
 	reason := classifyHumanPrompt(lines, prefix, false)
+	// A person's shell-mode draft in the live box holds an attached Claude
+	// seat whatever a chooser in scrollback above it reads as (#408 review,
+	// round 5). An EMPTY shell-mode box holds nothing here, as an empty
+	// prompt does not: the lifecycle hold is for a person's text.
+	if box, ok := readComposerBox(lines, prefix); ok && box.shell && box.text != "" &&
+		t.sessionClientCount(session) != 0 && t.paneIsClaudeFamily(target) {
+		reason = NudgeDeferReasonHumanDraft // the dim-text rule below still applies
+	}
 	if reason == "" && composerHoldsHumanDraft(lines, prefix) && t.sessionClientCount(session) != 0 && t.paneIsClaudeFamily(target) {
 		reason = NudgeDeferReasonHumanDraft
 	}
@@ -1026,8 +1046,14 @@ func (t *Tmux) undimmedComposerDraft(target, promptPrefix string) (bool, string)
 	if classifyHumanPrompt(plain, promptPrefix, false) != "" {
 		return false, ""
 	}
-	if box, ok := readComposerBox(undimmed, promptPrefix); ok && box.shell {
-		return false, "" // an empty shell-mode box is no empty prompt: it clears nothing
+	// Shell mode is read before faint runs are dropped: a faint "!" marker
+	// stripped away would leave the box read as a plain draft, or not at all,
+	// and an older empty prompt could then clear the hold (#408 review, round
+	// 5). A shell-mode box, empty or not, clears nothing.
+	for _, view := range [][]string{plain, undimmed} {
+		if box, ok := readComposerBox(view, promptPrefix); ok && box.shell {
+			return false, ""
+		}
 	}
 	return composerDraft(undimmed, promptPrefix)
 }
