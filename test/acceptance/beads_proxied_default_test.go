@@ -18,6 +18,7 @@ package acceptance_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -599,6 +600,134 @@ func TestSchedulerLagOnly(t *testing.T) {
 	}
 	t.Run("never-fired orders", testNeverFiredOrders)
 	t.Run("repeat dispatch beads", testRepeatDispatchBeads)
+	t.Run("status reads", testReadStatus)
+}
+
+// statusReadLimit bounds how many times readStatus runs gc status, and
+// statusReadPause is the wait between two of them.
+const (
+	statusReadLimit = 4
+	statusReadPause = 2 * time.Second
+)
+
+// statusRead is one run of gc status: its combined output, its exit and its
+// wall time.
+type statusRead struct {
+	out  string
+	err  error
+	wall time.Duration
+}
+
+// statusReadTimedOut reports whether gc status exited non-zero only because its
+// own 3-second session read ran out (statusSessionSnapshotTimeout in
+// cmd/gc/cmd_citystatus.go), which a loaded CI runner can cause. Any other
+// "gc status: " line may name another failure, so it makes the answer false;
+// "observing" lines are advisories that never change the exit code.
+func statusReadTimedOut(out string, err error) bool {
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		return false
+	}
+	timedOut := false
+	for _, line := range strings.Split(out, "\n") {
+		switch {
+		case strings.HasPrefix(line, "gc status: loading session snapshot timed out after "):
+			timedOut = true
+		case strings.HasPrefix(line, "gc status: observing "):
+		case strings.HasPrefix(line, "gc status: "):
+			return false
+		}
+	}
+	return timedOut
+}
+
+// readStatus calls run until a read does not time out, at most statusReadLimit
+// times, and returns every read. The last one is the read to judge: a partial
+// status is never a pass, because a last read that timed out still carries its
+// error. run must reset any fork recorder itself, so that the recorder's
+// count belongs to the last read alone.
+func readStatus(run func() (string, error), pause time.Duration) []statusRead {
+	var reads []statusRead
+	for {
+		start := time.Now()
+		out, err := run()
+		reads = append(reads, statusRead{out, err, time.Since(start)})
+		if !statusReadTimedOut(out, err) || len(reads) == statusReadLimit {
+			return reads
+		}
+		time.Sleep(pause)
+	}
+}
+
+// mustReadStatus is readStatus with the last read required to succeed.
+func mustReadStatus(t *testing.T, label string, run func() (string, error)) []statusRead {
+	t.Helper()
+	reads := readStatus(run, statusReadPause)
+	for i, read := range reads[:len(reads)-1] {
+		t.Logf("%s: read %d timed out after %s, read again", label, i+1, read.wall.Round(time.Millisecond))
+	}
+	if last := reads[len(reads)-1]; last.err != nil {
+		t.Fatalf("%s: read %d: %v\n%s", label, len(reads), last.err, last.out)
+	}
+	return reads
+}
+
+// testReadStatus pins which gc status failures are read again, and that the
+// reads stop at the bound with the failure kept. A subtest of
+// TestSchedulerLagOnly for testNeverFiredOrders' reason.
+func testReadStatus(t *testing.T) {
+	exit := func(code int) error {
+		return exec.Command("sh", "-c", fmt.Sprintf("exit %d", code)).Run()
+	}
+	// gascity #406, bazel / acceptance job 156024340766.
+	const timedOut = "gc status: loading session snapshot timed out after 3s; continuing with runtime-only status\n"
+	const payload = "{\n  \"city_name\": \"x\"\n}\n"
+	for _, tc := range []struct {
+		name string
+		out  string
+		err  error
+		want bool
+	}{
+		{"the session read timed out", timedOut + payload, exit(1), true},
+		{"with an observation advisory", "gc status: observing \"a\" timed out after 1s\n" + timedOut + payload, exit(1), true},
+		{"success", payload, nil, false},
+		{"another exit code", timedOut + payload, exit(2), false},
+		{"gc did not run", timedOut, errors.New("gc not found in PATH"), false},
+		{"no reason given", payload, exit(1), false},
+		{"the session read failed", "gc status: loading session snapshot: bd list: exit status 1\n" + payload, exit(1), false},
+		{"a second failure beside the timeout", timedOut + "gc status: building session catalog: boom\n", exit(1), false},
+		{"the words inside another line", "x " + timedOut, exit(1), false},
+	} {
+		if got := statusReadTimedOut(tc.out, tc.err); got != tc.want {
+			t.Errorf("%s: statusReadTimedOut = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	slow, good := statusRead{out: timedOut, err: exit(1)}, statusRead{out: payload}
+	bad := statusRead{out: payload, err: exit(1)}
+	for _, tc := range []struct {
+		name    string
+		script  []statusRead
+		reads   int
+		lastErr bool
+	}{
+		{"a first read that completes is the only one", []statusRead{good}, 1, false},
+		{"a timed-out read is read again", []statusRead{slow, slow, good}, 3, false},
+		{"another failure is not read again", []statusRead{bad, good}, 1, true},
+		{"another failure after a timeout stops too", []statusRead{slow, bad, good}, 2, true},
+		{"a status that never completes fails at the bound", []statusRead{slow, slow, slow, slow, good}, statusReadLimit, true},
+	} {
+		next := 0
+		reads := readStatus(func() (string, error) {
+			read := tc.script[next]
+			next++
+			return read.out, read.err
+		}, 0)
+		if len(reads) != tc.reads || (reads[len(reads)-1].err != nil) != tc.lastErr {
+			t.Errorf("%s: %d read(s), last error %v; want %d read(s), last error %v",
+				tc.name, len(reads), reads[len(reads)-1].err, tc.reads, tc.lastErr)
+		}
+	}
 }
 
 // testRepeatDispatchBeads pins which beads awaitDispatchEnd waits on and what
@@ -1636,10 +1765,7 @@ func TestBeadsProxiedDefaultStart(t *testing.T) {
 	t.Run("start-default-pack", func(t *testing.T) {
 		p.city.StartWithSupervisor()
 
-		status, err := p.city.GC("status")
-		if err != nil {
-			t.Fatalf("gc status: %v\n%s", err, status)
-		}
+		mustReadStatus(t, "gc status", func() (string, error) { return p.city.GC("status") })
 
 		// The bd pack imports the dolt pack, whose orders fire on every city.
 		// mol-dog-stale-db's front door is `gc dolt-cleanup --json --probe`;
@@ -2067,13 +2193,11 @@ func runProxiedNativeLaneGates(t *testing.T, bdPath, doltPath string) {
 	// what makes the zero mean "the flag removed these forks".
 	var flagOffForks int
 	t.Run("status-flag-off-still-forks", func(t *testing.T) {
-		bdCalls.Reset()
-		start := time.Now()
-		out, err := helpers.RunGC(env, cityRoot, "status", "--json")
-		wall := time.Since(start)
-		if err != nil {
-			t.Fatalf("gc status --json (flag off): %v\n%s", err, out)
-		}
+		reads := mustReadStatus(t, "gc status --json (flag off)", func() (string, error) {
+			bdCalls.Reset()
+			return helpers.RunGC(env, cityRoot, "status", "--json")
+		})
+		wall := reads[len(reads)-1].wall
 		flagOffForks = bdCalls.Count()
 		t.Logf("gc status --json, flag OFF: %d bd fork(s), %d ping(s), wall %s\n%s",
 			flagOffForks, bdCalls.Count("ping"), wall.Round(time.Millisecond), bdCalls.Describe())
@@ -2084,13 +2208,13 @@ func runProxiedNativeLaneGates(t *testing.T, bdPath, doltPath string) {
 	})
 
 	t.Run("status-zero-forks", func(t *testing.T) {
-		bdCalls.Reset()
-		start := time.Now()
-		out, err := helpers.RunGC(lane, cityRoot, "status", "--json")
-		wall := time.Since(start)
-		if err != nil {
-			t.Fatalf("gc status --json (flag on): %v\n%s", err, out)
-		}
+		reads := mustReadStatus(t, "gc status --json (flag on)", func() (string, error) {
+			bdCalls.Reset()
+			return helpers.RunGC(lane, cityRoot, "status", "--json")
+		})
+		// The first read's wall time: the perf lane judges the command as it
+		// ran, and a read that timed out is a slow one, not a missing one.
+		wall := reads[0].wall
 		forks, pings := bdCalls.Count(), bdCalls.Count("ping")
 		// Wall time is an artifact, not a gate. A threshold here would be a
 		// statement about this box's load average, and the deterministic claim
