@@ -826,13 +826,13 @@ func TestCompactScriptRealDoltMissingFlattenHashIsNotReplacedByAWritersHash(t *t
 	}
 }
 
-// The ignored-table exception excuses a table the flatten commit lacks only
-// when Dolt itself would not stage it. A pattern read with its spaces removed
-// ("audit log" read as auditlog), or an ignore pattern overridden by a more
-// specific unignore, must not excuse an ordinary table lost between the
-// checkpoint and the reset. An exact pattern over a force-added table still
-// certifies (GPT-6.2 Astra round 3 on #411).
-func TestCompactScriptRealDoltIgnoredTableExceptionNeedsAnExactIgnore(t *testing.T) {
+// The proof excuses no table the flatten commit lacks, whatever dolt_ignore
+// says (the mayor's ruling of 2026-12-20 on ga-xluyfg, after review rounds 3
+// to 5 on #411 each found a way the old exception could hide a loss). A table
+// lost between the checkpoint and the reset quarantines under a pattern with
+// a space or an overridden ignore; an exactly ignored, force-added table that
+// Dolt keeps in F still certifies.
+func TestCompactScriptRealDoltIgnoredTablesGetNoException(t *testing.T) {
 	realDolt := realDoltForFlattenWindow(t)
 	const table = "CREATE TABLE auditlog (id int primary key); INSERT INTO auditlog VALUES (1), (2); "
 	for _, tc := range []struct {
@@ -856,9 +856,8 @@ func TestCompactScriptRealDoltIgnoredTableExceptionNeedsAnExactIgnore(t *testing
 			// between K and the reset: Dolt 2.2.4's -A does not commit the drop
 			// of an ignored table, so F still holds it and nothing committed is
 			// lost (measured on a scratch repo, 2026-12-20). If a Dolt version
-			// ever committed that drop, the proof would excuse the omission
-			// only with the table intact in the working set (GPT-6.2 Astra
-			// round 4 on #411; the stub tests cover that branch).
+			// ever committed that drop, F would lack the table and the run
+			// would quarantine: the proof keeps no exception.
 			name:      "exact ignore, table dropped from the working set before the flatten",
 			seed:      "INSERT INTO dolt_ignore VALUES ('auditlog', true); CALL DOLT_COMMIT('-Am', 'ignore auditlog'); CREATE TABLE auditlog (id int primary key); INSERT INTO auditlog VALUES (1), (2); CALL DOLT_ADD('--force', 'auditlog'); CALL DOLT_COMMIT('-m', 'force-add auditlog');",
 			inFlatten: "DROP TABLE auditlog;",

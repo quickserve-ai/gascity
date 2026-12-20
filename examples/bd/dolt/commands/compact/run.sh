@@ -1809,116 +1809,15 @@ PSEOF
   return 1
 }
 
-# flatten_proof_ignored_tables DB — the tables in preflight_dolt_ignored_tables
-# that the flatten proof may excuse when the flatten commit lacks them, one
-# per line. The preflight set reads dolt_ignore with spaces removed and its
-# unignore rows left out, which is enough to keep a table out of preflight's
-# counts but not to excuse a lost table (GPT-6.2 Astra round 3 on #411: a
-# pattern "audit log" excused table auditlog). Here a table is excused only
-# when Dolt itself would not stage it: a pattern read byte for byte (HEX) with
-# ignored = 1 matches it, and no ignored = 0 pattern matches it. A pattern
-# holding any byte outside letters, digits, "_", "-", "*" and "?" cannot be
-# matched the way Dolt matches it: an ignore pattern like that excuses
-# nothing, and an unignore pattern like that excuses no table at all. A failed
-# read excuses nothing. Fails closed throughout: a table Dolt would in fact
-# skip may be refused, and the flatten then quarantines.
-flatten_proof_ignored_tables() {
-  pi_db="$1"
-  [ -n "$(printf '%s' "$preflight_dolt_ignored_tables" | tr -d ' ')" ] || return 0
-  pi_tmp=$(mktemp)
-  if ! dolt_query "$pi_db" \
-    "SELECT CONCAT('<', HEX(pattern), ' ', IF(ignored, '1', '0'), '>') AS p FROM dolt_ignore" \
-    > "$pi_tmp" 2>/dev/null; then
-    rm -f "$pi_tmp"
-    return 0
-  fi
-  # One line per rule: "<ignored> =<pattern>" for a pattern read exactly,
-  # "<ignored> !" for one that cannot be, "? !" for an unreadable row. The
-  # "=" and "!" marks cannot collide with a literal pattern. A decode that
-  # fails excuses nothing, whatever it printed first (GPT-6.2 Astra round 4
-  # on #411).
-  pi_dec_tmp=$(mktemp)
-  if ! awk 'BEGIN { h = "0123456789ABCDEF" }
-    NR >= 4 && /^\|/ {
-      x = $0; sub(/^\| *</, "", x); sub(/> *\|$/, "", x)
-      if (split(x, f, " ") != 2 || f[2] !~ /^[01]$/ || f[1] !~ /^[0-9A-F]*$/ || length(f[1]) % 2) { print "? !"; next }
-      n = ""; bad = (f[1] == "")
-      for (i = 1; i <= length(f[1]); i += 2) {
-        b = (index(h, substr(f[1], i, 1)) - 1) * 16 + (index(h, substr(f[1], i + 1, 1)) - 1)
-        ch = (b >= 33 && b < 127) ? sprintf("%c", b) : ""
-        if (ch !~ /^[A-Za-z0-9_*?-]$/) { bad = 1; break }
-        n = n ch
-      }
-      print f[2], (bad ? "!" : "=" n)
-    }' "$pi_tmp" > "$pi_dec_tmp"; then
-    rm -f "$pi_tmp" "$pi_dec_tmp"
-    return 0
-  fi
-  if ! pi_pats=$(cat "$pi_dec_tmp"); then
-    rm -f "$pi_tmp" "$pi_dec_tmp"
-    return 0
-  fi
-  rm -f "$pi_tmp" "$pi_dec_tmp"
-  if printf '%s\n' "$pi_pats" | grep -qxE '\? !|0 !'; then
-    return 0
-  fi
-  for pi_t in $preflight_dolt_ignored_tables; do
-    valid_table_name "$pi_t" || continue
-    pi_ign=0
-    pi_unign=0
-    while IFS=' ' read -r pi_v pi_p; do
-      case "$pi_p" in
-        =?*) pi_p=${pi_p#=} ;;
-        *) continue ;;
-      esac
-      # Unquoted on purpose: the pattern is a glob, and the byte check above
-      # left it only * and ? as glob characters, which Dolt reads the same way.
-      case "$pi_t" in
-        $pi_p) if [ "$pi_v" = "1" ]; then pi_ign=1; else pi_unign=1; fi ;;
-      esac
-    done <<PIEOF
-$pi_pats
-PIEOF
-    if [ "$pi_ign" = "1" ] && [ "$pi_unign" = "0" ]; then
-      printf '%s\n' "$pi_t"
-    fi
-  done
-}
-
-# excused_omission_survives DB REF TABLE — the evidence an excused omission
-# needs: TABLE is still in the working set and no row of it was deleted or
-# modified there against REF (P, or the pre-flight head). A dolt_ignore'd
-# table the flatten commit lacks is excused because its rows stay in the
-# working set; without that evidence the omission could be a loss (GPT-6.2
-# Astra round 4 on #411: a force-added ignored table dropped before F).
-excused_omission_survives() {
-  eo_n=$(query_single_cell "$1" "working-set table probe failed for table=$3" \
-    "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = '$3'") || return 1
-  [ "$eo_n" = "1" ] || return 1
-  eo_tmp=$(mktemp)
-  if ! dolt_query "$1" \
-    "SELECT CONCAT('<', rows_deleted, ' ', rows_modified, '>') AS c FROM DOLT_DIFF_STAT('$2', 'WORKING', '$3')" \
-    > "$eo_tmp" 2>/dev/null; then
-    rm -f "$eo_tmp"
-    return 1
-  fi
-  # No row: the table is unchanged. One row: both counts must be 0.
-  eo_bad=$(awk 'NR >= 4 && /^\|/ { n++; if ($0 !~ /^\| *<0 0> *\|$/) bad = 1 } END { if (bad || n > 1) print "bad" }' "$eo_tmp") || eo_bad=bad
-  rm -f "$eo_tmp"
-  [ -z "$eo_bad" ]
-}
-
 # flatten_content_proof DB P F — compare the flatten commit F with P, the
 # branch head the reflog proved was current just before the reset (the
 # checkpoint K, or a writer's commit on top of it). The flatten's -Am commits
 # the working set, which a soft reset keeps, so F must hold everything P held,
 # plus at most what was written to the working set between P and the reset.
 #   certified   — no table differs, and the value hashes of P and F read
-#                 equal; or the only difference is a dolt_ignore'd table
-#                 preflight identified, which -Am cannot stage and the flatten
-#                 therefore drops from the committed root (its rows stay in
-#                 the working set; see db_root_drift_within_verified_tables).
-#   added_only  — every other differing table only gained rows (no row
+#                 equal. No omitted table is excused, dolt_ignore'd or not
+#                 (the mayor's ruling of 2026-12-20 on ga-xluyfg).
+#   added_only  — every differing table only gained rows (no row
 #                 deleted or modified, no table at P missing from F): a write
 #                 between P and the reset explains it and nothing in P can be
 #                 lost.
@@ -1996,24 +1895,18 @@ flatten_content_proof() {
     return 1
   fi
   cp_added=""
-  cp_ignored=""
   cp_bad=""
+  # A table at P missing from the target is unexplained, dolt_ignore'd or
+  # not: the proof keeps no exception (the mayor's ruling of 2026-12-20 on
+  # ga-xluyfg, after review found the exception could hide a real loss and
+  # no live store has a table it covers).
   for cp_t in $cp_gone; do
     flatten_content_tables="$flatten_content_tables $cp_t"
     if ! valid_table_name "$cp_t"; then
       cp_bad="$cp_bad $cp_t (invalid name)"
       continue
     fi
-    case " $flatten_proof_ignored " in
-      *" $cp_t "*)
-        if excused_omission_survives "$db" "$cp_p" "$cp_t"; then
-          cp_ignored="$cp_ignored $cp_t"
-        else
-          cp_bad="$cp_bad $cp_t (missing from the flatten commit and not intact in the working set)"
-        fi
-        ;;
-      *) cp_bad="$cp_bad $cp_t (missing from the flatten commit)" ;;
-    esac
+    cp_bad="$cp_bad $cp_t (missing from the flatten commit)"
   done
   cp_gone_list=" $(printf '%s ' $cp_gone)"
   for cp_t in $cp_changed; do
@@ -2054,11 +1947,12 @@ flatten_content_proof() {
   fi
   if [ -n "$cp_added" ]; then
     flatten_content_result="added_only:$cp_added"
-    [ -z "$cp_ignored" ] || flatten_content_result="$flatten_content_result; dropped dolt_ignore'd:$cp_ignored"
     return 0
   fi
-  flatten_content_result="certified; dropped dolt_ignore'd:$cp_ignored"
-  return 0
+  # A listed difference that is neither an addition nor a loss was not
+  # classified; it never certifies.
+  flatten_content_result="failed: a difference was listed but not classified"
+  return 1
 }
 
 # tables_gone_between DB FROM TO — the tables present at FROM and dropped (or
@@ -4108,10 +4002,6 @@ flatten_database() {
   post_verify_head=""
   postflight_hash=""
 
-  # The dolt_ignore'd tables the proof may excuse, read before the flatten
-  # so it describes the rules the flatten's -A staged under.
-  flatten_proof_ignored=$(flatten_proof_ignored_tables "$db" | tr '\n' ' ')
-
   # The flatten invocation (ga-xluyfg.2): a checkpoint commit K of the whole
   # working set, the soft reset to the watermark, and the flatten commit F of
   # everything, in one dolt sql call so the session keeps its USE selection.
@@ -4249,21 +4139,16 @@ flatten_database() {
     # A table committed at the pre-flight head and gone at the pre-reset
     # head was dropped from the working set (the checkpoint's -A then
     # commits the drop) or by a commit in the window; nothing the flatten
-    # did explains it, and the content proof against P cannot see it. Only
-    # a dolt_ignore'd table preflight identified may be absent (ga-1b7c5u).
+    # did explains it, and the content proof against P cannot see it. No
+    # table is excused, dolt_ignore'd or not (the mayor's ruling of
+    # 2026-12-20 on ga-xluyfg; preflight's own exclusion is unchanged).
     flatten_gone_before_reset=""
     if ! fp_gone=$(tables_gone_between "$db" "$head" "$flatten_pre_reset_head"); then
       flatten_content_result="failed: DOLT_DIFF_SUMMARY probe or name decode of the pre-flight head against the pre-reset head failed"
       flatten_decision=probe_failed
     else
       for fp_t in $fp_gone; do
-        case " $flatten_proof_ignored " in
-          *" $fp_t "*)
-            excused_omission_survives "$db" "$head" "$fp_t" || \
-              flatten_gone_before_reset="$flatten_gone_before_reset $fp_t"
-            ;;
-          *) flatten_gone_before_reset="$flatten_gone_before_reset $fp_t" ;;
-        esac
+        flatten_gone_before_reset="$flatten_gone_before_reset $fp_t"
       done
     fi
     if [ -n "$flatten_decision" ]; then
