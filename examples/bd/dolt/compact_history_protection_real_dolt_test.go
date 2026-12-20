@@ -456,12 +456,14 @@ func TestCompactHistoryRealDoltOnlyGeneratedFlattenMessagesMarkOwnedHistory(t *t
 		{"compaction: flatten history (manual import", false},
 		{"compaction: flatten history (manual import)", false},
 		{"compaction: flatten history (-audit 12.34)", false},
-		{"Compaction: Flatten History (beads 12.34)", false},
+		{"Compaction: Flatten History (beads 4242.1797766764)", false},
 		{"COMPACTION: FLATTEN HISTORY", false},
 		{"compaction: flatten history (beads 0.34)", false},
 		{"compaction: flatten history (mysql 12.34)", false},
 		{"compaction: flatten history (audit_log 12.34)", false},
-		{"compaction: flatten history (beads 12.34)", true},
+		{"compaction: flatten history (beads 18446744073709551616.1797766764)", false},
+		{"compaction: flatten history (beads 4242.34)", false},
+		{"compaction: flatten history (beads 4242.1797766764)", true},
 	} {
 		t.Run(tc.message, func(t *testing.T) {
 			c := newHistoryProtectionCity(t)

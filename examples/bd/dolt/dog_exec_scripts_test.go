@@ -529,6 +529,7 @@ W0=__WRITER__
 I0=__IGNORE__
 S0=__STRAND__
 D0=__DESC__
+E0=siblingcommit0000000000000000000
 mode="${GC_FAKE_DOLT_COMPACT_MODE:-success}"
 state_file="${GC_FAKE_DOLT_STATE_FILE:-}"
 hash_state_file="${GC_FAKE_DOLT_HASH_STATE_FILE:-}"
@@ -785,12 +786,20 @@ case "$query" in
         ;;
     esac
     case "$mode" in
-      final_fence_descendant|final_fence_left|final_fence_reflog_failure|two_db_defer_then_refused|final_fence_orphan)
+      final_fence_descendant|final_fence_left|final_fence_reflog_failure|two_db_defer_then_refused|final_fence_orphan|final_fence_bad_row)
         # Read 1 is the proof after the flatten, read 2 the final fence's.
         if [ "$(bump "$state_file.reflog-reads")" -eq 2 ]; then
           case "$mode" in
             final_fence_descendant|two_db_defer_then_refused) commit_head "$D0" ;;
             final_fence_left) move_head "$S0" ;;
+            final_fence_bad_row)
+              # A writer commits D on F, then the branch moves to E, another
+              # child of F (D is orphaned). D's row reads unreadable below.
+              fb_f="$(raw_head)"
+              commit_head "$D0"
+              printf '%s %s\n' "$E0" "$fb_f" >> "$parents_file"
+              move_head "$E0"
+              ;;
             final_fence_orphan)
               # A writer commits D on F, then the branch is reset back to F:
               # the reflog holds F, D, F and D is orphaned.
@@ -813,7 +822,7 @@ case "$query" in
       printf '%s\n' "$rows" | while read -r rh rts; do
         # reflog_no_message: every row lacks its message field, as the
         # reflog read before HEX(commit_message) was added printed it.
-        if [ "$mode" = "reflog_no_message" ]; then
+        if [ "$mode" = "reflog_no_message" ] || { [ "$mode" = "final_fence_bad_row" ] && [ "$rh" = "$D0" ]; }; then
           printf '| <%s %s> |\n' "$rh" "$rts"
         else
           printf '| <%s %s m%s> |\n' "$rh" "$rts" "$(message_hex "$rh")"
@@ -919,7 +928,7 @@ case "$query" in
       print_result gc_compact_step flatten
     fi
     case "$mode:$db" in
-      two_db_defer_then_refused:zed|two_db_defer_then_refused:zed/*)
+      flatten_late_failure:*|two_db_defer_then_refused:zed|two_db_defer_then_refused:zed/*)
         # The second database: F is committed, then the invocation fails, so
         # HEAD is F, neither the pre-flight head nor the base.
         printf 'statement after the flatten failed\n' >&2
@@ -6928,8 +6937,9 @@ func TestCompactScriptRejectedFlattenCandidateIsParsedButNotAttributed(t *testin
 // The owned-history probe counts only a root child whose message the
 // compactor generates for THIS database: the legacy exact message, or the
 // message with its run token "(<db> <pid>.<epoch>)", <db> this database's own
-// name and pid and epoch positive integers, compared byte for byte (rounds
-// 4-6 on #411). The fake dolt evaluates the predicate from the query's own text: its
+// name, a 1-7 digit pid and a 10-digit epoch, neither with a leading zero,
+// compared byte for byte (rounds 4-7 on #411). bash's =~ (POSIX ERE) evaluates
+// the {m,n} intervals of the REGEXP literal as Dolt would. The fake dolt evaluates the predicate from the query's own text: its
 // equality literal, and its REGEXP literal as a POSIX ERE, each arm
 // case-sensitive only under a *_bin COLLATE clause (a stand-in for a
 // case-insensitive default collation), so this exercises what run.sh sends.
@@ -6940,15 +6950,19 @@ func TestCompactScriptOwnedHistoryRequiresTheGeneratedFlattenMessage(t *testing.
 		owned   bool
 	}{
 		{"legacy_exact_message", "compaction: flatten history", true},
-		{"run_token_message_of_this_db", "compaction: flatten history (beads 12.34)", true},
-		{"run_token_message_of_another_db", "compaction: flatten history (audit_log 12.34)", false},
-		{"run_token_naming_a_system_db", "compaction: flatten history (mysql 12.34)", false},
-		{"pid_with_a_leading_zero", "compaction: flatten history (beads 0.34)", false},
-		{"epoch_with_a_leading_zero", "compaction: flatten history (beads 12.034)", false},
+		{"run_token_message_of_this_db", "compaction: flatten history (beads 4242.1797766764)", true},
+		{"run_token_message_of_another_db", "compaction: flatten history (audit_log 4242.1797766764)", false},
+		{"run_token_naming_a_system_db", "compaction: flatten history (mysql 4242.1797766764)", false},
+		{"pid_with_a_leading_zero", "compaction: flatten history (beads 0.1797766764)", false},
+		{"pid_of_more_than_seven_digits", "compaction: flatten history (beads 18446744073709551616.1797766764)", false},
+		{"epoch_of_fewer_than_ten_digits", "compaction: flatten history (beads 4242.34)", false},
+		{"short_token_once_owned", "compaction: flatten history (beads 12.34)", false},
+		{"epoch_of_more_than_ten_digits", "compaction: flatten history (beads 4242.17977667640)", false},
+		{"epoch_with_a_leading_zero", "compaction: flatten history (beads 4242.0797766764)", false},
 		{"unclosed_hand_written_message", "compaction: flatten history (manual import", false},
 		{"hand_written_parenthesised_message", "compaction: flatten history (manual import)", false},
-		{"db_token_with_a_leading_hyphen", "compaction: flatten history (-audit 12.34)", false},
-		{"other_letter_case", "Compaction: Flatten History (beads 12.34)", false},
+		{"db_token_with_a_leading_hyphen", "compaction: flatten history (-audit 4242.1797766764)", false},
+		{"other_letter_case", "Compaction: Flatten History (beads 4242.1797766764)", false},
 		{"legacy_message_in_other_letter_case", "Compaction: Flatten History", false},
 	}
 	for _, tc := range cases {
@@ -6967,7 +6981,7 @@ func TestCompactScriptOwnedHistoryRequiresTheGeneratedFlattenMessage(t *testing.
 				t.Fatalf("root child message %q: owned = %v, protected = %v, want owned %v:\n%s", tc.message, owned, protected, tc.owned, out)
 			}
 			if log := readCompactDoltLog(t, fixture); !strings.Contains(log, "l.message COLLATE utf8mb4_0900_bin = 'compaction: flatten history'") ||
-				!strings.Contains(log, "l.message COLLATE utf8mb4_0900_bin REGEXP '^compaction: flatten history [(]beads [1-9][0-9]*[.][1-9][0-9]*[)]$'") {
+				!strings.Contains(log, "l.message COLLATE utf8mb4_0900_bin REGEXP '^compaction: flatten history [(]beads [1-9][0-9]{0,6}[.][1-9][0-9]{9}[)]$'") {
 				t.Fatalf("the provenance probe should carry the run-token REGEXP:\n%s", log)
 			}
 		})
@@ -7160,6 +7174,7 @@ func TestCompactScriptMalformedSequenceVerdictIsUnproven(t *testing.T) {
 		{"short_pre_reset_head", `$2 = substr($2, 1, 31)`},
 		{"non_hash_pre_reset_head", `$2 = substr($2, 1, 31) "z"`},
 		{"extra_field", `$0 = $0 " junk"`},
+		{"second_line_after_a_valid_verdict", `$0 = $0 "\njunk"`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -7195,5 +7210,95 @@ func TestCompactScriptMalformedSequenceVerdictIsUnproven(t *testing.T) {
 				t.Fatalf("the walk should run once, bent; calls = %q (err %v)", calls, readErr)
 			}
 		})
+	}
+}
+
+// writeCompactSentinelBlindGrep puts a grep first on the fixture's PATH that,
+// for the proof's "grep -qx BAD" sentinel checks, reads its input and answers
+// "no BAD line" (exit 1) even when one is there, noting each such lie in a
+// file. Every other grep runs the real grep. Returns the file of lies.
+func writeCompactSentinelBlindGrep(t *testing.T, binDir string) string {
+	t.Helper()
+	realGrep, err := exec.LookPath("grep")
+	if err != nil {
+		t.Fatalf("find grep: %v", err)
+	}
+	liesFile := filepath.Join(binDir, "sentinel-lies")
+	writeExecutable(t, filepath.Join(binDir, "grep"), fmt.Sprintf(`#!/bin/sh
+if [ "$#" -eq 2 ] && [ "$1" = "-qx" ] && [ "$2" = "BAD" ]; then
+  in=$(cat)
+  if printf '%%s\n' "$in" | %s -qx BAD; then
+    printf 'x\n' >> %s
+  fi
+  exit 1
+fi
+exec %s "$@"
+`, shellQuote(realGrep), shellQuote(liesFile), shellQuote(realGrep)))
+	return liesFile
+}
+
+// The final fence's reflog read holds F, D, E: a writer committed D on F and
+// the branch moved to E, another child of F, orphaning D. D's row is
+// unreadable, so the decoder marks it BAD, and the sentinel check that should
+// stop the read is blinded. The anchor step, the consumer, must still refuse
+// the BAD line (round 7 on #411): read without D, the reflog would show F
+// then its child E, and the fence would defer with a pending-GC marker that
+// lets a later full GC reclaim D.
+func TestCompactScriptFinalFenceRefusesABadReflogRowItsSentinelMissed(t *testing.T) {
+	fixture := newCompactScriptFixture(t)
+	liesFile := writeCompactSentinelBlindGrep(t, fixture.binDir)
+	out, err := fixture.run(t, "final_fence_bad_row", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	if err == nil {
+		t.Fatalf("compact succeeded although the final fence read an unreadable reflog row:\n%s", out)
+	}
+	if !strings.Contains(out, "decision=certified") ||
+		!strings.Contains(out, "the final reflog proof does not show the branch still on the flatten commit") {
+		t.Fatalf("output missing the certified first proof and the final-fence quarantine:\n%s", out)
+	}
+	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
+	if reason := compactMarkerValue(t, marker, "reason"); reason != "post-flatten final fence unproven" {
+		t.Fatalf("quarantine reason = %q, want post-flatten final fence unproven", reason)
+	}
+	assertCompactMarkerHasEvidence(t, marker,
+		"flatten_sequence_check=proven",
+		"flatten_fence_check=unproven: dolt_reflog returned an unreadable row")
+	assertCompactNoGCNoPendingGC(t, fixture)
+	assertCompactQuarantineRecord(t, fixture, "final_fence")
+	// The sentinel was blinded on exactly the read that held BAD.
+	if lies, readErr := os.ReadFile(liesFile); readErr != nil || strings.Count(string(lies), "x") != 1 {
+		t.Fatalf("the sentinel should have missed exactly one BAD read; lies = %q (err %v)", lies, readErr)
+	}
+}
+
+// A late failure: the invocation printed K, its marker, F and its marker,
+// then exited nonzero with HEAD at F. F is bound from its marker (parsed) but
+// no proof ran (not attributed); the restore refuses, since HEAD is neither
+// the pre-flight head nor the base, and quarantines. Both records say so
+// (round 7 on #411).
+func TestCompactScriptLateFailureRecordsAParsedUnattributedFlatten(t *testing.T) {
+	fixture := newCompactScriptFixture(t)
+	out, err := fixture.run(t, "flatten_late_failure", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	if err == nil {
+		t.Fatalf("compact succeeded despite a failed flatten invocation:\n%s", out)
+	}
+	if !strings.Contains(out, "statement after the flatten failed") || !strings.Contains(out, "flatten failed rc=44") ||
+		!strings.Contains(out, compactRestoreQuarantineReason+" — quarantine and investigate before GC") {
+		t.Fatalf("output missing the late failure and its restore quarantine:\n%s", out)
+	}
+	state, readErr := os.ReadFile(fixture.stateFile)
+	if readErr != nil {
+		t.Fatalf("read fake dolt state: %v", readErr)
+	}
+	if got := strings.TrimSpace(string(state)); got != compactFakeFlattenCommit(1) {
+		t.Fatalf("HEAD = %q, want F %q left in place", got, compactFakeFlattenCommit(1))
+	}
+	assertCompactNoGCNoPendingGC(t, fixture)
+	assertCompactRestoreRecord(t, fixture, "refused")
+	records := readCompactDecisionRecords(t, fixture.cityPath)
+	for _, r := range records {
+		if r.FlattenCommitParsed == nil || !*r.FlattenCommitParsed || r.FlattenCommitAttributed == nil || *r.FlattenCommitAttributed {
+			t.Fatalf("%s record should carry flatten_commit_parsed=true and flatten_commit_attributed=false, got parsed %v attributed %v: %+v",
+				r.Kind, r.FlattenCommitParsed, r.FlattenCommitAttributed, r)
+		}
 	}
 }

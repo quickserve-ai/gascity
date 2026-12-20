@@ -1680,8 +1680,14 @@ prove_flatten_sequence() {
   fi
   ps_suffix_rc=0
   ps_suffix=$(awk -v h="$ps_h" -v k="$ps_k" -v tobs="$ps_tobs" '
-    NF == 3 { n++; e[n] = $1; ts[n] = $2 + 0; m[n] = $3 }
+    NF == 3 { n++; e[n] = $1; ts[n] = $2 + 0; m[n] = $3; next }
+    # Any other non-blank line (the BAD sentinel from the decoder, a cut row)
+    # fails the read here, in the consumer, whatever the earlier sentinel
+    # check saw (GPT-6.2 Astra round 7 on #411). A blank line is what an
+    # empty reflog stages, and must still read as "not in the reflog".
+    NF { bad = 1 }
     END {
+      if (bad) { print "UNPROVEN dolt_reflog returned an unreadable row"; exit }
       a = 0
       # "x" prefixes force string comparison: an all-digit hash must never
       # compare numerically (GPT-6.2 Astra on #411).
@@ -1766,14 +1772,16 @@ PSEOF
     # Every identifier carries an "x" prefix, so == compares strings, never
     # numbers (an all-digit hash). Printed without it.
     !inent && $0 == "--entries--" { inent = 1; next }
-    !inent { if (NF == 3) { pc["x" $1]++; if ($2 == 0) par["x" $1] = "x" $3; kids["x" $3] = 1; kids["x" $1, "x" $3] = 1 } next }
-    NF == 2 { n++; e[n] = "x" $1; em[n] = $2 }
+    !inent { if (NF == 3) { pc["x" $1]++; if ($2 == 0) par["x" $1] = "x" $3; kids["x" $3] = 1; kids["x" $1, "x" $3] = 1 } else if (NF) { bad = 1 } next }
+    NF == 2 { n++; e[n] = "x" $1; em[n] = $2; next }
+    NF { bad = 1 }
     function only_parent(c) { return (pc[c] == 1) ? par[c] : "" }
     # A descendant may be a merge: it keeps the commit before it reachable
     # when that commit is one of its parents, so nothing is orphaned (GPT-6.2
     # Astra round 3 on #411).
     function has_parent(c, q) { return (q in kids) && ((c SUBSEP q) in kids) }
     END {
+      if (bad) { print "unproven: an ancestors or reflog row was unreadable at the walk"; exit }
       phase = "pre"; prev = e[1]; p = ""; head = ""; first = ""; after = 0
       for (i = 2; i <= n; i++) {
         c = e[i]
@@ -1823,6 +1831,10 @@ $ps_verdict
 PSVEOF
       ps_ok=1
       [ -z "$ps_extra" ] || ps_ok=0
+      case "$ps_verdict" in
+        *"
+"*) ps_ok=0 ;;
+      esac
       for ps_hash in "$ps_p" "$ps_head" "$ps_kp" "$ps_first"; do
         case "$ps_hash" in
           *[!0-9a-v]*|'') ps_ok=0 ;;
@@ -3279,8 +3291,9 @@ compact_base_tag_hash() {
 # this compactor has already flattened from root. Only messages this compactor
 # generates count: the legacy exact message, or the message with the run token
 # this compactor would have written for THIS database, "(<db> <pid>.<epoch>)"
-# with <db> this database's own (already validated) name and pid and epoch
-# positive integers; a hand-written message that merely starts the same way,
+# with <db> this database's own (already validated) name, a pid of 1 to 7
+# digits (no system here gives a longer one) and a 10-digit epoch (this
+# compactor's own runs, 2001 to 2286), neither with a leading zero; a hand-written message that merely starts the same way,
 # or names another database, does not. Both comparisons use a binary
 # collation, so a case-insensitive default cannot widen them (GPT-6.2 Astra
 # rounds 4-6 on #411).
@@ -3288,7 +3301,7 @@ history_is_compactor_owned() {
   db="$1"
   owned_root="$2"
   query_single_cell "$db" "flatten provenance probe failed" \
-    "SELECT COUNT(*) FROM dolt_log l JOIN dolt_commit_ancestors a ON a.commit_hash = l.commit_hash WHERE a.parent_hash = '$owned_root' AND (l.message COLLATE utf8mb4_0900_bin = '$compact_flatten_message' OR l.message COLLATE utf8mb4_0900_bin REGEXP '^$compact_flatten_message [(]$db [1-9][0-9]*[.][1-9][0-9]*[)]\$')"
+    "SELECT COUNT(*) FROM dolt_log l JOIN dolt_commit_ancestors a ON a.commit_hash = l.commit_hash WHERE a.parent_hash = '$owned_root' AND (l.message COLLATE utf8mb4_0900_bin = '$compact_flatten_message' OR l.message COLLATE utf8mb4_0900_bin REGEXP '^$compact_flatten_message [(]$db [1-9][0-9]{0,6}[.][1-9][0-9]{9}[)]\$')"
 }
 
 # commits_since_base counts commits reachable from HEAD but not from base
@@ -4092,10 +4105,11 @@ flatten_database() {
   flatten_steps=$(parse_step_hashes "$reset_out_tmp")
   rm -f "$reset_out_tmp"
   checkpoint_commit=$(printf '%s\n' "$flatten_steps" | awk '$1 == "checkpoint" {n++; h = $2} END {if (n == 1) print h}')
-  flatten_commit=""
-  if [ "$reset_rc" -eq 0 ]; then
-    flatten_commit=$(printf '%s\n' "$flatten_steps" | awk '$1 == "flatten" {n++; h = $2} END {if (n == 1) print h}')
-  fi
+  # Bound whenever its marker printed, even if the invocation then failed:
+  # the record then says parsed and not attributed. No proof runs on a
+  # failed invocation (the restore below returns first), so this never lets
+  # a failed run reach the verdict (GPT-6.2 Astra round 7 on #411).
+  flatten_commit=$(printf '%s\n' "$flatten_steps" | awk '$1 == "flatten" {n++; h = $2} END {if (n == 1) print h}')
   flatten_hash_count=$(printf '%s\n' "$flatten_steps" | awk 'NF == 2' | wc -l | tr -d ' ')
 
   # A writer whose -Am commits the reset working set before our F (E3 on
