@@ -5,7 +5,6 @@ package tmux
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -452,7 +451,9 @@ func TestSeamBackedPeekReadsADeadPane(t *testing.T) {
 	// once can die before tmux draws it, and that corpse says nothing about
 	// the seam (ga-kh4brq.9).
 	release := filepath.Join(t.TempDir(), "release")
-	script := fmt.Sprintf("sh -c 'echo You have hit your limit; echo /rate-limit-options; while [ ! -e \"%s\" ]; do sleep 0.05; done; exit 1'", release)
+	// The path is an argument ($1), never part of the quoted script: a TMPDIR
+	// with a quote in it would break the quoting.
+	script := "sh -c 'echo You have hit your limit; echo /rate-limit-options; while [ ! -e \"$1\" ]; do sleep 0.05; done; exit 1' sh " + shellQuote(release)
 	if _, err := p.tm.run("respawn-pane", "-k", "-t", paneTarget("rl"), script); err != nil {
 		t.Fatalf("respawn-pane: %v", err)
 	}
