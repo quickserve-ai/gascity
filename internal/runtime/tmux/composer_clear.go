@@ -286,13 +286,24 @@ func (t *Tmux) isClaudeTarget(target string) bool {
 func (t *Tmux) clearInputBeforePaste(session, target string) error {
 	if t.isClaudeTarget(target) {
 		mayType := func() error { return t.noClientAttached(session) }
-		// A read that fails here falls back to the single Ctrl-U, as before
-		// (ga-ty5vno review round 2: deferring would stop delivery on every
-		// ordinary pane whose one capture failed). If the box was in shell
-		// mode after all, the submit chokepoint still withholds Enter.
-		if st, err := t.readShellBox(target); err == nil {
-			return t.clearClaudeBox(session, target, st, mayType)
+		// Whether the box is in shell mode must be read before any key: a
+		// Ctrl-U does not leave shell mode, and text typed there is one Enter
+		// from running. A read that fails is tried again, so one failed
+		// capture does not stop delivery; a pane that cannot be read at all
+		// defers as capture_failed, as the guard does on the same failure
+		// (ga-ty5vno review round 3).
+		var lastErr error
+		for try := 0; try < clearReadTries; try++ {
+			if try > 0 {
+				time.Sleep(inputRedrawPoll)
+			}
+			st, err := t.readShellBox(target)
+			if err == nil {
+				return t.clearClaudeBox(session, target, st, mayType)
+			}
+			lastErr = err
 		}
+		return &NudgeDeferredError{Session: session, Reason: NudgeDeferReasonCaptureFailed, Stage: nudgeGuardStageBeforeType, Err: lastErr}
 	}
 	if _, err := t.run("send-keys", "-t", paneTarget(target), "C-u"); err != nil {
 		return err
@@ -411,12 +422,17 @@ func (t *Tmux) ClearInput(ctx context.Context, session string, restoreWindow tim
 // shell-mode box without leaving the mode, so the box is emptied first.
 const shellModeExitKey = "BSpace"
 
+// clearReadTries is how many captures the clear before a paste tries before
+// it defers as capture_failed.
+const clearReadTries = 3
+
 // shellBox is one read of a Claude pane for leaveShellMode: whether the live
 // input box is in shell mode, the text in it with faint runs dropped, and the
 // capture with faint runs dropped (what readClaudeInput reads).
 type shellBox struct {
 	shell    bool
 	text     string
+	row      int // the row the box opens on, when shell
 	undimmed []string
 }
 
@@ -442,7 +458,7 @@ func (t *Tmux) readShellBox(target string) (shellBox, error) {
 	st := shellBox{undimmed: undimmed}
 	for _, view := range [][]string{plain, undimmed} {
 		if box, ok := readComposerBox(view, DefaultReadyPromptPrefix); ok && box.shell {
-			st.shell, st.text = true, shellBoxRowsText(view, undimmed, box.row)
+			st.shell, st.text, st.row = true, shellBoxRowsText(view, undimmed, box.row), box.row
 			break
 		}
 	}
@@ -526,7 +542,12 @@ func (t *Tmux) leaveShellMode(session, target string, st shellBox, mayType func(
 		}
 		st = next
 	}
+	// row is where the emptied box opens, read just before the Backspace:
+	// the box is drawn from the bottom, so clearing a multi-row draft moved
+	// it. -1 (the box left shell mode while being emptied) accepts any row.
+	row := -1
 	if st.shell {
+		row = st.row
 		if err := key(shellModeExitKey); err != nil {
 			return err
 		}
@@ -540,7 +561,13 @@ func (t *Tmux) leaveShellMode(session, target string, st shellBox, mayType func(
 		next, err := t.readShellBox(target)
 		lastErr = err
 		if err == nil && !next.shell {
-			if box, ok := readComposerBox(next.undimmed, DefaultReadyPromptPrefix); ok && !box.shell {
+			// The prompt box must open on the row the shell box opened on:
+			// Backspace does not move the box, and a framed prompt anywhere
+			// else is an older one in scrollback, read while the live box is
+			// mid-redraw (ga-ty5vno review round 3). Output that scrolls the
+			// pane in the meantime fails this, and the nudge defers and is
+			// tried again.
+			if box, ok := readComposerBox(next.undimmed, DefaultReadyPromptPrefix); ok && !box.shell && (row < 0 || box.row == row) {
 				if confirmed++; confirmed >= 2 {
 					return nil
 				}

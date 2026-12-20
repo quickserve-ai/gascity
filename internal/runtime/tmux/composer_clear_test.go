@@ -161,6 +161,14 @@ type fakeClaudePane struct {
 	captureErr           error
 	captureErrOnCapture  int
 	captureErrAfterPaste int
+	// captureErrCount fails that many captures in a row from
+	// captureErrOnCapture (0 means 1).
+	captureErrCount int
+	// frameHiddenAfterBSpace drops the input box's two rules from every
+	// capture after a Backspace, the way one frame of a redraw can show the
+	// live box with no frame (ga-ty5vno review round 3).
+	frameHiddenAfterBSpace bool
+	frameHidden            bool
 
 	// shell puts the input box in shell mode, as a person typing "!" does
 	// (ga-ty5vno): the box opens with shellModeLine instead of the prompt
@@ -289,7 +297,9 @@ func (f *fakeClaudePane) render() []string {
 // capture-pane -e would include around the dim placeholder.
 func (f *fakeClaudePane) renderStyled(escapes bool) []string {
 	lines := append([]string(nil), f.header...)
-	lines = append(lines, strings.Repeat("─", 80))
+	if !f.frameHidden {
+		lines = append(lines, strings.Repeat("─", 80))
+	}
 	for i, row := range f.inputRows() {
 		if i == 0 {
 			if f.draft == "" && f.placeholder != "" {
@@ -312,7 +322,9 @@ func (f *fakeClaudePane) renderStyled(escapes bool) []string {
 		}
 		lines = append(lines, "  "+row)
 	}
-	lines = append(lines, strings.Repeat("─", 80))
+	if !f.frameHidden {
+		lines = append(lines, strings.Repeat("─", 80))
+	}
 	footer := "  ⏵⏵ don't ask on (shift+tab to cycle)"
 	if f.busy {
 		footer += " · esc to interrupt"
@@ -377,7 +389,8 @@ func (f *fakeClaudePane) execute(args []string) (string, error) {
 		return "", errors.New("unknown variable")
 	case "capture-pane":
 		f.captures++
-		if f.captureErr != nil && f.captures == f.captureErrOnCapture {
+		if n := max(1, f.captureErrCount); f.captureErr != nil && f.captureErrOnCapture > 0 &&
+			f.captures >= f.captureErrOnCapture && f.captures < f.captureErrOnCapture+n {
 			return "", f.captureErr
 		}
 		if f.attachOnCapture > 0 && f.captures >= f.attachOnCapture {
@@ -455,6 +468,9 @@ func (f *fakeClaudePane) sendKeys(args []string) {
 			f.draft = ""
 			f.cursor = draftEnd
 		case "BSpace":
+			if f.frameHiddenAfterBSpace {
+				f.frameHidden = true
+			}
 			switch c := f.cur(); {
 			case f.draft == "" && f.shell && !f.stuckInShell:
 				f.shell = false
@@ -968,21 +984,58 @@ func TestNudgeSessionWithholdsSubmitWhenShellModeOpensAfterPaste(t *testing.T) {
 	}
 }
 
-// The clear's own read fails. As on base, the clear falls back to one Ctrl-U
-// and the text goes in; on a shell-mode box the submit chokepoint withholds
-// Enter, so nothing runs (review round 2: deferring here stopped delivery on
-// ordinary panes too).
-func TestNudgeSessionWithholdsEnterWhenTheClearCannotReadAShellBox(t *testing.T) {
+// One failed read at the clear is tried again: a shell box still leaves
+// shell mode and delivers (review round 3).
+func TestNudgeSessionRetriesAFailedClearReadOnAShellBox(t *testing.T) {
 	pane := newFakeClaudePane("")
 	pane.shell = true
 	pane.captureErr = errors.New("capture failed under load")
 	pane.captureErrOnCapture = 4
 	tm := newFakeClaudeTmux(pane)
+	const msg = "ga-ty5vno retried probe"
+
+	if err := tm.NudgeSession(pane.sessionName, msg); err != nil {
+		t.Fatalf("NudgeSession: %v", err)
+	}
+	if len(pane.shellRan) != 0 || !slices.Equal(pane.submitted, []string{msg}) {
+		t.Fatalf("ran %q, submitted %q; want only %q as a prompt", pane.shellRan, pane.submitted, msg)
+	}
+}
+
+// A pane the clear cannot read at all: whether it is in shell mode cannot be
+// told, so nothing is typed (review round 3).
+func TestNudgeSessionTypesNothingWhenTheClearCannotReadThePane(t *testing.T) {
+	for name, shell := range map[string]bool{"shell box": true, "ordinary box": false} {
+		t.Run(name, func(t *testing.T) {
+			pane := newFakeClaudePane("")
+			pane.shell = shell
+			pane.captureErr = errors.New("capture failed under load")
+			pane.captureErrOnCapture, pane.captureErrCount = 4, 3
+			tm := newFakeClaudeTmux(pane)
+
+			err := tm.NudgeSession(pane.sessionName, "ga-ty5vno probe")
+			assertDeferred(t, err, NudgeDeferReasonCaptureFailed)
+			if len(pane.literals) != 0 || len(pane.keys) != 0 || len(pane.shellRan) != 0 {
+				t.Fatalf("typed %q, keys %q, ran %q; want nothing", pane.literals, pane.keys, pane.shellRan)
+			}
+		})
+	}
+}
+
+// An older framed prompt box in scrollback must not confirm the exit while
+// the live box is drawn with no frame (review round 3): the box must open on
+// the row the shell box opened on.
+func TestShellModeExitIsNotConfirmedByAnOlderBoxInScrollback(t *testing.T) {
+	pane := newFakeClaudePane("")
+	pane.shell, pane.stuckInShell, pane.frameHiddenAfterBSpace = true, true, true
+	rule := strings.Repeat("─", 80)
+	pane.header = append(pane.header, rule, "❯ ", rule, "⏺ later output")
+	tm := newFakeClaudeTmux(pane)
 
 	err := tm.NudgeSession(pane.sessionName, "ga-ty5vno probe")
 	assertDeferred(t, err, NudgeDeferReasonShellMode)
-	if len(pane.shellRan) != 0 || len(pane.submitted) != 0 || pane.keyCount("Enter") != 0 {
-		t.Fatalf("ran %q, submitted %q, keys %q; want no Enter", pane.shellRan, pane.submitted, pane.keys)
+	if len(pane.literals) != 0 || len(pane.shellRan) != 0 {
+		t.Fatalf("typed %q, ran %q; want nothing", pane.literals, pane.shellRan)
 	}
 }
 
