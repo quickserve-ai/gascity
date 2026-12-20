@@ -1875,8 +1875,21 @@ func TestBeadsProxiedDefaultStart(t *testing.T) {
 	t.Run("start-default-pack", func(t *testing.T) {
 		p.city.StartWithSupervisor()
 
-		reads := mustReadStatus(t, "gc status --json", func() {}, gcStatus(p.city.Env, p.city.Dir, "--json"))
-		mustCompleteStatusJSON(t, "gc status --json", reads)
+		// Just after a start the bead cache is still priming, so the supervisor
+		// API answers exit 0 with "partial": true and "bead cache unavailable"
+		// in partial_errors (internal/beads/caching_store_handles.go, the
+		// complete-ready read before cacheLive; #407 run 50581056849). Read
+		// until a status is complete, within the report timeout, and judge
+		// that read; one still partial at the timeout fails as partial.
+		var reads []statusRead
+		complete := p.city.WaitForCondition(func() bool {
+			reads = mustReadStatus(t, "gc status --json", func() {}, gcStatus(p.city.Env, p.city.Dir, "--json"))
+			partial, err := statusJSONPartial(reads[len(reads)-1].stdout)
+			return err == nil && !partial
+		}, helpers.ReportTimeout())
+		if !complete {
+			mustCompleteStatusJSON(t, "gc status --json", reads)
+		}
 
 		// The bd pack imports the dolt pack, whose orders fire on every city.
 		// mol-dog-stale-db's front door is `gc dolt-cleanup --json --probe`;
