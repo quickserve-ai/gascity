@@ -44,7 +44,9 @@
 #      rows added), the sequence is proven again on a fresh reflog read: only
 #      F's descendants may follow it (they defer GC to a quieter run); a
 #      branch that left F, even one that came back, quarantines.
-#   Every certify, defer, quarantine and restore writes one decision record.
+#   Every certify, defer, quarantine and restore writes one decision record,
+#   best-effort (an event, then a ledger line; a failure to write either is a
+#   warning and never changes the decision: slice 2's contract).
 #   5. Run CALL DOLT_GC('--full') to reclaim chunks orphaned by the flatten.
 #
 # Remote push failures are recorded in compact-pending-push markers and do not
@@ -1657,13 +1659,18 @@ prove_flatten_sequence() {
   # check: a foreign actor that moved the branch away and back before that
   # check orphaned its own commits, which this run neither caused nor can
   # see (the same class as a foreign move after the final fence, #411).
-  ps_suffix=$(printf '%s\n' "$ps_entries" | awk -v h="$ps_h" -v tobs="$ps_tobs" '
+  ps_suffix=$(printf '%s\n' "$ps_entries" | awk -v h="$ps_h" -v k="$ps_k" -v tobs="$ps_tobs" '
     NF == 3 { n++; e[n] = $1; ts[n] = $2 + 0; m[n] = $3 }
     END {
       a = 0
       # "x" prefixes force string comparison: an all-digit hash must never
       # compare numerically (GPT-6.2 Astra on #411).
-      for (i = 1; i <= n; i++) if (("x" e[i]) == ("x" h)) a = i
+      # H is anchored at its last entry before K: a base equal to H puts
+      # another H entry after K (the reset this run made), which is not a
+      # return to H (GPT-6.2 Astra round 4 on #411).
+      ki = n + 1
+      for (i = 1; i <= n; i++) if (("x" e[i]) == ("x" k)) { ki = i; break }
+      for (i = 1; i < ki; i++) if (("x" e[i]) == ("x" h)) a = i
       if (!a) { print "UNPROVEN pre-flight head " h " is not in the reflog (its ring of root updates no longer reaches it, or the server restarted)"; exit }
       if (ts[a] >= tobs) { print "UNPROVEN the reflog entry for the pre-flight head is not older than the second preflight read it (a return to it cannot be ruled out)"; exit }
       for (i = 1; i < a; i++) if (ts[i] >= tobs) { print "UNPROVEN the branch moved after preflight read its head and came back"; exit }
@@ -1808,10 +1815,16 @@ flatten_proof_ignored_tables() {
     rm -f "$pi_tmp"
     return 0
   fi
-  pi_pats=$(awk 'BEGIN { h = "0123456789ABCDEF" }
+  # One line per rule: "<ignored> =<pattern>" for a pattern read exactly,
+  # "<ignored> !" for one that cannot be, "? !" for an unreadable row. The
+  # "=" and "!" marks cannot collide with a literal pattern. A decode that
+  # fails excuses nothing, whatever it printed first (GPT-6.2 Astra round 4
+  # on #411).
+  pi_dec_tmp=$(mktemp)
+  if ! awk 'BEGIN { h = "0123456789ABCDEF" }
     NR >= 4 && /^\|/ {
       x = $0; sub(/^\| *</, "", x); sub(/> *\|$/, "", x)
-      if (split(x, f, " ") != 2 || f[2] !~ /^[01]$/ || f[1] !~ /^[0-9A-F]*$/ || length(f[1]) % 2) { print "? BAD"; next }
+      if (split(x, f, " ") != 2 || f[2] !~ /^[01]$/ || f[1] !~ /^[0-9A-F]*$/ || length(f[1]) % 2) { print "? !"; next }
       n = ""; bad = (f[1] == "")
       for (i = 1; i <= length(f[1]); i += 2) {
         b = (index(h, substr(f[1], i, 1)) - 1) * 16 + (index(h, substr(f[1], i + 1, 1)) - 1)
@@ -1819,10 +1832,14 @@ flatten_proof_ignored_tables() {
         if (ch !~ /^[A-Za-z0-9_*?-]$/) { bad = 1; break }
         n = n ch
       }
-      print f[2], (bad ? "BAD" : n)
-    }' "$pi_tmp")
-  rm -f "$pi_tmp"
-  if printf '%s\n' "$pi_pats" | grep -qxE '\? BAD|0 BAD'; then
+      print f[2], (bad ? "!" : "=" n)
+    }' "$pi_tmp" > "$pi_dec_tmp"; then
+    rm -f "$pi_tmp" "$pi_dec_tmp"
+    return 0
+  fi
+  pi_pats=$(cat "$pi_dec_tmp")
+  rm -f "$pi_tmp" "$pi_dec_tmp"
+  if printf '%s\n' "$pi_pats" | grep -qxE '\? !|0 !'; then
     return 0
   fi
   for pi_t in $preflight_dolt_ignored_tables; do
@@ -1830,7 +1847,10 @@ flatten_proof_ignored_tables() {
     pi_ign=0
     pi_unign=0
     while IFS=' ' read -r pi_v pi_p; do
-      [ -n "$pi_p" ] && [ "$pi_p" != "BAD" ] || continue
+      case "$pi_p" in
+        =?*) pi_p=${pi_p#=} ;;
+        *) continue ;;
+      esac
       # Unquoted on purpose: the pattern is a glob, and the byte check above
       # left it only * and ? as glob characters, which Dolt reads the same way.
       case "$pi_t" in
@@ -1843,6 +1863,29 @@ PIEOF
       printf '%s\n' "$pi_t"
     fi
   done
+}
+
+# excused_omission_survives DB REF TABLE — the evidence an excused omission
+# needs: TABLE is still in the working set and no row of it was deleted or
+# modified there against REF (P, or the pre-flight head). A dolt_ignore'd
+# table the flatten commit lacks is excused because its rows stay in the
+# working set; without that evidence the omission could be a loss (GPT-6.2
+# Astra round 4 on #411: a force-added ignored table dropped before F).
+excused_omission_survives() {
+  eo_n=$(query_single_cell "$1" "working-set table probe failed for table=$3" \
+    "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = '$3'") || return 1
+  [ "$eo_n" = "1" ] || return 1
+  eo_tmp=$(mktemp)
+  if ! dolt_query "$1" \
+    "SELECT CONCAT('<', rows_deleted, ' ', rows_modified, '>') AS c FROM DOLT_DIFF_STAT('$2', 'WORKING', '$3')" \
+    > "$eo_tmp" 2>/dev/null; then
+    rm -f "$eo_tmp"
+    return 1
+  fi
+  # No row: the table is unchanged. One row: both counts must be 0.
+  eo_bad=$(awk 'NR >= 4 && /^\|/ { n++; if ($0 !~ /^\| *<0 0> *\|$/) bad = 1 } END { if (bad || n > 1) print "bad" }' "$eo_tmp") || eo_bad=bad
+  rm -f "$eo_tmp"
+  [ -z "$eo_bad" ]
 }
 
 # flatten_content_proof DB P F — compare the flatten commit F with P, the
@@ -1942,7 +1985,13 @@ flatten_content_proof() {
       continue
     fi
     case " $flatten_proof_ignored " in
-      *" $cp_t "*) cp_ignored="$cp_ignored $cp_t" ;;
+      *" $cp_t "*)
+        if excused_omission_survives "$db" "$cp_p" "$cp_t"; then
+          cp_ignored="$cp_ignored $cp_t"
+        else
+          cp_bad="$cp_bad $cp_t (missing from the flatten commit and not intact in the working set)"
+        fi
+        ;;
       *) cp_bad="$cp_bad $cp_t (missing from the flatten commit)" ;;
     esac
   done
@@ -2219,9 +2268,10 @@ record_compact_decision() {
   _rd_content="${flatten_content_result:-not run}"
   _rd_fence="${flatten_fence_result:-not run}"
   # The commit the content proof compared P with (W, the first child of the
-  # base: our F, or a writer's commit F sits on), and the commits the final
-  # fence read on top of the flatten head (GPT-6.2 Astra round 3 on #411).
-  _rd_target="${flatten_sequence_first:-}"
+  # base: our F, or a writer's commit F sits on), set only when that
+  # comparison ran, and the commits the final fence read on top of the
+  # flatten head (GPT-6.2 Astra rounds 3 and 4 on #411).
+  _rd_target="${flatten_content_target:-}"
   [ -n "$_rd_target" ] || _rd_target="unknown"
   _rd_after="${flatten_descendants_after:-}"
   [ -n "$_rd_after" ] || _rd_after="unknown"
@@ -3266,12 +3316,15 @@ compact_base_tag_hash() {
 
 # history_is_compactor_owned prints a non-zero count when root's child on the
 # current branch is a compactor flatten commit — the fingerprint of a database
-# this compactor has already flattened from root.
+# this compactor has already flattened from root. Only messages this compactor
+# generates count: the legacy exact message, or the message with its run token
+# "(<db> <pid>.<epoch>)" in exactly that grammar; a hand-written message that
+# merely starts the same way does not (GPT-6.2 Astra round 4 on #411).
 history_is_compactor_owned() {
   db="$1"
   owned_root="$2"
   query_single_cell "$db" "flatten provenance probe failed" \
-    "SELECT COUNT(*) FROM dolt_log l JOIN dolt_commit_ancestors a ON a.commit_hash = l.commit_hash WHERE a.parent_hash = '$owned_root' AND (l.message = '$compact_flatten_message' OR l.message LIKE '$compact_flatten_message (%')"
+    "SELECT COUNT(*) FROM dolt_log l JOIN dolt_commit_ancestors a ON a.commit_hash = l.commit_hash WHERE a.parent_hash = '$owned_root' AND (l.message = '$compact_flatten_message' OR l.message REGEXP '^$compact_flatten_message [(][A-Za-z0-9_-]+ [0-9]+[.][0-9]+[)]\$')"
 }
 
 # commits_since_base counts commits reachable from HEAD but not from base
@@ -3982,6 +4035,14 @@ flatten_database() {
        "SELECT HEX(message) FROM dolt_log WHERE commit_hash = '$head' LIMIT 1" 2>/dev/null); then
     case "$head_message_hex" in
       "$lone_k_prefix"*)
+        # ...and end in the generated "<pid>.<epoch>" (hex digits 30-39, a
+        # 2E dot), so a hand-written "compaction: checkpoint <db> manual
+        # import" is not announced as an interrupted run.
+        printf '%s\n' "${head_message_hex#"$lone_k_prefix"}" | grep -qxE '(3[0-9])+2E(3[0-9])+' || head_message_hex=""
+        ;;
+    esac
+    case "$head_message_hex" in
+      "$lone_k_prefix"*)
         printf 'compact: db=%s HEAD %s is a checkpoint left by an interrupted compaction run; this flatten absorbs it\n' \
           "$db" "$head" >&2
         ;;
@@ -4002,6 +4063,23 @@ flatten_database() {
   # in the same invocation just before the checkpoint. Recorded in the
   # quarantine marker; no verdict reads it since ga-xluyfg.2.
   reset_snapshot_sql=$(reset_snapshot_query "$preflight_tmp")
+
+  # Every field a decision record or marker carries starts unknown for this
+  # database: a value left by another database earlier in the same run, or
+  # by a legacy proof, must never be recorded as this flatten's (GPT-6.2
+  # Astra round 4 on #411).
+  db_root_drift_result="not run"
+  flatten_sequence_result="not run"
+  flatten_content_result="not run"
+  flatten_fence_result="not run"
+  flatten_content_tables=""
+  flatten_content_target=""
+  flatten_pre_reset_head=""
+  flatten_sequence_first=""
+  flatten_descendants_after=""
+  flatten_head=""
+  checkpoint_commit=""
+  flatten_commit=""
 
   # The dolt_ignore'd tables the proof may excuse, read before the flatten
   # so it describes the rules the flatten's -A staged under.
@@ -4085,12 +4163,14 @@ flatten_database() {
     # writer moved the branch) may hold a flatten nobody proved: block GC,
     # including a later --gc-only (GPT-6.2 Astra round 3 on #411).
     if ! restore_head_after_flatten_failure "$db" "$head" "$flatten_base"; then
+      # No proof ran: F, P and the content target stay unknown. The HEAD the
+      # restore refused to move is printed, not recorded as a flatten head.
       flatten_sequence_result="not run: the flatten invocation failed (rc=$reset_rc) and the branch could not be restored"
-      flatten_content_result="not run"
-      flatten_fence_result="not run"
-      flatten_pre_reset_head=""
-      flatten_head=$(head_commit "$db" 2>/dev/null || true)
-      quarantine_flatten_proof "$db" "flatten failed after its checkpoint and the branch could not be restored" restore
+      if [ -n "$checkpoint_commit" ]; then
+        quarantine_flatten_proof "$db" "flatten failed after its checkpoint and the branch could not be restored" restore
+      else
+        quarantine_flatten_proof "$db" "flatten failed before its checkpoint and the branch could not be restored" restore
+      fi
     fi
     return 1
   fi
@@ -4117,7 +4197,7 @@ flatten_database() {
   flatten_content_tables=""
   flatten_pre_reset_head=""
   flatten_descendants_after=""
-  flatten_head="$flatten_commit"
+  flatten_head=""
   flatten_decision=""
   if [ -z "$checkpoint_commit" ] || [ -z "$flatten_commit" ]; then
     flatten_sequence_result="unproven: the checkpoint or flatten commit hash could not be parsed from the flatten invocation (steps read: $flatten_hash_count)"
@@ -4125,6 +4205,12 @@ flatten_database() {
   elif ! prove_flatten_sequence "$db" "$head" "$checkpoint_commit" "$flatten_commit" "$flatten_base" "$preflight_server_time" \
        "$compact_checkpoint_message" "$compact_flatten_run_message"; then
     flatten_decision=unproven
+    # A hash bound at the flatten marker whose reflog entry lacks this run's
+    # flatten message is not our F: it is not recorded as a parsed flatten
+    # commit (GPT-6.2 Astra round 4 on #411).
+    case "$flatten_sequence_result" in
+      *"does not carry this run's flatten message"*) flatten_commit="" ;;
+    esac
   else
     flatten_head="$flatten_sequence_head"
     # The head this compaction replaced, as a remote could know it: the
@@ -4145,7 +4231,10 @@ flatten_database() {
     else
       for fp_t in $fp_gone; do
         case " $flatten_proof_ignored " in
-          *" $fp_t "*) ;;
+          *" $fp_t "*)
+            excused_omission_survives "$db" "$head" "$fp_t" || \
+              flatten_gone_before_reset="$flatten_gone_before_reset $fp_t"
+            ;;
           *) flatten_gone_before_reset="$flatten_gone_before_reset $fp_t" ;;
         esac
       done
@@ -4160,7 +4249,8 @@ flatten_database() {
     # took the reset working set (our F, or a writer's -Am that got there
     # first). Commits after it, our F on top of a writer's W included, are
     # later writes, proven only as its descendants (GPT-6.2 Astra on #411).
-    elif flatten_content_proof "$db" "$flatten_pre_reset_head" "$flatten_sequence_first"; then
+    elif flatten_content_target="$flatten_sequence_first" && \
+         flatten_content_proof "$db" "$flatten_pre_reset_head" "$flatten_sequence_first"; then
       case "$flatten_content_result" in
         certified*) flatten_decision=certified ;;
         *) flatten_decision=added_only ;;

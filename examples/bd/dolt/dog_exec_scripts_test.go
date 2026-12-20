@@ -734,6 +734,21 @@ content_mode=0
 case "$mode" in
   writer_after_checkpoint|remote_writer_after_checkpoint|writer_commit_after_reset|content_schema_change|content_rows_lost|content_rows_modified) content_mode=1 ;;
 esac
+# The ignored-table scenario (ignored_committed_table_drift): the tables a
+# dolt#11131 heal force-inlined into HEAD, which the flatten's -Am then drops
+# (GC_FAKE_DOLT_IGNORED_TABLES, default wisps), and the dolt_ignore rules as
+# "pattern:ignored" (GC_FAKE_DOLT_IGNORE_RULES, default wisps:1).
+ign_tables="${GC_FAKE_DOLT_IGNORED_TABLES:-wisps}"
+ign_rules="${GC_FAKE_DOLT_IGNORE_RULES:-wisps:1}"
+if [ "$mode" = "ignored_committed_table_drift" ]; then
+  for ign_t in $ign_tables; do
+    case "$query" in
+      # "?" stands for the quoting backtick, which this raw string cannot hold.
+      *"SELECT COUNT(*) FROM "?"$ign_t"?) print_cell 10; exit 0 ;;
+      *"SELECT DOLT_HASHOF_TABLE('$ign_t')"*) print_cell "hash-$ign_t-before"; exit 0 ;;
+    esac
+  done
+fi
 case "$query" in
   *"SELECT UNIX_TIMESTAMP(NOW())"*)
     if [ "$mode" = "clock_failure" ]; then
@@ -785,11 +800,11 @@ case "$query" in
         ;;
     esac
     case "$mode" in
-      final_fence_descendant|final_fence_left|final_fence_reflog_failure)
+      final_fence_descendant|final_fence_left|final_fence_reflog_failure|two_db_defer_then_refused)
         # Read 1 is the proof after the flatten, read 2 the final fence's.
         if [ "$(bump "$state_file.reflog-reads")" -eq 2 ]; then
           case "$mode" in
-            final_fence_descendant) commit_head "$D0" ;;
+            final_fence_descendant|two_db_defer_then_refused) commit_head "$D0" ;;
             final_fence_left) move_head "$S0" ;;
             final_fence_reflog_failure)
               printf 'reflog unavailable at the final fence\n' >&2
@@ -849,7 +864,12 @@ case "$query" in
     kmsg="${kmsg%%\'*}"
     fmsg="${fmsg%%\'*}"
     set_message "$k" "$kmsg"
-    set_message "$f" "$fmsg"
+    if [ "$mode" = "flatten_message_mismatch" ]; then
+      # The hash bound at the flatten marker carries another run's message.
+      set_message "$f" "compaction: flatten history (beads 999.1)"
+    else
+      set_message "$f" "$fmsg"
+    fi
     commit_head "$k"
     if [ "$mode" != "flatten_hashes_unparseable" ]; then
       print_result hash "$k"
@@ -896,6 +916,14 @@ case "$query" in
       print_result hash "$f"
       print_result gc_compact_step flatten
     fi
+    case "$mode:$db" in
+      two_db_defer_then_refused:zed|two_db_defer_then_refused:zed/*)
+        # The second database: F is committed, then the invocation fails, so
+        # HEAD is F, neither the pre-flight head nor the base.
+        printf 'statement after the flatten failed\n' >&2
+        exit 44
+        ;;
+    esac
     exit 0
     ;;
   *"FROM dolt_log ORDER BY date DESC LIMIT 1"*)
@@ -957,6 +985,39 @@ case "$query" in
     ;;
   *"dolt_commit_ancestors"*"WHERE a.parent_hash = '"*)
     # Flatten-provenance probe: is root's child a compactor flatten commit?
+    if [ "$mode" = "watermark_owned_by_message" ]; then
+      # Evaluate the query's own message predicate against the root child's
+      # message (GC_FAKE_DOLT_ROOT_CHILD_MESSAGE): the equality literal, and
+      # the REGEXP (as a POSIX ERE, through bash's =~) or LIKE (as a glob)
+      # literal, whichever the query carries.
+      msg="${GC_FAKE_DOLT_ROOT_CHILD_MESSAGE:-}"
+      owned=0
+      eq=$(printf '%s' "$query" | sed -n "s/.*l\.message = '\([^']*\)'.*/\1/p")
+      if [ -n "$eq" ] && [ "$msg" = "$eq" ]; then
+        owned=1
+      fi
+      case "$query" in
+        *"l.message REGEXP '"*)
+          re="${query#*l.message REGEXP \'}"
+          re="${re%%\'*}"
+          if [[ "$msg" =~ $re ]]; then
+            owned=1
+          fi
+          ;;
+        *"l.message LIKE '"*)
+          like="${query#*l.message LIKE \'}"
+          like="${like%%\'*}"
+          glob="${like//%/*}"
+          glob="${glob//_/?}"
+          if [[ "$msg" == $glob ]]; then
+            owned=1
+          fi
+          ;;
+      esac
+      printf '%s\n' "$query" | grep -q "l.message" || { printf 'provenance probe without a message predicate: %s\n' "$query" >&2; exit 65; }
+      print_cell "$owned"
+      exit 0
+    fi
     case "$mode" in
       watermark_owned_history|watermark_multiple_roots)
         print_cell 1
@@ -1232,7 +1293,9 @@ case "$query" in
     case "$mode" in
       ignored_committed_table_drift)
         printf '+---+\n| p |\n+---+\n'
-        printf '| <%s 1> |\n' "$(hex_of wisps)"
+        for rule in $ign_rules; do
+          printf '| <%s %s> |\n' "$(hex_of "${rule%:*}")" "${rule##*:}"
+        done
         printf '+---+\n'
         ;;
     esac
@@ -1243,7 +1306,11 @@ case "$query" in
     # dolt#11131 heal but is still dolt_ignore'd (#3541).
     case "$mode" in
       ignored_committed_table_drift)
-        print_cell wisps
+        pats=""
+        for rule in $ign_rules; do
+          [ "${rule##*:}" = 1 ] && pats="$pats ${rule%:*}"
+        done
+        print_cells $pats
         ;;
       *)
         print_cells
@@ -1292,6 +1359,29 @@ case "$query" in
     commit_head "$I0"
     exit 0
     ;;
+  *"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = '"*)
+    # An excused omission's working-set probe: is the table still there?
+    # GC_FAKE_DOLT_WORKING_TABLE_COUNT bends the answer (default 1).
+    print_cell "${GC_FAKE_DOLT_WORKING_TABLE_COUNT:-1}"
+    exit 0
+    ;;
+  *"SELECT CONCAT('<', rows_deleted, ' ', rows_modified, '>') AS c FROM DOLT_DIFF_STAT('"*"', 'WORKING', '"*)
+    # ...and are its rows intact there against the reference commit? No row
+    # by default (unchanged); GC_FAKE_DOLT_WORKING_DIFF lists rows such as
+    # "<1 0>", separated by ";".
+    if [ "$diff_from" = "WORKING" ] || [ "$diff_to" != "WORKING" ]; then
+      printf 'working diff must compare a commit with WORKING: %s\n' "$query" >&2
+      exit 65
+    fi
+    if [ -n "${GC_FAKE_DOLT_WORKING_DIFF:-}" ]; then
+      printf '+---+\n| c |\n+---+\n'
+      printf '%s\n' "$GC_FAKE_DOLT_WORKING_DIFF" | tr ';' '\n' | while IFS= read -r v; do
+        printf '| %s |\n' "$v"
+      done
+      printf '+---+\n'
+    fi
+    exit 0
+    ;;
   *"SHOW TABLES AS OF"*|*"information_schema.tables"*)
     # ignored_table_drift models the production hq incident: "wisps" is a
     # dolt_ignore'd working-set-only table — visible in information_schema
@@ -1311,7 +1401,7 @@ case "$query" in
     # was inlined into HEAD by DOLT_ADD('--force',...)+commit, so SHOW TABLES
     # AS OF HEAD returns it too.
     if [ "$mode" = "ignored_committed_table_drift" ]; then
-      print_cells beads wisps
+      print_cells beads $ign_tables
       exit 0
     fi
     if [ "$mode" = "table_discovery_failure" ]; then
@@ -1368,7 +1458,7 @@ case "$query" in
       # The flatten commit drops the dolt_ignore'd table a force-healed store
       # inlined: -Am cannot stage it.
       ignored_committed_table_drift:compactcommit*)
-        print_cells wisps
+        print_cells $ign_tables
         ;;
       # A table committed at the pre-flight head is gone at the pre-reset head.
       dropped_before_reset:checkpointcommit*)
@@ -1471,7 +1561,7 @@ case "$query" in
           # The dropped dolt_ignore'd table lost every row it held; it is also
           # on DOLT_DIFF_SUMMARY's dropped list.
           case "$diff_to" in
-            compactcommit*) print_cells wisps ;;
+            compactcommit*) print_cells $ign_tables ;;
           esac
         elif [ "$content_mode" = 1 ]; then
           print_cells beads
@@ -3111,13 +3201,17 @@ func TestCompactScriptQuarantinesWhenRestoreCannotPutTheBranchBack(t *testing.T)
 			}
 			assertCompactMarkerHasEvidence(t, marker,
 				"flatten_preflight_head="+compactFakeHeadCommit,
-				"flatten_head="+tc.wantHead,
 				"flatten_checkpoint="+compactFakeCheckpointCommit(1),
 				"flatten_sequence_check=not run: the flatten invocation failed (rc=",
 				"and the branch could not be restored",
 				"flatten_content_check=not run",
 				"flatten_fence_check=not run",
 			)
+			// No proof ran: the HEAD the restore refused to move is printed,
+			// never recorded as a flatten head.
+			if got := compactMarkerValue(t, marker, "flatten_head"); got != "" {
+				t.Fatalf("restore quarantine marker flatten_head = %q, want empty", got)
+			}
 			state, readErr := os.ReadFile(fixture.stateFile)
 			if readErr != nil {
 				t.Fatalf("read fake dolt state: %v", readErr)
@@ -3160,6 +3254,7 @@ func TestCompactScriptRecognisesLoneCheckpointByItsExactPrefix(t *testing.T) {
 		{"checkpoint_of_this_db", "compaction: checkpoint beads 1.2", true},
 		{"prefix_without_its_space", "compaction: checkpointed something", false},
 		{"checkpoint_of_another_db", "compaction: checkpoint zed 1.2", false},
+		{"hand_written_suffix", "compaction: checkpoint beads manual import", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -6710,4 +6805,289 @@ if [ "$#" -ge 2 ] && { [ "$1" = "-vi" ] || [ "$1" = "-i" ]; } && [[ "$2" == *"$b
 fi
 exec %s "$@"
 `, shellQuote(realGrep)))
+}
+
+// runCompactIgnoredDrift runs the ignored-table scenario: tables a dolt#11131
+// heal force-inlined into HEAD, matched by dolt_ignore, which the flatten's
+// -Am drops. rules are "pattern:ignored" words, tables the inlined tables.
+func runCompactIgnoredDrift(t *testing.T, fixture compactScriptFixture, rules, tables string, extraEnv ...string) (string, error) {
+	t.Helper()
+	env := append([]string{
+		"GC_DOLT_COMPACT_THRESHOLD_COMMITS=500",
+		"GC_FAKE_DOLT_IGNORE_RULES=" + rules,
+		"GC_FAKE_DOLT_IGNORED_TABLES=" + tables,
+	}, extraEnv...)
+	return fixture.run(t, "ignored_committed_table_drift", env...)
+}
+
+// assertCompactContentQuarantine checks a content-proof quarantine: the
+// reason, the content evidence, no GC and no pending-GC marker, and the
+// quarantine record (path content).
+func assertCompactContentQuarantine(t *testing.T, fixture compactScriptFixture, out string, err error, reason, content string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("compact succeeded despite an unexplained flatten:\n%s", out)
+	}
+	if !strings.Contains(out, reason+" — quarantine and investigate before GC") {
+		t.Fatalf("output missing the quarantine line for %q:\n%s", reason, out)
+	}
+	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
+	if got := compactMarkerValue(t, marker, "reason"); got != reason {
+		t.Fatalf("quarantine reason = %q, want %q", got, reason)
+	}
+	assertCompactMarkerHasEvidence(t, marker, "flatten_sequence_check=proven", content)
+	assertCompactNoGCNoPendingGC(t, fixture)
+	assertCompactQuarantineRecord(t, fixture, "content")
+}
+
+// assertCompactIgnoredDropCertified checks that the flatten certified with
+// the named dolt_ignore'd tables excused and reached full GC.
+func assertCompactIgnoredDropCertified(t *testing.T, fixture compactScriptFixture, out string, err error, tables string) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("an excused dolt_ignore'd drop must not fail compaction: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "content=[certified; dropped dolt_ignore'd: "+tables+"] decision=certified") {
+		t.Fatalf("output missing the certified verdict excusing %s:\n%s", tables, out)
+	}
+	assertCompactReachedGCWithoutQuarantine(t, fixture)
+}
+
+// writeCompactPartialIgnoreDecodeAwk puts an awk first on the fixture's PATH
+// that, for the flatten proof's dolt_ignore decoder only (recognised by its
+// row check, the same text before and after round 4), prints the decoder's
+// first output line and exits 3: a decode that failed after it had written
+// part of its answer. Every other awk program runs the real awk. Returns the
+// file counting the decoder's calls.
+func writeCompactPartialIgnoreDecodeAwk(t *testing.T, binDir string) string {
+	t.Helper()
+	realAwk, err := exec.LookPath("awk")
+	if err != nil {
+		t.Fatalf("find awk: %v", err)
+	}
+	countFile := filepath.Join(binDir, "ignore-decode-calls")
+	writeExecutable(t, filepath.Join(binDir, "awk"), fmt.Sprintf(`#!/bin/sh
+case "$*" in
+  *%s*)
+    n=$(cat %s 2>/dev/null || echo 0)
+    printf '%%s\n' "$((n + 1))" > %s
+    out=$(%s "$@")
+    printf '%%s\n' "$out" | head -n 1
+    exit 3
+    ;;
+esac
+exec %s "$@"
+`, shellQuote("f[2] !~ /^[01]$/"), shellQuote(countFile), shellQuote(countFile), shellQuote(realAwk), shellQuote(realAwk)))
+	return countFile
+}
+
+// A dolt_ignore decode that fails after printing part of its rules excuses
+// nothing (round 4 on #411): with audit* ignored and auditlog unignored, a
+// decode cut off after its first line would read auditlog as ignored and
+// excuse its loss. The flatten quarantines on the plain omission.
+func TestCompactScriptPartialIgnoreDecodeExcusesNothing(t *testing.T) {
+	fixture := newCompactScriptFixture(t)
+	countFile := writeCompactPartialIgnoreDecodeAwk(t, fixture.binDir)
+	out, err := runCompactIgnoredDrift(t, fixture, "audit*:1 auditlog:0", "auditlog")
+	assertCompactContentQuarantine(t, fixture, out, err,
+		"post-flatten content differs from the pre-reset head",
+		"flatten_content_check=unexplained: auditlog (missing from the flatten commit)")
+	if calls, readErr := os.ReadFile(countFile); readErr != nil || strings.TrimSpace(string(calls)) != "1" {
+		t.Fatalf("the dolt_ignore decoder should have run once, cut off; calls = %q (err %v)", calls, readErr)
+	}
+}
+
+// An omitted dolt_ignore'd table is excused only while its rows survive in
+// the working set (round 4 on #411): the table must still be there and
+// DOLT_DIFF_STAT(P, 'WORKING', table) must show no deleted or modified row.
+func TestCompactScriptExcusedOmissionNeedsTheTableIntactInTheWorkingSet(t *testing.T) {
+	const notIntact = "flatten_content_check=unexplained: wisps (missing from the flatten commit and not intact in the working set)"
+	cases := []struct {
+		name string
+		env  []string
+		ok   bool
+	}{
+		{"intact", nil, true},
+		{"intact_with_a_zero_row", []string{"GC_FAKE_DOLT_WORKING_DIFF=<0 0>"}, true},
+		{"two_zero_rows", []string{"GC_FAKE_DOLT_WORKING_DIFF=<0 0>;<0 0>"}, false},
+		{"gone_from_the_working_set", []string{"GC_FAKE_DOLT_WORKING_TABLE_COUNT=0"}, false},
+		{"row_deleted_in_the_working_set", []string{"GC_FAKE_DOLT_WORKING_DIFF=<1 0>"}, false},
+		{"row_modified_in_the_working_set", []string{"GC_FAKE_DOLT_WORKING_DIFF=<0 1>"}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newCompactScriptFixture(t)
+			out, err := runCompactIgnoredDrift(t, fixture, "wisps:1", "wisps", tc.env...)
+			if tc.ok {
+				assertCompactIgnoredDropCertified(t, fixture, out, err, "wisps")
+			} else {
+				assertCompactContentQuarantine(t, fixture, out, err, "post-flatten content differs from the pre-reset head", notIntact)
+			}
+			log := readCompactDoltLog(t, fixture)
+			if !strings.Contains(log, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'wisps'") {
+				t.Fatalf("the excuse must probe the working set for the table:\n%s", log)
+			}
+			if tc.name != "gone_from_the_working_set" &&
+				!strings.Contains(log, "DOLT_DIFF_STAT('"+compactFakeCheckpointCommit(1)+"', 'WORKING', 'wisps')") {
+				t.Fatalf("the excuse must compare the table in the working set with P:\n%s", log)
+			}
+		})
+	}
+}
+
+// Pattern and verdict marks can no longer collide with a literal pattern
+// (round 4 on #411): an ignore pattern spelled BAD excuses the table BAD, and
+// an unignore pattern spelled BAD that matches nothing leaves an unrelated
+// exact ignore in force.
+func TestCompactScriptIgnorePatternsSpelledBADAreReadAsPatterns(t *testing.T) {
+	cases := []struct {
+		name   string
+		rules  string
+		tables string
+	}{
+		{"ignore_pattern_BAD", "BAD:1", "BAD"},
+		{"unignore_pattern_BAD_beside_an_exact_ignore", "BAD:0 wisps:1", "wisps"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newCompactScriptFixture(t)
+			out, err := runCompactIgnoredDrift(t, fixture, tc.rules, tc.tables)
+			assertCompactIgnoredDropCertified(t, fixture, out, err, tc.tables)
+		})
+	}
+}
+
+// Two databases in one run: beads certifies and defers on a descendant at
+// the final fence; zed's flatten invocation then fails after F and its
+// restore refuses (HEAD is F). zed's quarantine must carry none of beads'
+// proof: content target, descendants and flatten head stay unknown, and its
+// marker records no flatten head (round 4 on #411).
+func TestCompactScriptRestoreQuarantineCarriesNoEvidenceFromAnEarlierDatabase(t *testing.T) {
+	fixture := newCompactScriptFixture(t)
+	if err := os.MkdirAll(filepath.Join(fixture.dataDir, "zed", ".dolt"), 0o755); err != nil {
+		t.Fatalf("mkdir second dolt db: %v", err)
+	}
+	out, err := fixture.run(t, "two_db_defer_then_refused", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	if err == nil {
+		t.Fatalf("compact succeeded despite the second database's failed flatten:\n%s", out)
+	}
+	if !strings.Contains(out, "db=beads flatten proof:") || !strings.Contains(out, "1 commit(s) on top of it, all its descendants") ||
+		!strings.Contains(out, "db=zed flatten failed rc=44") || !strings.Contains(out, "statement after the flatten failed") {
+		t.Fatalf("output missing beads' final-fence defer or zed's failed flatten:\n%s", out)
+	}
+	var beadsDefer, zedQuarantine *compactDecisionRecord
+	records := readCompactDecisionRecords(t, fixture.cityPath)
+	for i := range records {
+		r := &records[i]
+		switch {
+		case r.DB == "beads" && r.Kind == "defer":
+			beadsDefer = r
+		case r.DB == "zed" && r.Kind == "quarantine":
+			zedQuarantine = r
+		}
+	}
+	if beadsDefer == nil || zedQuarantine == nil {
+		t.Fatalf("want a beads defer record and a zed quarantine record, got %+v", records)
+	}
+	// The values zed could inherit are really there on beads' record.
+	if beadsDefer.DescendantsAfter != "1" || beadsDefer.ContentTarget != compactFakeFlattenCommit(1) || beadsDefer.FlattenHead != compactFakeFlattenCommit(1) {
+		t.Fatalf("beads defer record should carry its own proof (after 1, target and head F1): %+v", *beadsDefer)
+	}
+	if zedQuarantine.Path != "restore" || zedQuarantine.DescendantsAfter != "unknown" || zedQuarantine.ContentTarget != "unknown" ||
+		zedQuarantine.FlattenHead != "unknown" || zedQuarantine.Checkpoint != compactFakeCheckpointCommit(2) {
+		t.Fatalf("zed restore quarantine record should carry only its own checkpoint, everything else unknown: %+v", *zedQuarantine)
+	}
+	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "zed")
+	if got := compactMarkerValue(t, marker, "reason"); got != compactRestoreQuarantineReason {
+		t.Fatalf("zed quarantine reason = %q, want %q", got, compactRestoreQuarantineReason)
+	}
+	for key, want := range map[string]string{
+		"flatten_head":                  "",
+		"flatten_pre_reset_head_proven": "",
+		"flatten_checkpoint":            compactFakeCheckpointCommit(2),
+		"flatten_content_check":         "not run",
+		"flatten_fence_check":           "not run",
+	} {
+		if got := compactMarkerValue(t, marker, key); got != want {
+			t.Fatalf("zed marker %s = %q, want %q", key, got, want)
+		}
+	}
+	var zedEvents []string
+	for _, line := range compactGCLogLinesWithPrefix(readCompactGCLog(t, fixture), "gc event emit dolt.compact.decision.quarantine ") {
+		if strings.Contains(line, " db=zed ") {
+			zedEvents = append(zedEvents, line)
+		}
+	}
+	if len(zedEvents) != 1 || !strings.Contains(zedEvents[0], " flatten_head=unknown ") ||
+		!strings.Contains(zedEvents[0], " content_target=unknown descendants_after=unknown ") {
+		t.Fatalf("want one zed quarantine decision event with everything unknown, got %q", zedEvents)
+	}
+}
+
+// A hash bound at the flatten marker whose reflog entry carries another
+// run's flatten message is not this run's F: the sequence is unproven, and
+// the record says no flatten commit was parsed and names no flatten head
+// (round 4 on #411).
+func TestCompactScriptRejectedFlattenCandidateIsNotRecordedAsParsed(t *testing.T) {
+	fixture := newCompactScriptFixture(t)
+	out, err := fixture.run(t, "flatten_message_mismatch", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	if err == nil {
+		t.Fatalf("compact succeeded despite a flatten commit without this run's message:\n%s", out)
+	}
+	wantSeq := "unproven: the flatten commit " + compactFakeFlattenCommit(1) + " does not carry this run's flatten message"
+	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
+	if got := compactMarkerValue(t, marker, "reason"); got != "post-flatten sequence unproven" {
+		t.Fatalf("quarantine reason = %q, want post-flatten sequence unproven", got)
+	}
+	if got := compactMarkerValue(t, marker, "flatten_sequence_check"); got != wantSeq {
+		t.Fatalf("marker sequence check = %q, want %q", got, wantSeq)
+	}
+	if got := compactMarkerValue(t, marker, "flatten_head"); got != "" {
+		t.Fatalf("an unproven sequence must leave the marker's flatten head empty, got %q", got)
+	}
+	assertCompactNoGCNoPendingGC(t, fixture)
+	assertCompactQuarantineRecord(t, fixture, "sequence")
+	r := readCompactDecisionRecords(t, fixture.cityPath)[0]
+	if r.FlattenCommitParsed == nil || *r.FlattenCommitParsed || r.FlattenHead != "unknown" || r.Checkpoint != compactFakeCheckpointCommit(1) {
+		t.Fatalf("record should name the checkpoint but no parsed flatten commit and no flatten head: %+v (parsed %v)", r, r.FlattenCommitParsed)
+	}
+}
+
+// The owned-history probe counts only a root child whose message the
+// compactor generates: the legacy exact message, or the message with its run
+// token "(<db> <pid>.<epoch>)" in exactly that grammar (round 4 on #411). The
+// fake dolt evaluates the predicate from the query's own text (its equality
+// literal, and its REGEXP literal as a POSIX ERE), so this exercises the
+// pattern run.sh sends.
+func TestCompactScriptOwnedHistoryRequiresTheGeneratedFlattenMessage(t *testing.T) {
+	cases := []struct {
+		name    string
+		message string
+		owned   bool
+	}{
+		{"legacy_exact_message", "compaction: flatten history", true},
+		{"run_token_message", "compaction: flatten history (audit_log 12.34)", true},
+		{"unclosed_hand_written_message", "compaction: flatten history (manual import", false},
+		{"hand_written_parenthesised_message", "compaction: flatten history (manual import)", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newCompactScriptFixture(t)
+			setCompactWatermark(t, fixture, "")
+			out, err := fixture.run(t, "watermark_owned_by_message",
+				"GC_DOLT_COMPACT_THRESHOLD_COMMITS=500", "GC_DOLT_COMPACT_DRY_RUN=1",
+				"GC_FAKE_DOLT_ROOT_CHILD_MESSAGE="+tc.message)
+			if err != nil {
+				t.Fatalf("dry run failed: %v\n%s", err, out)
+			}
+			owned := strings.Contains(out, "would set gc-compact-base="+compactFakeRootCommit+": history already flattened by this compactor")
+			protected := strings.Contains(out, ": history not grown by this compactor")
+			if owned != tc.owned || protected == tc.owned {
+				t.Fatalf("root child message %q: owned = %v, protected = %v, want owned %v:\n%s", tc.message, owned, protected, tc.owned, out)
+			}
+			if log := readCompactDoltLog(t, fixture); !strings.Contains(log, "l.message REGEXP '^compaction: flatten history [(][A-Za-z0-9_-]+ [0-9]+[.][0-9]+[)]$'") {
+				t.Fatalf("the provenance probe should carry the run-token REGEXP:\n%s", log)
+			}
+		})
+	}
 }

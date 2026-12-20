@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Real-Dolt regressions for #5958: the scheduled compactor must never flatten
@@ -439,5 +440,62 @@ func TestCompactHistoryRealDoltPastDatedCommitDoesNotHideRoot(t *testing.T) {
 	}
 	if rows := c.cell("SELECT COUNT(*) FROM beads"); rows != "36" {
 		t.Fatalf("rows = %s, want 36", rows)
+	}
+}
+
+// Only a message this compactor generates marks history as already
+// flattened: the legacy exact message, or the message with its run token in
+// exactly the generated grammar. A hand-written root child that merely
+// starts the same way does not, and its history stays protected (GPT-6.2
+// Astra round 4 on #411).
+func TestCompactHistoryRealDoltOnlyGeneratedFlattenMessagesMarkOwnedHistory(t *testing.T) {
+	for _, tc := range []struct {
+		message string
+		owned   bool
+	}{
+		{"compaction: flatten history (manual import", false},
+		{"compaction: flatten history (manual import)", false},
+		{"compaction: flatten history (beads 12.34)", true},
+		{"compaction: flatten history (audit_log 12.34)", true},
+	} {
+		t.Run(tc.message, func(t *testing.T) {
+			c := newHistoryProtectionCity(t)
+			seedTeamHistory(t, c.dolt, c.dbDir(), 0)
+			c.start()
+			root := c.rootCommit()
+			c.addCommits(1, 5)
+			c.sql(fmt.Sprintf("CALL DOLT_RESET('--soft', '%s'); CALL DOLT_COMMIT('-Am', '%s');", root, tc.message))
+			c.addCommits(100, historyProtectionThreshold+10)
+			out := c.compact()
+			stampedRoot := strings.Contains(out, "set gc-compact-base="+root+": history already flattened by this compactor")
+			if stampedRoot != tc.owned {
+				t.Fatalf("root child %q: stamped at root = %v, want %v\n%s", tc.message, stampedRoot, tc.owned, out)
+			}
+			if !tc.owned && c.tag() == root {
+				t.Fatalf("root child %q: the watermark is at root; its history is not protected\n%s", tc.message, out)
+			}
+		})
+	}
+}
+
+// First sight with a zero threshold flattens onto a watermark equal to the
+// pre-flight head itself: the reflog then holds H, K, H (the reset), F. The
+// anchor is H's entry before K, so the reset is not read as a return to H
+// and the run does not quarantine (GPT-6.2 Astra round 4 on #411).
+func TestCompactHistoryRealDoltZeroThresholdOnTheWatermarkDoesNotQuarantine(t *testing.T) {
+	c := newHistoryProtectionCity(t)
+	seedTeamHistory(t, c.dolt, c.dbDir(), 0)
+	c.start()
+	c.compact()
+	if c.tag() == "" {
+		t.Fatalf("first sight did not stamp the watermark")
+	}
+	time.Sleep(1100 * time.Millisecond)
+	out, err := c.compactCommand("GC_DOLT_COMPACT_THRESHOLD_COMMITS=0")
+	if strings.Contains(out, "quarantine") {
+		t.Fatalf("a zero-threshold run on the watermark quarantined: %v\n%s", err, out)
+	}
+	if err != nil {
+		t.Fatalf("compact failed: %v\n%s", err, out)
 	}
 }

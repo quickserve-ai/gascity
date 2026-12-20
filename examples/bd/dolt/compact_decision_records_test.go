@@ -226,7 +226,8 @@ func assertCompactRestoreRecord(t *testing.T, fixture compactScriptFixture, want
 	}
 	if wantRecords == 2 {
 		q := records[1]
-		if q.Kind != "quarantine" || q.Path != "restore" || q.Outcome != "quarantined" || q.PreflightHead != compactFakeHeadCommit {
+		if q.Kind != "quarantine" || q.Path != "restore" || q.Outcome != "quarantined" || q.PreflightHead != compactFakeHeadCommit ||
+			q.FlattenHead != "unknown" || q.ContentTarget != "unknown" || q.DescendantsAfter != "unknown" {
 			t.Fatalf("a restore that could not put the branch back should be followed by a restore quarantine record, got %+v", q)
 		}
 	}

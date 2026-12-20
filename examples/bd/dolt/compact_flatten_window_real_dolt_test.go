@@ -836,8 +836,8 @@ func TestCompactScriptRealDoltIgnoredTableExceptionNeedsAnExactIgnore(t *testing
 	realDolt := realDoltForFlattenWindow(t)
 	const table = "CREATE TABLE auditlog (id int primary key); INSERT INTO auditlog VALUES (1), (2); "
 	for _, tc := range []struct {
-		name, seed, inFlatten string
-		lost                  bool
+		name, seed, inFlatten, want string
+		lost, keepsRows             bool
 	}{
 		{
 			name:      "pattern with an internal space",
@@ -850,6 +850,19 @@ func TestCompactScriptRealDoltIgnoredTableExceptionNeedsAnExactIgnore(t *testing
 			seed:      table + "INSERT INTO dolt_ignore VALUES ('audit*', true), ('auditlog', false); CALL DOLT_COMMIT('-Am', 'seed auditlog, unignored');",
 			inFlatten: "DROP TABLE auditlog;",
 			lost:      true,
+		},
+		{
+			// Dropping a tracked, exactly ignored table from the working set
+			// between K and the reset: Dolt 2.2.4's -A does not commit the drop
+			// of an ignored table, so F still holds it and nothing committed is
+			// lost (measured on a scratch repo, 2026-12-20). If a Dolt version
+			// ever committed that drop, the proof would excuse the omission
+			// only with the table intact in the working set (GPT-6.2 Astra
+			// round 4 on #411; the stub tests cover that branch).
+			name:      "exact ignore, table dropped from the working set before the flatten",
+			seed:      "INSERT INTO dolt_ignore VALUES ('auditlog', true); CALL DOLT_COMMIT('-Am', 'ignore auditlog'); CREATE TABLE auditlog (id int primary key); INSERT INTO auditlog VALUES (1), (2); CALL DOLT_ADD('--force', 'auditlog'); CALL DOLT_COMMIT('-m', 'force-add auditlog');",
+			inFlatten: "DROP TABLE auditlog;",
+			keepsRows: true,
 		},
 		{
 			// Force-added after the ignore rule, so the table is tracked at the
@@ -876,13 +889,22 @@ func TestCompactScriptRealDoltIgnoredTableExceptionNeedsAnExactIgnore(t *testing
 				assertShimSideSQLRan(t, shimDir, "inside.done", out)
 			}
 			if tc.lost {
-				assertFlattenQuarantined(t, cityPath, out, err, flattenUnexplained, "flatten_content_check", "auditlog (missing from the flatten commit)")
+				want := tc.want
+				if want == "" {
+					want = "auditlog (missing from the flatten commit)"
+				}
+				assertFlattenQuarantined(t, cityPath, out, err, flattenUnexplained, "flatten_content_check", want)
 				return
 			}
 			// Dolt 2.2.4 keeps a force-added table through both -A commits, so
 			// nothing is lost here: the control shows the stricter rule
 			// quarantines nothing a healthy flatten of an ignored table needs.
 			assertFlattenCertified(t, cityPath, out, err)
+			if tc.keepsRows {
+				if rows := doltServerQueryForCompactTest(t, realDolt, port, "SELECT COUNT(*) FROM auditlog AS OF 'HEAD'"); len(rows) != 1 || rows[0] != "2" {
+					t.Fatalf("the flatten commit should still hold auditlog's two rows: %q\n%s", rows, out)
+				}
+			}
 		})
 	}
 }
