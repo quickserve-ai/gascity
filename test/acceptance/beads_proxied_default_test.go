@@ -727,11 +727,14 @@ func doctorRunAllowingSchedulerLag(t *testing.T, label string, env *helpers.Env,
 					label, r.Message, strings.Join(r.Details, "; "))
 			}
 		}
-		if pending := neverFiredOrders(report); len(pending) > 0 {
-			awaitFirstFirings(t, run, label, pending)
-		}
+		// One deadline, from the tolerated read, for everything it put off.
+		ctx, cancel := context.WithTimeout(context.Background(), schedulerColdStart)
+		defer cancel()
 		for _, bead := range repeatDispatchBeads(report) {
-			awaitDispatchEnd(t, env, dir, label, bead)
+			awaitDispatchEnd(ctx, t, env, dir, label, bead)
+		}
+		if pending := neverFiredOrders(report); len(pending) > 0 {
+			awaitFirstFirings(ctx, t, run, label, pending)
 		}
 	}
 	return report, out
@@ -761,7 +764,7 @@ func neverFiredOrders(report doctorReport) []string {
 // scheduler runs, not that this order was merely waiting its turn. It re-reads
 // `gc doctor --json` until a read that judged every order no longer reports a
 // named order as never fired, and fails the test if that has not happened
-// within schedulerColdStart of the tolerated read (so up to ~6.5m from
+// before ctx ends, schedulerColdStart after the tolerated read (so up to ~6.5m from
 // controller start): an order that long unfired was skipped, not late. Each
 // poll is a `gc doctor` run, so it also counts in any bd-call tally taken
 // around this helper.
@@ -769,10 +772,8 @@ func neverFiredOrders(report doctorReport) []string {
 // `gc doctor` is a black-box boundary with no completion signal for an order's
 // first firing, so this polls it (TESTING.md: a context-aware ticker, failing
 // with the last observed state). Boundary owner: this helper.
-func awaitFirstFirings(t *testing.T, run func() (string, error), label string, orders []string) {
+func awaitFirstFirings(ctx context.Context, t *testing.T, run func() (string, error), label string, orders []string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), schedulerColdStart)
-	defer cancel()
 	tick := time.NewTicker(15 * time.Second)
 	defer tick.Stop()
 	for {
@@ -812,18 +813,17 @@ func repeatDispatchBeads(report doctorReport) []string {
 
 // awaitDispatchEnd turns a tolerated repeat dispatch into a deferred assertion:
 // the dispatcher closes an order's tracking bead when the run ends, so the bead
-// must read closed within schedulerColdStart. One that does not is a stuck
-// dispatch or a failed close, not scheduler lag. Like awaitFirstFirings it polls
-// a black-box boundary. Boundary owner: this helper.
-func awaitDispatchEnd(t *testing.T, env *helpers.Env, dir, label, bead string) {
+// must read closed before ctx ends, schedulerColdStart after the tolerated read.
+// One that does not is a stuck dispatch or a failed close, not scheduler lag.
+// Like awaitFirstFirings it polls a black-box boundary, and a hung gc is the
+// test timeout's to end. Boundary owner: this helper.
+func awaitDispatchEnd(ctx context.Context, t *testing.T, env *helpers.Env, dir, label, bead string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), schedulerColdStart)
-	defer cancel()
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
 	for {
 		stdout, stderr, err := helpers.RunGCStreams(env, dir, "bd", "show", bead, "--json")
-		if err == nil && beadShownClosed(stdout, bead) {
+		if err == nil && ctx.Err() == nil && beadShownClosed(stdout, bead) {
 			t.Logf("on %s: the dispatch tracked by %s ended after the tolerated doctor read", label, bead)
 			return
 		}
