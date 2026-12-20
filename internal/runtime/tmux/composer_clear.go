@@ -507,20 +507,36 @@ func (t *Tmux) leaveShellMode(session, target string, st shellBox, mayType func(
 		_, err := t.run(append([]string{"send-keys", "-t", paneTarget(target)}, keys...)...)
 		return err
 	}
-	// settle waits for the box to change from before and returns the new read.
+	// row is where the live shell box last opened. The box is drawn from the
+	// bottom, so emptying a multi-row draft moves it; it is followed on every
+	// read that shows it. A read that shows a prompt box anywhere else, or no
+	// framed box at all, says nothing about the live box: one frame of a
+	// redraw can show it with no frame, and a framed box above it is an older
+	// one in scrollback (ga-ty5vno review rounds 3 and 4). Such reads are
+	// waited out, never taken as "left shell mode".
+	row := st.row
+	promptAtRow := func(b shellBox) bool {
+		box, ok := readComposerBox(b.undimmed, DefaultReadyPromptPrefix)
+		return !b.shell && ok && !box.shell && box.row == row
+	}
+	// settle waits for a read that shows the live box (in shell mode, or a
+	// prompt box on its row) and differs from before; on timeout it returns
+	// before unchanged, which counts as a stalled press.
 	settle := func(before shellBox) (shellBox, error) {
-		next := before
 		for waited := time.Duration(0); waited < inputRedrawWait; waited += inputRedrawPoll {
 			time.Sleep(inputRedrawPoll)
-			var err error
-			if next, err = t.readShellBox(target); err != nil {
+			next, err := t.readShellBox(target)
+			if err != nil {
 				return shellBox{}, err
 			}
+			if !next.shell && !promptAtRow(next) {
+				continue
+			}
 			if next.shell != before.shell || next.text != before.text {
-				break
+				return next, nil
 			}
 		}
-		return next, nil
+		return before, nil
 	}
 	stalled := 0
 	for presses := 0; st.shell && (presses == 0 || st.text != ""); presses++ {
@@ -541,38 +557,25 @@ func (t *Tmux) leaveShellMode(session, target string, st shellBox, mayType func(
 			stalled = 0
 		}
 		st = next
+		if st.shell {
+			row = st.row
+		}
 	}
-	// row is where the emptied box opens, read just before the Backspace:
-	// the box is drawn from the bottom, so clearing a multi-row draft moved
-	// it. -1 (the box left shell mode while being emptied) accepts any row.
-	row := -1
 	if st.shell {
-		row = st.row
 		if err := key(shellModeExitKey); err != nil {
 			return err
 		}
 	}
-	// The live box must read as a prompt box, not in shell mode, on two
-	// reads in a row: one frame of a redraw can show neither box nor marker
-	// (ga-ty5vno review round 2).
+	// The live box must read as a prompt box on row, not in shell mode, on
+	// two reads in a row.
 	confirmed := 0
 	var lastErr error
 	for waited := time.Duration(0); ; waited += inputRedrawPoll {
 		next, err := t.readShellBox(target)
 		lastErr = err
-		if err == nil && !next.shell {
-			// The prompt box must open on the row the shell box opened on:
-			// Backspace does not move the box, and a framed prompt anywhere
-			// else is an older one in scrollback, read while the live box is
-			// mid-redraw (ga-ty5vno review round 3). Output that scrolls the
-			// pane in the meantime fails this, and the nudge defers and is
-			// tried again.
-			if box, ok := readComposerBox(next.undimmed, DefaultReadyPromptPrefix); ok && !box.shell && (row < 0 || box.row == row) {
-				if confirmed++; confirmed >= 2 {
-					return nil
-				}
-			} else {
-				confirmed = 0
+		if err == nil && promptAtRow(next) {
+			if confirmed++; confirmed >= 2 {
+				return nil
 			}
 		} else {
 			confirmed = 0

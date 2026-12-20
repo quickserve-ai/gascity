@@ -168,7 +168,10 @@ type fakeClaudePane struct {
 	// capture after a Backspace, the way one frame of a redraw can show the
 	// live box with no frame (ga-ty5vno review round 3).
 	frameHiddenAfterBSpace bool
-	frameHidden            bool
+	// frameHiddenAfterClear does the same after the first Ctrl-K: the live
+	// box loses its frame while it is being emptied (review round 4).
+	frameHiddenAfterClear bool
+	frameHidden           bool
 
 	// shell puts the input box in shell mode, as a person typing "!" does
 	// (ga-ty5vno): the box opens with shellModeLine instead of the prompt
@@ -461,6 +464,9 @@ func (f *fakeClaudePane) sendKeys(args []string) {
 			f.ctrlU()
 		case "C-k":
 			f.ctrlK()
+			if f.frameHiddenAfterClear {
+				f.frameHidden = true
+			}
 		case "C-c":
 			if f.draft == "" {
 				f.exitArmed = true
@@ -1036,6 +1042,23 @@ func TestShellModeExitIsNotConfirmedByAnOlderBoxInScrollback(t *testing.T) {
 	assertDeferred(t, err, NudgeDeferReasonShellMode)
 	if len(pane.literals) != 0 || len(pane.shellRan) != 0 {
 		t.Fatalf("typed %q, ran %q; want nothing", pane.literals, pane.shellRan)
+	}
+}
+
+// The live box loses its frame while being emptied, and an older framed
+// prompt box sits in scrollback: that read is not "left shell mode", so no
+// text is typed (review round 4).
+func TestShellModeFramelessReadWhileEmptyingIsNotAnExit(t *testing.T) {
+	pane := newFakeClaudePane("ls -la")
+	pane.shell, pane.frameHiddenAfterClear = true, true
+	rule := strings.Repeat("─", 80)
+	pane.header = append(pane.header, rule, "❯ ", rule, "⏺ later output")
+	tm := newFakeClaudeTmux(pane)
+
+	err := tm.NudgeSession(pane.sessionName, "ga-ty5vno probe")
+	assertDeferred(t, err, NudgeDeferReasonShellMode)
+	if len(pane.literals) != 0 || len(pane.shellRan) != 0 || len(pane.submitted) != 0 {
+		t.Fatalf("typed %q, ran %q, submitted %q; want nothing", pane.literals, pane.shellRan, pane.submitted)
 	}
 }
 
