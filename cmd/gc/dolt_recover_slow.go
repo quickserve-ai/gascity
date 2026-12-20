@@ -285,10 +285,20 @@ func recordManagedDoltRecoverDecision(cityPath string, d managedDoltRecoverDecis
 	}
 	defer f.Close() //nolint:errcheck // the write error below is the one that matters
 	// A write cut short (a full disk) leaves a line with no newline; start on a
-	// fresh line so this decision does not join it.
-	if info, err := f.Stat(); err == nil && info.Size() > 0 {
+	// fresh line so this decision does not join it. A tail that cannot be read
+	// drops the record rather than risk joining a damaged line.
+	info, err := f.Stat()
+	if err != nil {
+		managedDoltCleanupLogf("recovery decision %s not recorded: stat: %v", d.Decision, err)
+		return
+	}
+	if info.Size() > 0 {
 		last := make([]byte, 1)
-		if _, err := f.ReadAt(last, info.Size()-1); err == nil && last[0] != '\n' {
+		if _, err := f.ReadAt(last, info.Size()-1); err != nil {
+			managedDoltCleanupLogf("recovery decision %s not recorded: read tail: %v", d.Decision, err)
+			return
+		}
+		if last[0] != '\n' {
 			line = append([]byte{'\n'}, line...)
 		}
 	}
