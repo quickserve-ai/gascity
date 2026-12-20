@@ -420,6 +420,7 @@ func TestSnapshotIdleHumanPrompts(t *testing.T) {
 		{name: "detached question", screen: questionDialogFixture},
 		{name: "detached approval", screen: approvalPromptFixture, wantApproval: true},
 		{name: "human draft", screen: humanDraftFixture, attached: true},
+		{name: "shell-mode draft below an echoed prompt", screen: "❯ an old prompt\n" + composerFixture(shellModeLine+"ls -la"), attached: true},
 		// Unsent text on a DETACHED pane is not a human's draft to the
 		// lifecycle paths: on such a pane it is far more often gc's own
 		// (a dropped-Enter nudge, a cut paste), nothing could clear it, and
@@ -908,6 +909,31 @@ func composerFixture(body string) string {
 		"  cherub@mac /repo (main)\n  -- INSERT -- ⏵⏵ bypass permissions on (shift+tab to cycle)"
 }
 
+// shellModeLine opens Claude's composer in shell mode: "!" and a no-break
+// space (pane bytes 21 c2 a0, captured from a scratch v2.1.353 on 2026-12-19).
+const shellModeLine = "!\u00a0"
+
+// TestNudgeSessionNeverTypesIntoShellMode (ga-o96ljt): text typed into an
+// empty shell-mode composer would be submitted as a command, so the nudge
+// types nothing. It is named shell_mode: nobody has written a draft.
+func TestNudgeSessionNeverTypesIntoShellMode(t *testing.T) {
+	for name, screen := range map[string]string{
+		"no earlier prompt on screen": composerFixture(shellModeLine),
+		"an earlier prompt above it":  "❯ an old prompt\n" + composerFixture(shellModeLine),
+		"an indented marker":          composerFixture(" " + shellModeLine),
+	} {
+		t.Run(name, func(t *testing.T) {
+			fe := &panePromptExecutor{screen: screen, attached: true}
+			tm, session := newGuardTestTmux(fe)
+			err := tm.NudgeSession(session, guardTestNudge)
+			if keys := fe.keyCalls(); len(keys) != 0 {
+				t.Fatalf("NudgeSession typed into shell mode: %q", keys)
+			}
+			assertDeferred(t, err, NudgeDeferReasonShellMode)
+		})
+	}
+}
+
 // TestNudgeSessionDefersOnEveryShapeOfHumanDraft: the draft is the whole
 // composer box, not its first line. A draft whose prompt line is empty and
 // whose text is on the next line, and a draft that begins "1." (which the
@@ -917,6 +943,9 @@ func TestNudgeSessionDefersOnEveryShapeOfHumanDraft(t *testing.T) {
 		"text on a continuation line": composerFixture("❯ \n  and then I thought"),
 		"wrapped over two lines":      composerFixture("❯ first half of a long\n  second half"),
 		"starts like a list item":     composerFixture("❯ 1. rename the column"),
+		"shell mode":                  composerFixture(shellModeLine + "ls -la"),
+		"shell mode, wrapped":         composerFixture(shellModeLine + "echo first half\n  second half"),
+		"a # note":                    composerFixture("❯\u00a0# remember this"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			fe := &panePromptExecutor{screen: screen, attached: true}
@@ -954,6 +983,9 @@ func TestComposerHoldsHumanDraftOnlyInsideTheBox(t *testing.T) {
 		{name: "boxed empty", screen: idleComposerFixture},
 		{name: "no box, echoed prompt", screen: noBoxScrollbackFixture, notFoundText: true},
 		{name: "no box, nothing prompt-like", screen: "⏺ Done."},
+		{name: "boxed shell mode with text", screen: composerFixture(shellModeLine + "ls"), draft: true},
+		{name: "boxed shell mode, empty", screen: "❯ an old prompt\n" + composerFixture(shellModeLine)},
+		{name: "printed line between two rules", screen: "❯ an old prompt\n" + composerFixture("! not a composer"), notFoundText: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			lines := strings.Split(tt.screen, "\n")

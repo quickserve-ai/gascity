@@ -4792,7 +4792,7 @@ func (t *Tmux) dismissModelSwitchModalIfPresentCtx(ctx context.Context, session 
 	composerIdx, _ := lastComposerLine(lines, t.resolveIdlePromptPrefix(session))
 	live := strings.Join(lines[composerIdx+1:], "\n")
 	switch t.classifyPaneLines(session, target, lines, true) {
-	case NudgeDeferReasonQuestionDialog, NudgeDeferReasonApprovalPrompt, NudgeDeferReasonHumanDraft, NudgeDeferReasonConfirmDialog, NudgeDeferReasonComposerNotFound:
+	case NudgeDeferReasonQuestionDialog, NudgeDeferReasonApprovalPrompt, NudgeDeferReasonHumanDraft, NudgeDeferReasonConfirmDialog, NudgeDeferReasonComposerNotFound, NudgeDeferReasonShellMode:
 		return
 	}
 	_, _ = dismissModelSwitchModal(live,
