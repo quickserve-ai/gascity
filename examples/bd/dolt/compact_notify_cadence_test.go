@@ -60,7 +60,7 @@ func TestCompactScriptStalePendingPushMarkerDoesNotRemailEveryCycle(t *testing.T
 // (an unchanged reason within the backstop window still dedups).
 func TestCompactScriptQuarantineRenotifiesAfterBackstopElapses(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
-	firstOut, err := fixture.run(t, "row_count_decreases", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	firstOut, err := fixture.run(t, "content_rows_lost", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
 	if err == nil {
 		t.Fatalf("first compact succeeded despite row-count decrease:\n%s", firstOut)
 	}
@@ -90,7 +90,7 @@ func TestCompactScriptQuarantineRenotifiesAfterBackstopElapses(t *testing.T) {
 	if len(mailLines) != 2 {
 		t.Fatalf("quarantine must re-notify once the renotify backstop elapses, want 2 mails, got %d\nlog:\n%s", len(mailLines), log)
 	}
-	if !strings.Contains(mailLines[1], "reason=post-flatten row count decreased") {
+	if !strings.Contains(mailLines[1], "reason=post-flatten content differs from the pre-reset head") {
 		t.Fatalf("backstop re-notify should still carry the original, unchanged reason\nline:\n%s\nlog:\n%s", mailLines[1], log)
 	}
 	if !strings.Contains(mailLines[1], "seen=") {
