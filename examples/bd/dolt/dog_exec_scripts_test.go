@@ -1881,9 +1881,10 @@ func TestCompactScriptRefspecOptionShapedOverrideFails(t *testing.T) {
 }
 
 // An active branch that does not resolve still falls back to main for the
-// remote, with a warning. Since ga-xluyfg.2 the flatten proof reads the
-// branch's reflog by that same name, so an unreadable active branch leaves
-// the sequence unproven: the flatten quarantines and nothing is pushed.
+// remote, with a warning. The flatten resets that branch and its in-progress
+// marker names it (ga-xluyfg.3), so an unreadable active branch refuses the
+// flatten before its checkpoint: nothing is flattened, quarantined or pushed.
+// (Before ga-xluyfg.3 it flattened and then quarantined as unproven.)
 func TestCompactScriptWarnsWhenActiveBranchFallbacksToMain(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
 	out, err := fixture.run(t, "remote_invalid_active_branch", "GC_DOLT_COMPACT_ALLOW_FEDERATED=1", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
@@ -1891,19 +1892,21 @@ func TestCompactScriptWarnsWhenActiveBranchFallbacksToMain(t *testing.T) {
 		t.Fatalf("output missing active-branch fallback warning:\n%s", out)
 	}
 	if err == nil {
-		t.Fatalf("an unreadable active branch must leave the flatten unproven:\n%s", out)
+		t.Fatalf("an unreadable active branch must refuse the flatten:\n%s", out)
+	}
+	if !strings.Contains(out, "active branch could not be read for the in-progress marker — refusing flatten") {
+		t.Fatalf("the flatten should be refused before its checkpoint:\n%s", out)
 	}
 	marker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-quarantine", "beads")
-	assertCompactMarkerHasEvidence(t, marker,
-		"reason=post-flatten sequence unproven",
-		"flatten_sequence_check=unproven: active branch could not be read",
-	)
+	if _, statErr := os.Stat(marker); statErr == nil {
+		t.Fatalf("a refused flatten must not quarantine:\n%s", out)
+	}
 	data, readErr := os.ReadFile(fixture.doltLog)
 	if readErr != nil {
 		t.Fatalf("read dolt log: %v", readErr)
 	}
-	if strings.Contains(string(data), "DOLT_PUSH") {
-		t.Fatalf("an unproven flatten must not be pushed:\n%s", data)
+	if strings.Contains(string(data), "DOLT_PUSH") || strings.Contains(string(data), "compaction: checkpoint") {
+		t.Fatalf("a refused flatten must neither start nor push:\n%s", data)
 	}
 }
 

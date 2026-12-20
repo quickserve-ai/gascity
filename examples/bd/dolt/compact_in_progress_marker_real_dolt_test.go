@@ -148,8 +148,8 @@ func TestCompactScriptRealDoltFailedQuarantineMarkerInstallStillBlocksGC(t *test
 		t.Fatalf("a failed quarantine marker install must leave the in-progress marker: %v\n%s", statErr, out)
 	}
 	gcOut := runGCOnly(t, shimDir, cityPath, dataDir, port)
-	if strings.Contains(gcOut, "running DOLT_GC --full") {
-		t.Fatalf("--gc-only reclaimed an unproven flatten after a failed quarantine install:\n%s", gcOut)
+	if strings.Contains(gcOut, "running DOLT_GC --full") || !strings.Contains(gcOut, "in-progress marker exists") {
+		t.Fatalf("--gc-only must refuse on the in-progress marker after a failed quarantine install:\n%s", gcOut)
 	}
 }
 
@@ -182,13 +182,14 @@ func TestCompactScriptRealDoltFailedDeferMarkerInstallStillBlocksGC(t *testing.T
 		t.Fatalf("a failed pending-GC marker install must leave the in-progress marker: %v\n%s", statErr, out)
 	}
 	gcOut := runGCOnly(t, shimDir, cityPath, dataDir, port)
-	if strings.Contains(gcOut, "running DOLT_GC --full") {
-		t.Fatalf("--gc-only reclaimed a flatten whose defer was never recorded:\n%s", gcOut)
+	if strings.Contains(gcOut, "running DOLT_GC --full") || !strings.Contains(gcOut, "in-progress marker exists") {
+		t.Fatalf("--gc-only must refuse on the in-progress marker after a failed defer install:\n%s", gcOut)
 	}
 }
 
 // An in-progress marker that cannot be written refuses the flatten before
-// its checkpoint: the branch is left exactly where preflight found it.
+// its checkpoint: the directory turns read-only after the writability probe,
+// right before the write, and the branch is left where preflight found it.
 func TestCompactScriptRealDoltUnwritableInProgressMarkerRefusesTheFlatten(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory modes")
@@ -197,17 +198,13 @@ func TestCompactScriptRealDoltUnwritableInProgressMarkerRefusesTheFlatten(t *tes
 	shimDir := flattenWindowShim(t, realDolt)
 	cityPath, dataDir, port := setupFlattenWindowDB(t, realDolt)
 	idir := filepath.Join(packStateDir(cityPath), "compact-in-progress")
-	if err := os.MkdirAll(idir, 0o500); err != nil {
-		t.Fatalf("mkdir in-progress dir: %v", err)
-	}
-	if err := os.Chmod(idir, 0o500); err != nil {
-		t.Fatalf("chmod in-progress dir: %v", err)
-	}
 	t.Cleanup(func() { _ = os.Chmod(idir, 0o700) })
 	before := doltServerHeadForCompactTest(t, realDolt, port)
-	out, err := runFlattenWindowCompact(t, realDolt, shimDir, cityPath, dataDir, port)
-	if err == nil || strings.Contains(out, "flattening...") {
-		t.Fatalf("a flatten with no writable in-progress marker must not start (err=%v):\n%s", err, out)
+	out, err := runFlattenWindowCompact(t, realDolt, shimDir, cityPath, dataDir, port,
+		"GC_TEST_CHMOD_AT_ACTIVE_BRANCH_DIR="+idir)
+	assertShimSideSQLRan(t, shimDir, "branchchmod.done", out)
+	if err == nil || !strings.Contains(out, "in-progress marker could not be written — refusing flatten before its checkpoint") {
+		t.Fatalf("a flatten whose in-progress marker cannot be written must not start (err=%v):\n%s", err, out)
 	}
 	if after := doltServerHeadForCompactTest(t, realDolt, port); after != before {
 		t.Fatalf("HEAD moved from %s to %s although the flatten was refused:\n%s", before, after, out)
@@ -232,11 +229,13 @@ func TestCompactScriptRealDoltInProgressMarkerLiftedOnEveryRecordedOutcome(t *te
 		pending bool
 		quar    bool
 		restore bool
+		atK     bool
 	}{
 		{name: "certified"},
 		{name: "defer", env: []string{"GC_TEST_INSIDE_FLATTEN_SQL=INSERT INTO beads VALUES (4, 'fourth');"}, pending: true},
 		{name: "quarantine", env: []string{"GC_TEST_INSIDE_FLATTEN_SQL=DELETE FROM beads WHERE id = 1;"}, quar: true},
 		{name: "restore", env: []string{"GC_TEST_FAIL_FLATTEN_COMMIT=1"}, restore: true},
+		{name: "at-checkpoint", env: []string{"GC_TEST_FAIL_FLATTEN_RESET=1"}, atK: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			shimDir := flattenWindowShim(t, realDolt)
@@ -260,6 +259,10 @@ func TestCompactScriptRealDoltInProgressMarkerLiftedOnEveryRecordedOutcome(t *te
 					if compactMarkerValue(t, flattenWindowQuarantineMarker(cityPath), key) == "" {
 						t.Fatalf("quarantine marker has no %s:\n%s", key, out)
 					}
+				}
+			case tc.atK:
+				if err == nil || !strings.Contains(out, "HEAD is the checkpoint, nothing to restore") {
+					t.Fatalf("want a reset that failed after the checkpoint, HEAD left at K (err=%v):\n%s", err, out)
 				}
 			case tc.restore:
 				if err == nil || !strings.Contains(out, "restored pre-flatten HEAD=") {

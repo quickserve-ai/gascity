@@ -2156,10 +2156,12 @@ func TestHealthScriptReportsAStrandedInProgressMarker(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		pid  int
+		age  time.Duration
 		want int
 	}{
-		{"dead run is reported", gone.Process.Pid, 1},
-		{"live run is not", os.Getpid(), 0},
+		{"dead run is reported", gone.Process.Pid, 3 * time.Hour, 1},
+		{"live run is not", os.Getpid(), 3 * time.Hour, 0},
+		{"a live pid on a marker older than 6 h is reported", os.Getpid(), 7 * time.Hour, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cityPath := t.TempDir()
@@ -2174,7 +2176,7 @@ func TestHealthScriptReportsAStrandedInProgressMarker(t *testing.T) {
 			if err := os.MkdirAll(dir, 0o700); err != nil {
 				t.Fatalf("mkdir in-progress dir: %v", err)
 			}
-			created := time.Now().UTC().Add(-3 * time.Hour).Format("2006-01-02T15:04:05Z")
+			created := time.Now().UTC().Add(-tc.age).Format("2006-01-02T15:04:05Z")
 			body := fmt.Sprintf("db=hq\nreason=flatten in progress: the run that wrote this marker has not reached its verdict\ncreated_at=%s\nmarker_version=2\nrun_token=hq 1.2\npid=%d\n", created, tc.pid)
 			if err := os.WriteFile(filepath.Join(dir, "hq"), []byte(body), 0o600); err != nil {
 				t.Fatalf("write in-progress marker: %v", err)
@@ -2219,7 +2221,7 @@ func TestHealthScriptReportsAStrandedInProgressMarker(t *testing.T) {
 			}
 			if tc.want == 1 {
 				q := report.Quarantine[0]
-				if q.DB != "hq" || !strings.Contains(q.Reason, "flatten in progress") || !strings.Contains(q.Reason, "died before its verdict") {
+				if q.DB != "hq" || !strings.Contains(q.Reason, "flatten in progress") || !strings.Contains(q.Reason, "without recording its verdict") {
 					t.Fatalf("stranded in-progress entry = %+v\n%s", q, out)
 				}
 				if q.AgeSec < 3600 {

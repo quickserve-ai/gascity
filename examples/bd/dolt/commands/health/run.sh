@@ -764,10 +764,12 @@ if [ -d "$quarantine_dir" ]; then
 fi
 
 # A compaction run writes $PACK_STATE_DIR/compact-in-progress/<db> before
-# its flatten's reset and removes it at its verdict (ga-xluyfg.3). One whose
-# recorded run pid is gone was left by a run that died mid-flatten, and it
-# blocks GC exactly as a quarantine does, so it is reported in the same
-# list. A marker whose pid is alive is a run in progress and is skipped.
+# its flatten's reset and removes it once its verdict is recorded
+# (ga-xluyfg.3). One whose recorded run pid is gone, or that is older than
+# any run spends between its checkpoint and its verdict (6 h: a reused pid
+# must not hide it), was left by a run that ended without recording its
+# verdict, and it blocks GC exactly as a quarantine does, so it is reported
+# in the same list. A younger marker whose pid is alive is a run in progress.
 in_progress_dir="$PACK_STATE_DIR/compact-in-progress"
 if [ -d "$in_progress_dir" ]; then
   for marker in "$in_progress_dir"/*; do
@@ -775,13 +777,10 @@ if [ -d "$in_progress_dir" ]; then
     q_db=$(basename "$marker")
     case "$q_db" in *.tmp.*|*.probe.*) continue ;; esac
     q_pid=$(awk 'index($0, "pid=") == 1 { print substr($0, 5); exit }' "$marker" 2>/dev/null || true)
-    case "$q_pid" in
-      ''|*[!0-9]*) ;;
-      *) if kill -0 "$q_pid" 2>/dev/null; then continue; fi ;;
-    esac
     q_reason=$(awk 'index($0, "reason=") == 1 { print substr($0, 8); exit }' "$marker" 2>/dev/null || true)
     q_created=$(awk 'index($0, "created_at=") == 1 { print substr($0, 12); exit }' "$marker" 2>/dev/null || true)
-    q_reason="${q_reason:-flatten in progress} (run pid ${q_pid:-unknown} is gone: the run died before its verdict)"
+    # Lifted while being read: the run reached its verdict; not a block.
+    [ -f "$marker" ] || continue
     q_epoch=$(marker_epoch "$q_created")
     if [ -z "$q_epoch" ]; then
       q_epoch=$(stat -c %Y "$marker" 2>/dev/null || stat -f %m "$marker" 2>/dev/null || echo "")
@@ -792,6 +791,19 @@ if [ -d "$in_progress_dir" ]; then
       q_age_sec=$((q_now - q_epoch))
       [ "$q_age_sec" -lt 0 ] && q_age_sec=0
     fi
+    q_why=""
+    case "$q_pid" in
+      ''|*[!0-9]*) q_why="no readable run pid" ;;
+      *)
+        if ! kill -0 "$q_pid" 2>/dev/null; then
+          q_why="run pid $q_pid is gone"
+        elif [ "$q_age_sec" -ge 21600 ]; then
+          q_why="older than 6 h, so pid $q_pid is not the run that wrote it"
+        fi
+        ;;
+    esac
+    [ -n "$q_why" ] || continue
+    q_reason="${q_reason:-flatten in progress} ($q_why: the run ended without recording its verdict in a marker)"
     quarantine_list="$quarantine_list$q_db|$q_reason|$q_age_sec
 "
     quarantine_count=$((quarantine_count + 1))

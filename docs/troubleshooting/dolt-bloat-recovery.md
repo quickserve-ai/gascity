@@ -450,37 +450,8 @@ and since ga-xluyfg.3 the v2 evidence: `marker_version=2`, `proof_version`,
 commit the content proof compared with the pre-reset head),
 `flatten_content_tables` and `flatten_descendants_after`. A pending-GC marker
 written by a deferral or a failed full GC carries the same fields. None of
-these reasons auto-clears.
-
-### A flatten in progress, or a run that died in one
-
-Before the flatten call that holds its reset, a run writes and reads back
-`.gc/runtime/packs/dolt/compact-in-progress/<database>` (reason
-`flatten in progress: the run that wrote this marker has not reached its
-verdict`, with `run_token`, `pid`, `flatten_branch`, `flatten_base`,
-`flatten_preflight_head` and `flatten_checkpoint_message`). The same run
-removes it once its outcome is on record: a certified proof (just before full
-GC), a pending-GC marker for a deferral, a quarantine marker, or a restore to
-the pre-flight head after a failed flatten call. If the quarantine or
-pending-GC marker cannot be installed, the in-progress marker stays.
-
-While it stands, the scheduled flatten, `--gc-only` and the bare GC all refuse
-the database, and each refusal raises a `dolt.compact.quarantine` event of
-type `compact-in-progress` (mail on first sight and after the reminder
-backstop, like a quarantine). `gc dolt health` lists a marker whose `pid` is
-no longer running. Such a marker means a run was killed, timed out or lost
-its host after writing it, and its flatten may be unproven. To clear it:
-
-1. If `flatten_preflight_head` is still the branch head or an ancestor of it
-   (`SELECT COUNT(*) FROM dolt_log WHERE commit_hash = '<head>'`), the reset
-   never took effect: remove the marker.
-2. Otherwise find the checkpoint by its message (`flatten_checkpoint_message`)
-   and the flatten commit (`compaction: flatten history (<run_token>)`), and
-   compare them with `DOLT_DIFF_STAT`. Remove the marker only when the
-   flatten commit holds every row of the checkpoint and of any writer commit
-   on top of it.
-3. Rerun `gc dolt compact --only-db <database>`. Markers written before ga-xluyfg.2 can carry the reasons
-below, which current runs no longer write:
+these reasons auto-clears. Markers written before ga-xluyfg.2 can carry the
+reasons below, which current runs no longer write:
 
 | Reason | Meaning |
 |--------|---------|
@@ -508,6 +479,48 @@ marker, emits the usual alert and event, and continues through flatten and
 full GC in the same cycle. Any probe failure, deleted or modified row, drift
 outside the proved set, or any other reason keeps the marker and blocks GC.
 You do not need to clear these by hand — check the compactor log first.
+
+### A flatten in progress, or a run that ended without a verdict
+
+Before the flatten call that holds its reset, a run writes and reads back
+`.gc/runtime/packs/dolt/compact-in-progress/<database>` (reason
+`flatten in progress: the run that wrote this marker has not reached its
+verdict`, with `run_token`, `pid`, `flatten_branch`, `flatten_base`,
+`flatten_preflight_head` and `flatten_checkpoint_message`). The same run
+removes it once its outcome is on record: a certified proof (just before full
+GC), a pending-GC marker for a deferral, a quarantine marker, or a restore to
+the pre-flight head after a failed flatten call. The replacing marker must
+read back complete at its exact path first; if it cannot be installed, or the
+flatten call was cut off by its time bound, the in-progress marker stays.
+
+While it stands, the scheduled flatten, `--gc-only` and the bare GC all refuse
+the database, and each refusal raises a `dolt.compact.quarantine` event of
+type `compact-in-progress` (mail on first sight and after the reminder
+backstop, like a quarantine). A marker directory the run cannot read also
+refuses. `gc dolt health` lists a marker whose `pid` is no longer running or
+that is older than 6 hours. Such a marker means the run was killed, timed out,
+lost its host, or could not install the marker that records its verdict (its
+stderr and `compact-decisions.jsonl` say which), and its flatten may be
+unproven. To clear it:
+
+1. Nothing was flattened when the branch history (`dolt_log`) holds
+   `flatten_preflight_head` and no commit with the message
+   `compaction: flatten history (<run_token>)`. Ancestry alone is not enough:
+   a merge can bring the pre-flight head back into a history that holds the
+   flatten. In that case remove the marker.
+2. Otherwise the flatten took effect. Find the pre-reset tip P: the checkpoint
+   (its message is `flatten_checkpoint_message`) or the last writer commit on
+   top of it before the branch moved to `flatten_base`, read from
+   `dolt_reflog('<flatten_branch>')` while it still reaches that far. Find the
+   commit that took the reset working set: the child of `flatten_base` on the
+   branch (the flatten commit, or a writer's commit that got there first). If
+   the branch is at `flatten_base` with no such child (the run died between
+   the reset and the flatten commit), the content is in the working set:
+   commit it, then treat that commit as the one to compare.
+   `DOLT_DIFF_STAT(P, <that commit>)` must show no deleted or modified rows
+   and no table of P missing. If the reflog no longer reaches P, keep the
+   marker and escalate.
+3. Remove the marker and rerun `gc dolt compact --only-db <database>`.
 
 Quarantine markers also carry structured evidence. New markers include the
 database name, the preflight/flatten/post-verify HEADs, preflight and
