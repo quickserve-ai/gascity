@@ -982,14 +982,6 @@ func (t *Tmux) classifyPaneLines(session, target string, lines []string, checkDr
 // no probe beyond its one capture.
 func (t *Tmux) classifyLifecycleHumanPrompt(session, target string, lines []string, prefix string) string {
 	reason := classifyHumanPrompt(lines, prefix, false)
-	// A person's shell-mode draft in the live box holds an attached Claude
-	// seat whatever a chooser in scrollback above it reads as (#408 review,
-	// round 5). An EMPTY shell-mode box holds nothing here, as an empty
-	// prompt does not: the lifecycle hold is for a person's text.
-	if box, ok := readComposerBox(lines, prefix); ok && box.shell && box.text != "" &&
-		t.sessionClientCount(session) != 0 && t.paneIsClaudeFamily(target) {
-		reason = NudgeDeferReasonHumanDraft // the dim-text rule below still applies
-	}
 	if reason == "" && composerHoldsHumanDraft(lines, prefix) && t.sessionClientCount(session) != 0 && t.paneIsClaudeFamily(target) {
 		reason = NudgeDeferReasonHumanDraft
 	}

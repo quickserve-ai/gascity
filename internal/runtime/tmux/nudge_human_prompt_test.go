@@ -998,8 +998,9 @@ func TestFaintTextReReadNeverClearsIntoShellMode(t *testing.T) {
 }
 
 // TestShellModeReviewRound5 pins the #408 round-5 fixes: a faint "!" marker
-// is still shell mode, a prompt below a shell box makes the box scrollback,
-// and a chooser in scrollback does not clear a live shell draft's hold.
+// is still shell mode, and a prompt below a shell box makes the box
+// scrollback. (A chooser in scrollback over a live shell draft still clears
+// the lifecycle hold, as on the base: an accepted residual, ga-2yhwic.)
 func TestShellModeReviewRound5(t *testing.T) {
 	t.Run("a faint marker over an older empty prompt is not typed into", func(t *testing.T) {
 		fe := &panePromptExecutor{
@@ -1025,14 +1026,6 @@ func TestShellModeReviewRound5(t *testing.T) {
 			if reason := classifyHumanPrompt(lines, "❯ ", true); reason != "" {
 				t.Errorf("%s: classified as %q, want no veto", name, reason)
 			}
-		}
-	})
-	t.Run("a chooser in scrollback does not clear a live shell draft's hold", func(t *testing.T) {
-		screen := "❯ 1. Alpha\n  2. Beta\n" + composerFixture(shellModeLine+"pwd")
-		fe := &panePromptExecutor{screen: screen, attached: true}
-		tm, session := newGuardTestTmux(fe)
-		if got := tm.classifyLifecycleHumanPrompt(session, session, strings.Split(screen, "\n"), "❯ "); got != NudgeDeferReasonHumanDraft {
-			t.Fatalf("classifyLifecycleHumanPrompt = %q, want %q", got, NudgeDeferReasonHumanDraft)
 		}
 	})
 	t.Run("a status row like a prompt glyph does not hide a live shell box", func(t *testing.T) {
