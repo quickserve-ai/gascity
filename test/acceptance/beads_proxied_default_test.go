@@ -633,9 +633,9 @@ func statusReadTimedOut(out string, err error) bool {
 	timedOut := false
 	for _, line := range strings.Split(out, "\n") {
 		switch {
-		case strings.HasPrefix(line, "gc status: loading session snapshot timed out after "):
+		case statusSnapshotTimeoutLine.MatchString(line):
 			timedOut = true
-		case strings.HasPrefix(line, "gc status: observing ") && strings.Contains(line, " timed out after "),
+		case statusObservationTimeoutLine.MatchString(line),
 			strings.HasPrefix(line, "gc status: warning: "),
 			line == "gc status: runtime status probe timed out; using partial status":
 		case strings.Contains(line, "gc status: "):
@@ -643,6 +643,50 @@ func statusReadTimedOut(out string, err error) bool {
 		}
 	}
 	return timedOut
+}
+
+// The two gc status lines statusReadTimedOut matches whole (cmd/gc/cmd_citystatus.go):
+// the session read's own timeout, and one session's observation timing out. An
+// observation that failed any other way prints `observing "x": <err>`, which
+// matches neither, even when <err> says "timed out".
+var (
+	statusSnapshotTimeoutLine    = regexp.MustCompile(`^gc status: loading session snapshot timed out after \S+; continuing with runtime-only status$`)
+	statusObservationTimeoutLine = regexp.MustCompile(`^gc status: observing "(?:[^"\\]|\\.)*" timed out after \S+$`)
+)
+
+// statusJSONPartial reports whether a gc status --json read says its status is
+// partial. A read can exit 0 and still be partial (the supervisor API path
+// renders a partial snapshot with exit 0), so a --json row judges this too. The
+// output is combined, so stderr lines before the JSON are skipped; output with
+// no JSON object is an error, never "complete".
+func statusJSONPartial(out string) (bool, error) {
+	start := strings.Index(out, "\n{")
+	if strings.HasPrefix(out, "{") {
+		start = -1
+	} else if start < 0 {
+		return false, errors.New("no JSON object in gc status --json output")
+	}
+	var view struct {
+		Partial bool `json:"partial"`
+	}
+	if err := json.Unmarshal([]byte(out[start+1:]), &view); err != nil {
+		return false, fmt.Errorf("gc status --json output: %w", err)
+	}
+	return view.Partial, nil
+}
+
+// mustCompleteStatusJSON fails the test unless the judged --json read is a
+// complete status.
+func mustCompleteStatusJSON(t *testing.T, label string, reads []statusRead) {
+	t.Helper()
+	last := reads[len(reads)-1]
+	partial, err := statusJSONPartial(last.out)
+	if err != nil {
+		t.Fatalf("%s: read %d: %v\n%s", label, len(reads), err, last.out)
+	}
+	if partial {
+		t.Fatalf("%s: read %d exited 0 with a partial status; a partial status is not a pass\n%s", label, len(reads), last.out)
+	}
 }
 
 // readStatus calls run until a read does not time out, at most statusReadLimit
@@ -703,9 +747,31 @@ func testReadStatus(t *testing.T) {
 		{"the session read failed", "gc status: loading session snapshot: bd list: exit status 1\n" + payload, exit(1), false},
 		{"a second failure beside the timeout", timedOut + "gc status: building session catalog: boom\n", exit(1), false},
 		{"the words inside another line", "x " + timedOut, exit(1), false},
+		{"a snapshot timeout that does not continue", "gc status: loading session snapshot timed out after 30s; aborting\n" + payload, exit(1), false},
+		{"an observation error that mentions a timeout", "gc status: observing \"a\": backend timed out after 5s\n" + timedOut + payload, exit(1), false},
+		{"an observation timeout of a quoted name", "gc status: observing \"a\\\"b\" timed out after 1s\n" + timedOut + payload, exit(1), true},
 	} {
 		if got := statusReadTimedOut(tc.out, tc.err); got != tc.want {
 			t.Errorf("%s: statusReadTimedOut = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	for _, tc := range []struct {
+		name    string
+		out     string
+		partial bool
+		bad     bool
+	}{
+		{"complete", payload, false, false},
+		{"partial", "{\n  \"partial\": true\n}\n", true, false},
+		{"stderr before a partial", timedOut + "{\n  \"partial\": true,\n  \"partial_errors\": [\"x\"]\n}\n", true, false},
+		{"stderr before a complete one", "gc status: warning: x\n" + payload, false, false},
+		{"no JSON at all", timedOut, false, true},
+		{"cut-off JSON", "{\n  \"partial\": fa", false, true},
+	} {
+		partial, err := statusJSONPartial(tc.out)
+		if partial != tc.partial || (err != nil) != tc.bad {
+			t.Errorf("%s: statusJSONPartial = %v, %v; want %v, error %v", tc.name, partial, err, tc.partial, tc.bad)
 		}
 	}
 
@@ -2212,6 +2278,7 @@ func runProxiedNativeLaneGates(t *testing.T, bdPath, doltPath string) {
 		reads := mustReadStatus(t, "gc status --json (flag off)", bdCalls.Reset, func() (string, error) {
 			return helpers.RunGC(env, cityRoot, "status", "--json")
 		})
+		mustCompleteStatusJSON(t, "gc status --json (flag off)", reads)
 		wall := reads[len(reads)-1].wall
 		flagOffForks = bdCalls.Count()
 		t.Logf("gc status --json, flag OFF: %d bd fork(s), %d ping(s), wall %s\n%s",
@@ -2226,6 +2293,7 @@ func runProxiedNativeLaneGates(t *testing.T, bdPath, doltPath string) {
 		reads := mustReadStatus(t, "gc status --json (flag on)", bdCalls.Reset, func() (string, error) {
 			return helpers.RunGC(lane, cityRoot, "status", "--json")
 		})
+		mustCompleteStatusJSON(t, "gc status --json (flag on)", reads)
 		// The first read's wall time: the perf lane judges the command as it
 		// ran, and a read that timed out is a slow one, not a missing one.
 		wall := reads[0].wall
@@ -2234,8 +2302,8 @@ func runProxiedNativeLaneGates(t *testing.T, bdPath, doltPath string) {
 		// statement about this box's load average, and the deterministic claim
 		// — the session snapshot costs no subprocess at all — is the one worth
 		// enforcing in CI.
-		t.Logf("gc status --json, flag ON: %d bd fork(s), %d ping(s), wall %s (flag off was %d fork(s))",
-			forks, pings, wall.Round(time.Millisecond), flagOffForks)
+		t.Logf("gc status --json, flag ON: %d bd fork(s), %d ping(s) on read %d of %d; first read's wall %s (flag off was %d fork(s))",
+			forks, pings, len(reads), len(reads), wall.Round(time.Millisecond), flagOffForks)
 		if pings != 0 {
 			t.Errorf("gc status --json spent %d bd ping(s) on a healthy proxy, want 0:\n%s", pings, bdCalls.Describe())
 		}
