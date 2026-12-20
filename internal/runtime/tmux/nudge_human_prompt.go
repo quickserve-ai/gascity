@@ -1054,7 +1054,7 @@ func (t *Tmux) undimmedComposerDraft(target, promptPrefix string, emptyShellIsEm
 		if box, ok := readComposerBox(view, promptPrefix); ok && box.shell {
 			// The box is found before faint runs are dropped (its marker may be
 			// faint); its emptiness is read on the same rows with them dropped.
-			if emptyShellIsEmpty && shellBoxRowsEmpty(undimmed, box.row) {
+			if emptyShellIsEmpty && shellBoxRowsEmpty(view, undimmed, box.row) {
 				return true, ""
 			}
 			return false, ""
@@ -1065,10 +1065,12 @@ func (t *Tmux) undimmedComposerDraft(target, promptPrefix string, emptyShellIsEm
 
 // shellBoxRowsEmpty reports whether a shell-mode box that opens on row holds
 // no text on lines (faint runs already dropped): the opener row with any
-// "!"+NBSP marker removed, and every row after it up to the next rule.
-func shellBoxRowsEmpty(lines []string, row int) bool {
-	for i := row; i < len(lines); i++ {
-		if i > row && isHorizontalRule(lines[i]) {
+// "!"+NBSP marker removed, and every row after it up to the box's bottom rule.
+// The bottom rule is found on found, the view the box was read from, so a
+// faint rule dropped from lines still ends the box (#408 review, round 9).
+func shellBoxRowsEmpty(found, lines []string, row int) bool {
+	for i := row; i < len(lines) && i < len(found); i++ {
+		if i > row && isHorizontalRule(found[i]) {
 			return true
 		}
 		s := stripLeadingBoxBorder(lines[i])
