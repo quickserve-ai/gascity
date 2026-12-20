@@ -234,9 +234,10 @@ func classifyHumanPrompt(lines []string, promptPrefix string, checkDraft bool) s
 	}
 	composerIdx, _ := lastComposerLine(lines, promptPrefix)
 	box, boxed := readComposerBox(lines, promptPrefix)
-	if boxed && box.shell {
+	if checkDraft && boxed && box.shell {
 		// The live composer has no prompt glyph in shell mode, so the last
-		// prompt-looking line is scrollback.
+		// prompt-looking line is scrollback. Where drafts are not judged the
+		// scan stays as it was: it can only hold more.
 		composerIdx = max(composerIdx, box.row)
 	}
 	if reason := classifyDialog(lines[composerIdx+1:]); reason != "" {

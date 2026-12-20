@@ -671,6 +671,7 @@ func TestClassifyHumanPrompt(t *testing.T) {
 		{name: "busy pane", screen: busyFixture, want: ""},
 		{name: "dialog quoted in scrollback above the live composer", screen: quotedDialogAboveComposerFixture, attached: true, want: ""},
 		{name: "dialog quoted above a shell-mode box", screen: strings.Replace(quotedDialogAboveComposerFixture, "\n❯", "\n"+shellModeLine, 1), attached: true, want: NudgeDeferReasonShellMode},
+		{name: "the same, drafts not judged", screen: strings.Replace(quotedDialogAboveComposerFixture, "\n❯", "\n"+shellModeLine, 1), want: NudgeDeferReasonQuestionDialog},
 		{name: "feedback survey (its own dismissal handles it)", screen: feedbackSurveySessionFixture, want: ""},
 		{name: "attached gc draft left by a lost submit", screen: composerFixture("❯ <system-reminder> earlier nudge </system-reminder>"), attached: true, want: ""},
 		{name: "attached unclosed reminder: not only gc's (ga-da5vmz)", screen: composerFixture("❯ <system-reminder> earlier nudge"), attached: true, want: NudgeDeferReasonHumanDraft},
