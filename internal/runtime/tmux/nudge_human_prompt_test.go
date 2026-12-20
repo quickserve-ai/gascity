@@ -1028,6 +1028,26 @@ func TestShellModeReviewRound5(t *testing.T) {
 			}
 		}
 	})
+	t.Run("lifecycle: an empty shell box on the re-read clears the hold, as on the base", func(t *testing.T) {
+		// #408 review, round 7: the plain capture holds a placeholder, the newer
+		// styled one an empty shell box. The base found the older empty prompt
+		// and cleared; an empty shell box holds nothing on this path.
+		screen := rule + "\n❯ Try a question\n" + rule
+		fe := &panePromptExecutor{screen: screen, styled: "❯\n" + rule + "\n" + shellModeLine + "\n" + rule, attached: true}
+		tm, session := newGuardTestTmux(fe)
+		if got := tm.classifyLifecycleHumanPrompt(session, session, strings.Split(screen, "\n"), "❯ "); got != "" {
+			t.Fatalf("classifyLifecycleHumanPrompt = %q, want no hold", got)
+		}
+	})
+	t.Run("nudge: the same re-read still vetoes", func(t *testing.T) {
+		screen := rule + "\n❯ Try a question\n" + rule
+		fe := &panePromptExecutor{screen: screen, styled: "❯\n" + rule + "\n" + shellModeLine + "\n" + rule, attached: true}
+		tm, session := newGuardTestTmux(fe)
+		_ = tm.NudgeSession(session, guardTestNudge)
+		if keys := fe.keyCalls(); len(keys) != 0 {
+			t.Fatalf("NudgeSession typed into an empty shell box: %q", keys)
+		}
+	})
 	t.Run("a status row like a prompt glyph does not hide a live shell box", func(t *testing.T) {
 		lines := strings.Split(rule+"\n"+shellModeLine+"ls\n"+rule+"\n  ❯main", "\n")
 		if box, ok := readComposerBox(lines, "❯ "); !ok || !box.shell {
