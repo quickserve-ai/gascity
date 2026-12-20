@@ -109,6 +109,7 @@ go_test(
         "compact_gc_quiescence_test.go",
         "compact_history_protection_real_dolt_test.go",
         "compact_history_protection_test.go",
+        "compact_in_progress_marker_real_dolt_test.go",
         "compact_live_database_flatten_test.go",
         "compact_live_database_real_dolt_test.go",
         "compact_live_database_test.go",

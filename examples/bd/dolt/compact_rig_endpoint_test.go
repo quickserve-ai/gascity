@@ -122,8 +122,9 @@ while [ "$#" -gt 0 ]; do
     *) shift ;;
   esac
 done
+# A revision database (db/commit) is served with its database.
 case " %s " in
-  *" $db "*) exec %s "${args[@]}" ;;
+  *" ${db%%%%/*} "*) exec %s "${args[@]}" ;;
 esac
 # The live-session probe selects no database and reads the server-wide
 # processlist, which any sql-server answers whatever it serves.

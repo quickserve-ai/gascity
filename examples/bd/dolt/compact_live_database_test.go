@@ -77,7 +77,7 @@ func TestCompactScriptAbortsWhenDatabaseLeavesDataDirAfterGC(t *testing.T) {
 		"live_gate_data_dir_entry":        entry,
 		"live_gate_data_dir_entry_before": "present",
 		"live_gate_data_dir_entry_after":  "absent",
-		"live_gate_pre_compaction_head":   "headcommit",
+		"live_gate_pre_compaction_head":   compactFakeHeadCommit,
 	})
 	if !strings.Contains(out, "live database gate failed after post-flatten full GC") {
 		t.Fatalf("compact output missing the live gate diagnostic:\n%s", out)
@@ -111,11 +111,11 @@ func TestCompactScriptLiveGateQuarantineRefusalShowsEvidenceAndRestoreGuidance(t
 		"live_gate_failed_step=post-flatten full GC",
 		"live_gate_failure=data-dir entry",
 		"live_gate_data_dir_entry_after=absent",
-		"live_gate_pre_compaction_head=headcommit",
+		"live_gate_pre_compaction_head=" + compactFakeHeadCommit,
 		"compact: db=beads quarantine recovery: restore the database from a backup only if " + entry + " is gone",
 		"restart the Dolt server (gc dolt restart) instead",
 		`gc dolt sql -q "USE beads; SELECT HASHOF('HEAD')"`,
-		"pre-compaction HEAD=headcommit",
+		"pre-compaction HEAD=" + compactFakeHeadCommit,
 		"gc bd list --rig <rig> --limit 1",
 		"then remove " + marker,
 		"Compact Quarantine Reasons",
@@ -147,7 +147,7 @@ func TestCompactScriptLiveGateQuarantinesWhenFlattenRemovesDataDir(t *testing.T)
 		"live_gate_failed_step":           "flatten",
 		"live_gate_data_dir_entry_before": "present",
 		"live_gate_data_dir_entry_after":  "absent",
-		"live_gate_pre_compaction_head":   "headcommit",
+		"live_gate_pre_compaction_head":   compactFakeHeadCommit,
 	})
 	assertCompactBeadsQuarantineAlert(t, fixture, "mayor", compactBeadsQuarantineMarkerPath(fixture), "compact-quarantine", compactLiveGateReason)
 	if gcCalls := compactDoltLogQueries(readCompactDoltLog(t, fixture), "beads", "CALL DOLT_GC("); len(gcCalls) != 0 {
@@ -191,7 +191,7 @@ func TestCompactScriptLiveGateQuarantinesWhenRewrittenDatabaseIsNotServed(t *tes
 				"live_gate_failure":               "served-HEAD probe failed",
 				"live_gate_data_dir_entry_before": "present",
 				"live_gate_data_dir_entry_after":  "present",
-				"live_gate_pre_compaction_head":   "headcommit",
+				"live_gate_pre_compaction_head":   compactFakeHeadCommit,
 			})
 			marker := compactBeadsQuarantineMarkerPath(fixture)
 			if probe := compactMarkerValue(t, marker, "live_gate_probe_failure"); !strings.Contains(probe, "database not found: beads") {
@@ -402,7 +402,7 @@ func TestCompactScriptLiveGateCoversEveryGCEntryPath(t *testing.T) {
 					"live_gate_failed_step":           tc.step,
 					"live_gate_data_dir_entry_before": "present",
 					"live_gate_data_dir_entry_after":  fault.dirAfter,
-					"live_gate_pre_compaction_head":   "headcommit",
+					"live_gate_pre_compaction_head":   compactFakeHeadCommit,
 				})
 				assertCompactBeadsQuarantineAlert(t, fixture, "mayor", compactBeadsQuarantineMarkerPath(fixture), "compact-quarantine", compactLiveGateReason)
 				want := "compact: db=beads live database gate failed after " + tc.step + " — aborting the run; selected databases not reached: none"
@@ -550,15 +550,15 @@ func TestCompactScriptLiveGateKeepsOrdinaryRewriteFailures(t *testing.T) {
 		{
 			name:       "flatten reset fails",
 			mode:       "flatten_failure",
-			wantOut:    []string{"reset exploded", "already at pre-flatten HEAD=headcommit"},
+			wantOut:    []string{"reset exploded", "already at pre-flatten HEAD=" + compactFakeHeadCommit},
 			probeAfter: "DOLT_RESET('--soft'",
 			wantTally:  "compact: 2 database(s) failed compaction",
 		},
 		{
 			name:       "flatten commit fails and HEAD is restored",
 			mode:       "commit_failure_after_reset",
-			wantOut:    []string{"commit rejected after reset", "restored pre-flatten HEAD=headcommit"},
-			probeAfter: "DOLT_RESET('--hard', 'headcommit')",
+			wantOut:    []string{"commit rejected after reset", "restored pre-flatten HEAD=" + compactFakeHeadCommit},
+			probeAfter: "DOLT_RESET('--soft', '" + compactFakeHeadCommit + "')",
 			wantTally:  "compact: 2 database(s) failed compaction",
 		},
 		{

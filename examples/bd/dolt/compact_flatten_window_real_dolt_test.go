@@ -6,8 +6,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // flattenWindowShim wraps the real dolt binary so a test can land a write at
@@ -38,6 +40,29 @@ import (
 //     flatten, which the HEAD-proven defers trusted (ga-xluyfg (a)).
 //   - GC_TEST_HIDE_FLATTEN_HASHES drops the commit-hash results from the
 //     flatten call's output, as an unreadable result would (ga-xluyfg (b)).
+//   - GC_TEST_DROP_FLATTEN_HASH=row removes only the value row of the hash
+//     result just before the flatten marker; =result removes that whole
+//     result. Earlier hashes (K, a spliced writer's W) stay readable
+//     (GPT-6.2 Astra round 3 on #411).
+//   - GC_TEST_FAIL_AFTER_FLATTEN_COMMIT replaces the flatten marker SELECT,
+//     the statement after F, with one the server rejects: F is committed and
+//     the call still fails.
+//   - GC_TEST_AFTER_FLATTEN_CHMOD_DIR names a directory the shim makes
+//     read-only (mode 0500) right after the flatten call returns, so a marker
+//     install the run makes after its writability probe fails (ga-xluyfg.3).
+//   - GC_TEST_FAIL_FLATTEN_RESET replaces the flatten's DOLT_RESET with a
+//     statement the server rejects, after the checkpoint K: the call fails
+//     with HEAD still at K (ga-xluyfg.3).
+//   - GC_TEST_CHMOD_AT_ACTIVE_BRANCH_DIR names a directory the shim makes
+//     read-only (mode 0500) when the first SELECT active_branch() arrives:
+//     in the flatten-window fixture that is the probe right before the
+//     in-progress marker is written, after the run's writability probe
+//     (ga-xluyfg.3).
+//   - GC_TEST_KILL_AFTER_FLATTEN kills the compactor right after the flatten
+//     call returns, before its verdict: SIGKILL to the shim's parent (the
+//     bounded-call wrapper) and grandparent (run.sh, whose dolt_query calls
+//     the wrapper directly), as an order timeout or a host restart would
+//     (ga-xluyfg.3).
 //
 // The shim directory also carries a gc stub: a quarantine sends mail, and the
 // real gc on PATH must never be reached from a test.
@@ -55,6 +80,13 @@ run_side_sql() {
   printf '%s\n' "$side_rc" > "$2"
 }
 case "$*" in
+  *"SELECT active_branch()"*)
+    if [ -n "${GC_TEST_CHMOD_AT_ACTIVE_BRANCH_DIR:-}" ] && [ ! -f "$GC_TEST_SHIM_DIR/branchchmod.done" ]; then
+      chmod 500 "$GC_TEST_CHMOD_AT_ACTIVE_BRANCH_DIR"
+      printf '%s\n' "$?" > "$GC_TEST_SHIM_DIR/branchchmod.done"
+    fi
+    exec "$real" "$@"
+    ;;
   *"SELECT HASHOF('HEAD')"*)
     n=$(cat "$GC_TEST_SHIM_DIR/headprobes" 2>/dev/null || echo 0)
     n=$((n + 1))
@@ -64,16 +96,20 @@ case "$*" in
     fi
     exec "$real" "$@"
     ;;
-  *"DOLT_RESET('--soft'"*"DOLT_COMMIT('-Am', 'compaction: flatten history')"*)
+  *"DOLT_RESET('--soft'"*"'compaction: flatten history"*)
     cat "$GC_TEST_SHIM_DIR/headprobes" > "$GC_TEST_SHIM_DIR/probes_before_flatten" 2>/dev/null || \
       printf '0\n' > "$GC_TEST_SHIM_DIR/probes_before_flatten"
     run_side_sql "${GC_TEST_BEFORE_FLATTEN_SQL:-}" "$GC_TEST_SHIM_DIR/before.done"
-    commit="CALL DOLT_COMMIT('-Am', 'compaction: flatten history');"
     first=1
     for a do
       if [ "$first" = 1 ]; then set --; first=0; fi
       case "$a" in
         *"CALL DOLT_RESET('--soft'"*)
+          # The flatten commit statement, read from the call itself: its
+          # message carries the run's token.
+          cpre=${a%%"CALL DOLT_COMMIT('-A', '--allow-empty', '-m', 'compaction: flatten history"*}
+          crest=${a#"$cpre"}
+          commit="${crest%%"');"*}');"
           if [ -n "${GC_TEST_INSIDE_FLATTEN_SQL:-}" ] && [ ! -f "$GC_TEST_SHIM_DIR/inside.done" ]; then
             pre=${a%%"CALL DOLT_RESET('--soft'"*}
             a="$pre$GC_TEST_INSIDE_FLATTEN_SQL ${a#"$pre"}"
@@ -86,6 +122,16 @@ case "$*" in
           if [ -n "${GC_TEST_FAIL_FLATTEN_COMMIT:-}" ]; then
             a="${a%%"$commit"*}SELECT gc_test_commit_failure FROM gc_test_no_such_table;${a#*"$commit"}"
           fi
+          if [ -n "${GC_TEST_FAIL_FLATTEN_RESET:-}" ]; then
+            rpre=${a%%"CALL DOLT_RESET('--soft'"*}
+            rrest=${a#"$rpre"}
+            rstmt="${rrest%%"');"*}');"
+            a="${rpre}SELECT gc_test_reset_failure FROM gc_test_no_such_table;${rrest#"$rstmt"}"
+          fi
+          if [ -n "${GC_TEST_FAIL_AFTER_FLATTEN_COMMIT:-}" ]; then
+            marker="SELECT 'flatten' AS gc_compact_step;"
+            a="${a%%"$marker"*}SELECT gc_test_after_failure FROM gc_test_no_such_table;${a#*"$marker"}"
+          fi
           ;;
       esac
       set -- "$@" "$a"
@@ -95,8 +141,36 @@ case "$*" in
       "$real" "$@" > "$GC_TEST_SHIM_DIR/flatten.raw" || rc=$?
       grep -v '| hash ' "$GC_TEST_SHIM_DIR/flatten.raw" | sed 's/^| [0-9a-v]\{32\} |$/| (hidden) |/'
       printf '0\n' > "$GC_TEST_SHIM_DIR/hidden.done"
+    elif [ -n "${GC_TEST_DROP_FLATTEN_HASH:-}" ]; then
+      "$real" "$@" > "$GC_TEST_SHIM_DIR/flatten.raw" || rc=$?
+      # Find the "| flatten |" marker row, then the last "| hash" header
+      # before it; drop that result's value row (row) or the result from the
+      # border above its header to the border below its value row (result).
+      awk -v mode="$GC_TEST_DROP_FLATTEN_HASH" -v done="$GC_TEST_SHIM_DIR/dropped.done" '
+        { l[NR] = $0 }
+        END {
+          for (i = 1; i <= NR; i++) if (l[i] ~ /^\| *flatten *\|$/) m = i
+          for (i = 1; i < m; i++) if (l[i] ~ /^\| *hash *\|$/) hi = i
+          if (!m || !hi) { for (i = 1; i <= NR; i++) print l[i]; exit }
+          lo = (mode == "result") ? hi - 1 : hi + 2
+          up = hi + 2
+          if (mode == "result") up = hi + 3
+          for (i = 1; i <= NR; i++) if (i < lo || i > up) print l[i]
+          print "0" > done
+        }' "$GC_TEST_SHIM_DIR/flatten.raw"
     else
       "$real" "$@" || rc=$?
+    fi
+    if [ -n "${GC_TEST_AFTER_FLATTEN_CHMOD_DIR:-}" ]; then
+      chmod 500 "$GC_TEST_AFTER_FLATTEN_CHMOD_DIR"
+      printf '%s\n' "$?" > "$GC_TEST_SHIM_DIR/chmod.done"
+    fi
+    if [ -n "${GC_TEST_KILL_AFTER_FLATTEN:-}" ]; then
+      wrapper=$PPID
+      compactor=$(ps -o ppid= -p "$wrapper" | tr -d ' ')
+      printf '%s\n' "$rc" > "$GC_TEST_SHIM_DIR/killed.done"
+      kill -KILL "$compactor" "$wrapper"
+      exit 137
     fi
     if [ "$rc" -eq 0 ]; then
       run_side_sql "${GC_TEST_AFTER_FLATTEN_SQL:-}" "$GC_TEST_SHIM_DIR/after.done"
@@ -156,6 +230,12 @@ func assertShimSideSQLRan(t *testing.T, shimDir, name, out string) {
 
 func runFlattenWindowCompact(t *testing.T, realDolt, shimDir, cityPath, dataDir string, port int, extraEnv ...string) (string, error) {
 	t.Helper()
+	// The sequence proof refuses a pre-flight head whose reflog entry falls in
+	// the same server-clock second as preflight's read (a return to it cannot
+	// be ruled out there). A fixture whose last commit or server start lands
+	// in that second would read as unproven by chance, so start the run in
+	// the next second.
+	time.Sleep(1100 * time.Millisecond)
 	env := append([]string{
 		"GC_TEST_SHIM_DIR=" + shimDir,
 		"GC_DOLT_COMPACT_THRESHOLD_COMMITS=1",
@@ -172,6 +252,10 @@ func flattenWindowPendingGCMarker(cityPath string) string {
 	return filepath.Join(cityPath, ".gc", "runtime", "packs", "dolt", "compact-pending-gc", "beads")
 }
 
+func flattenWindowInProgressMarker(cityPath string) string {
+	return filepath.Join(cityPath, ".gc", "runtime", "packs", "dolt", "compact-in-progress", "beads")
+}
+
 // assertFlattenCertified: no quarantine, the proof certified, full GC ran.
 func assertFlattenCertified(t *testing.T, cityPath, out string, err error) {
 	t.Helper()
@@ -184,8 +268,8 @@ func assertFlattenCertified(t *testing.T, cityPath, out string, err error) {
 	if !strings.Contains(out, "decision=certified") {
 		t.Fatalf("the flatten proof should certify:\n%s", out)
 	}
-	if !strings.Contains(out, "running DOLT_GC --full") {
-		t.Fatalf("a certified flatten should run full GC:\n%s", out)
+	if !strings.Contains(out, "running DOLT_GC --full") || !regexp.MustCompile(`commits=\d+->\d+ duration=\d+s — ok`).MatchString(out) {
+		t.Fatalf("a certified flatten should run full GC to completion:\n%s", out)
 	}
 }
 
@@ -250,8 +334,8 @@ func TestCompactScriptRealDoltHeadProvenWriterDoesNotExcuseALostRow(t *testing.T
 	cases := []struct {
 		name, inFlatten, want string
 	}{
-		{name: "row lost", inFlatten: "DELETE FROM beads WHERE id = 3;", want: "beads (rows deleted=1 modified=0)"},
-		{name: "row gain masking a change", inFlatten: "INSERT INTO beads VALUES (4, 'fourth'); UPDATE beads SET name = 'lost' WHERE id = 2;", want: "beads (rows deleted=0 modified=1)"},
+		{name: "row lost", inFlatten: "DELETE FROM beads WHERE id = 3;", want: "beads (rows added=0 deleted=1 modified=0)"},
+		{name: "row gain masking a change", inFlatten: "INSERT INTO beads VALUES (4, 'fourth'); UPDATE beads SET name = 'lost' WHERE id = 2;", want: "deleted=0 modified=1)"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -297,7 +381,7 @@ func TestCompactScriptRealDoltStaleFlattenOverAWriterCommitQuarantines(t *testin
 	out, err := runFlattenWindowCompact(t, realDolt, shimDir, cityPath, dataDir, port,
 		"GC_TEST_INSIDE_FLATTEN_SQL=UPDATE beads SET name = 'p' WHERE id = 2; CALL DOLT_COMMIT('-Am', 'bd: writer P'); UPDATE beads SET name = 'second' WHERE id = 2;")
 	assertShimSideSQLRan(t, shimDir, "inside.done", out)
-	assertFlattenQuarantined(t, cityPath, out, err, flattenUnexplained, "flatten_content_check", "beads (rows deleted=0 modified=1)")
+	assertFlattenQuarantined(t, cityPath, out, err, flattenUnexplained, "flatten_content_check", "deleted=0 modified=1)")
 	if p := compactMarkerValue(t, flattenWindowQuarantineMarker(cityPath), "flatten_pre_reset_head_proven"); p == "" {
 		t.Fatalf("the marker should name the proven pre-reset head (the writer's commit)\n%s", out)
 	}
@@ -314,7 +398,7 @@ func TestCompactScriptRealDoltRewindAfterPreflightQuarantines(t *testing.T) {
 	out, err := runFlattenWindowCompact(t, realDolt, shimDir, cityPath, dataDir, port,
 		"GC_TEST_BEFORE_FLATTEN_SQL=INSERT INTO beads VALUES (9, 'p'); CALL DOLT_COMMIT('-Am', 'bd: writer P'); CALL DOLT_RESET('--hard', 'HEAD~1');")
 	assertShimSideSQLRan(t, shimDir, "before.done", out)
-	assertFlattenQuarantined(t, cityPath, out, err, flattenUnproven, "flatten_sequence_check", "after preflight read")
+	assertFlattenQuarantined(t, cityPath, out, err, flattenUnproven, "flatten_sequence_check", "preflight read")
 }
 
 // The reflog is Dolt's in-memory ring of its newest root updates
@@ -346,11 +430,12 @@ func TestCompactScriptRealDoltReflogRingThatMissesThePreflightHeadQuarantines(t 
 }
 
 // E3 on ga-xluyfg: a writer's -Am lands between the reset and the flatten's
-// own commit and commits the reset working set itself; the flatten's commit
-// then finds nothing to commit. carry/operational tried to restore, refused
-// (HEAD was neither the pre-flight head nor the base) and left no marker. The
-// writer's commit W is proven as the flatten: it adds the writer's row only,
-// so full GC is deferred, and nothing is restored over it.
+// own commit and commits the reset working set itself. On carry/operational
+// the flatten's commit then found nothing to commit, the restore refused
+// (HEAD was neither the pre-flight head nor the base) and no marker was
+// written. The flatten commit is now --allow-empty and lands on top of the
+// writer's W; W, the base's first child, is proven against the pre-reset
+// head: it adds the writer's row only, so full GC is deferred.
 func TestCompactScriptRealDoltWriterCommitAfterTheResetIsProvenAsTheFlatten(t *testing.T) {
 	realDolt := realDoltForFlattenWindow(t)
 	shimDir := flattenWindowShim(t, realDolt)
@@ -370,9 +455,9 @@ func TestCompactScriptRealDoltWriterCommitAfterTheResetIsProvenAsTheFlatten(t *t
 	if _, statErr := os.Stat(flattenWindowPendingGCMarker(cityPath)); statErr != nil {
 		t.Fatalf("full GC should be deferred with a pending-GC marker: %v\n%s", statErr, out)
 	}
-	log := doltServerQueryForCompactTest(t, realDolt, port, "SELECT message FROM dolt_log ORDER BY commit_order DESC LIMIT 1")
-	if len(log) != 1 || log[0] != "bd: writer W" {
-		t.Fatalf("HEAD should stay the writer's commit W, got %q\n%s", log, out)
+	log := doltServerQueryForCompactTest(t, realDolt, port, "SELECT message FROM dolt_log ORDER BY commit_order DESC LIMIT 2")
+	if len(log) != 2 || !isFlattenMessageForTest(log[0]) || log[1] != "bd: writer W" {
+		t.Fatalf("the flatten commit should sit on the writer's W, got %q\n%s", log, out)
 	}
 	if rows := doltServerQueryForCompactTest(t, realDolt, port, "SELECT COUNT(*) FROM beads AS OF 'HEAD'"); len(rows) != 1 || rows[0] != "4" {
 		t.Fatalf("W should hold all four rows: %q\n%s", rows, out)
@@ -400,6 +485,10 @@ func TestCompactScriptRealDoltInsertAfterTheCheckpointDefers(t *testing.T) {
 	if rows := doltServerQueryForCompactTest(t, realDolt, port, "SELECT COUNT(*) FROM beads AS OF 'HEAD'"); len(rows) != 1 || rows[0] != "4" {
 		t.Fatalf("the flatten commit should carry the inserted row: %q\n%s", rows, out)
 	}
+	ledger, readErr := os.ReadFile(filepath.Join(cityPath, ".gc", "runtime", "packs", "dolt", "compact-decisions.jsonl"))
+	if readErr != nil || !strings.Contains(string(ledger), `"path":"content_added_only"`) || !strings.Contains(string(ledger), `"sequence_check":"proven"`) {
+		t.Fatalf("the defer should leave a content_added_only decision record with the proven sequence (err=%v):\n%s\n%s", readErr, ledger, out)
+	}
 }
 
 // A routine same-count UPDATE that commits right after the flatten must not
@@ -422,7 +511,7 @@ func TestCompactScriptRealDoltWriterAfterFlattenDoesNotQuarantine(t *testing.T) 
 	}
 	log := doltServerQueryForCompactTest(t, realDolt, port, "SELECT message FROM dolt_log ORDER BY commit_order DESC")
 	joined := strings.Join(log, "\n")
-	if !strings.Contains(joined, compactFlattenMessageForTest) || !strings.Contains(joined, "bd: update first") {
+	if !strings.Contains(joined, compactFlattenMessageForTest+" (beads ") || !strings.Contains(joined, "bd: update first") {
 		t.Fatalf("dolt_log should hold the flatten and the writer's commit:\n%s", joined)
 	}
 	if rows := doltServerQueryForCompactTest(t, realDolt, port, "SELECT name FROM beads WHERE id = 1"); len(rows) != 1 || rows[0] != "updated" {
@@ -475,8 +564,8 @@ func TestCompactScriptRealDoltWorkingSetStateBeforeTheFlattenIsCertified(t *test
 			name:  "restored row",
 			setup: "DELETE FROM beads WHERE id = 3",
 			write: "INSERT INTO beads VALUES (3, 'third');",
-			check: "SELECT COUNT(*) FROM beads AS OF 'HEAD'",
-			want:  "3",
+			check: "SELECT name FROM beads AS OF 'HEAD' WHERE id = 3",
+			want:  "third",
 		},
 	}
 	for _, tc := range cases {
@@ -499,7 +588,7 @@ func TestCompactScriptRealDoltWorkingSetStateBeforeTheFlattenIsCertified(t *test
 				t.Fatalf("the flatten commit should carry the working-set state: %s = %q, want %q\n%s", tc.check, rows, tc.want, out)
 			}
 			log := doltServerQueryForCompactTest(t, realDolt, port, "SELECT message FROM dolt_log ORDER BY commit_order DESC LIMIT 1")
-			if len(log) != 1 || log[0] != compactFlattenMessageForTest {
+			if len(log) != 1 || !isFlattenMessageForTest(log[0]) {
 				t.Fatalf("HEAD should be the flatten commit, got %q\n%s", log, out)
 			}
 		})
@@ -601,10 +690,10 @@ func TestCompactScriptRealDoltChangeInsideFlattenStillQuarantines(t *testing.T) 
 		laterWrite bool
 		want       string
 	}{
-		{name: "same-count change", inFlatten: "UPDATE beads SET name = 'lost' WHERE id = 2;", want: "beads (rows deleted=0 modified=1)"},
-		{name: "same-count change with a later writer", inFlatten: "UPDATE beads SET name = 'lost' WHERE id = 2;", laterWrite: true, want: "beads (rows deleted=0 modified=1)"},
-		{name: "row loss with a later writer", inFlatten: "DELETE FROM beads WHERE id = 3;", laterWrite: true, want: "beads (rows deleted=1 modified=0)"},
-		{name: "row gain masking a change with a later writer", inFlatten: "INSERT INTO beads VALUES (4, 'fourth'); UPDATE beads SET name = 'lost' WHERE id = 2;", laterWrite: true, want: "beads (rows deleted=0 modified=1)"},
+		{name: "same-count change", inFlatten: "UPDATE beads SET name = 'lost' WHERE id = 2;", want: "deleted=0 modified=1)"},
+		{name: "same-count change with a later writer", inFlatten: "UPDATE beads SET name = 'lost' WHERE id = 2;", laterWrite: true, want: "deleted=0 modified=1)"},
+		{name: "row loss with a later writer", inFlatten: "DELETE FROM beads WHERE id = 3;", laterWrite: true, want: "beads (rows added=0 deleted=1 modified=0)"},
+		{name: "row gain masking a change with a later writer", inFlatten: "INSERT INTO beads VALUES (4, 'fourth'); UPDATE beads SET name = 'lost' WHERE id = 2;", laterWrite: true, want: "deleted=0 modified=1)"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -624,7 +713,98 @@ func TestCompactScriptRealDoltChangeInsideFlattenStillQuarantines(t *testing.T) 
 	}
 }
 
+// A schema change moves no row count, so the row statistics cannot see it,
+// and an added row would let a lost index pass as added-only (GPT-6.2 Astra
+// on #411). The schema check refuses it.
+func TestCompactScriptRealDoltLostIndexMaskedByAnInsertQuarantines(t *testing.T) {
+	realDolt := realDoltForFlattenWindow(t)
+	shimDir := flattenWindowShim(t, realDolt)
+	cityPath, dataDir, port := setupFlattenWindowDB(t, realDolt)
+	doltServerQueryForCompactTest(t, realDolt, port, "CREATE INDEX idx_name ON beads(name); CREATE TABLE notes (id int primary key); CALL DOLT_COMMIT('-Am', 'index beads.name, add notes');")
+	// The row is added to ANOTHER table, so only a schema check that does not
+	// depend on the row statistics of the changed table can see the loss.
+	out, err := runFlattenWindowCompact(t, realDolt, shimDir, cityPath, dataDir, port,
+		"GC_TEST_INSIDE_FLATTEN_SQL=DROP INDEX idx_name ON beads; INSERT INTO notes VALUES (1);")
+	assertShimSideSQLRan(t, shimDir, "inside.done", out)
+	assertFlattenQuarantined(t, cityPath, out, err, flattenUnexplained, "flatten_content_check", "schema changed")
+}
+
+// A branch that leaves the flatten commit and comes back reads as the
+// flatten commit again to a HEAD sample, and full GC would reclaim what was
+// committed in between (GPT-6.2 Astra on #411). The reflog shows the return.
+func TestCompactScriptRealDoltBranchThatLeavesTheFlattenAndReturnsQuarantines(t *testing.T) {
+	realDolt := realDoltForFlattenWindow(t)
+	shimDir := flattenWindowShim(t, realDolt)
+	cityPath, dataDir, port := setupFlattenWindowDB(t, realDolt)
+	out, err := runFlattenWindowCompact(t, realDolt, shimDir, cityPath, dataDir, port,
+		"GC_TEST_AFTER_FLATTEN_SQL=INSERT INTO beads VALUES (7, 'd'); CALL DOLT_COMMIT('-Am', 'bd: D'); CALL DOLT_RESET('--hard', 'HEAD~1');")
+	assertShimSideSQLRan(t, shimDir, "after.done", out)
+	assertFlattenQuarantined(t, cityPath, out, err, flattenUnproven, "flatten_sequence_check", "does not keep the commit before it as a parent")
+	if head := doltServerQueryForCompactTest(t, realDolt, port, "SELECT message FROM dolt_log ORDER BY commit_order DESC LIMIT 1"); len(head) != 1 || !isFlattenMessageForTest(head[0]) {
+		t.Fatalf("the branch should be back on the flatten commit, got %q\n%s", head, out)
+	}
+}
+
+// A writer's -Am commits the reset working set first (W, a child of the
+// base), another write lands, and the flatten's own commit then succeeds on
+// top of W. Nothing is lost; the flatten commit is a descendant of W and its
+// content holds every row of the pre-reset head plus the two written rows,
+// so full GC is deferred, not quarantined (GPT-6.2 Astra on #411).
+func TestCompactScriptRealDoltFlattenCommitOnTopOfAWritersFlattenDefers(t *testing.T) {
+	realDolt := realDoltForFlattenWindow(t)
+	shimDir := flattenWindowShim(t, realDolt)
+	cityPath, dataDir, port := setupFlattenWindowDB(t, realDolt)
+	out, err := runFlattenWindowCompact(t, realDolt, shimDir, cityPath, dataDir, port,
+		"GC_TEST_BETWEEN_RESET_AND_COMMIT_SQL=INSERT INTO beads VALUES (4, 'fourth'); CALL DOLT_COMMIT('-Am', 'bd: writer W'); INSERT INTO beads VALUES (5, 'fifth');")
+	assertShimSideSQLRan(t, shimDir, "between.done", out)
+	if err != nil {
+		t.Fatalf("compact failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "decision=added_only") {
+		t.Fatalf("want added_only for the flatten on top of W:\n%s", out)
+	}
+	if _, statErr := os.Stat(flattenWindowPendingGCMarker(cityPath)); statErr != nil {
+		t.Fatalf("full GC should be deferred with a pending-GC marker: %v\n%s", statErr, out)
+	}
+	if rows := doltServerQueryForCompactTest(t, realDolt, port, "SELECT COUNT(*) FROM beads AS OF 'HEAD'"); len(rows) != 1 || rows[0] != "5" {
+		t.Fatalf("the flatten commit should hold all five rows: %q\n%s", rows, out)
+	}
+}
+
+// A writer's W takes the reset working set intact, then a client updates a
+// row, and the flatten commit lands on W carrying the update. W is the
+// flatten and holds every row of the pre-reset head; the update is a later
+// write. Proving content on W, not on the flatten commit, keeps this healthy
+// case from quarantining (GPT-6.2 Astra on #411).
+func TestCompactScriptRealDoltUpdateAfterAWritersFlattenDefers(t *testing.T) {
+	realDolt := realDoltForFlattenWindow(t)
+	shimDir := flattenWindowShim(t, realDolt)
+	cityPath, dataDir, port := setupFlattenWindowDB(t, realDolt)
+	out, err := runFlattenWindowCompact(t, realDolt, shimDir, cityPath, dataDir, port,
+		"GC_TEST_BETWEEN_RESET_AND_COMMIT_SQL=INSERT INTO beads VALUES (4, 'fourth'); CALL DOLT_COMMIT('-Am', 'bd: writer W'); UPDATE beads SET name = 'new' WHERE id = 1;")
+	assertShimSideSQLRan(t, shimDir, "between.done", out)
+	if err != nil {
+		t.Fatalf("compact failed: %v\n%s", err, out)
+	}
+	if data, statErr := os.ReadFile(flattenWindowQuarantineMarker(cityPath)); statErr == nil {
+		t.Fatalf("an update after the writer's flatten quarantined:\n%s\n%s", data, out)
+	}
+	if !strings.Contains(out, "decision=added_only") {
+		t.Fatalf("W adds the writer's row to the pre-reset head: want added_only\n%s", out)
+	}
+	if rows := doltServerQueryForCompactTest(t, realDolt, port, "SELECT name FROM beads AS OF 'HEAD' WHERE id = 1"); len(rows) != 1 || rows[0] != "new" {
+		t.Fatalf("the flatten commit should carry the update: %q\n%s", rows, out)
+	}
+}
+
 const compactFlattenMessageForTest = "compaction: flatten history"
+
+// isFlattenMessageForTest: the flatten commit's message carries the run's
+// token since GPT-6.2 Astra round 3 on #411: "compaction: flatten history
+// (beads <pid>.<epoch>)".
+func isFlattenMessageForTest(msg string) bool {
+	return regexp.MustCompile(`^compaction: flatten history \(beads [0-9]+\.[0-9]+\)$`).MatchString(msg)
+}
 
 // A flatten whose DOLT_COMMIT fails after DOLT_RESET('--soft') succeeded
 // leaves the branch at the base with the whole database in the working set.
@@ -659,5 +839,175 @@ func TestCompactScriptRealDoltFailedFlattenCommitKeepsWriterRows(t *testing.T) {
 	rows := doltServerQueryForCompactTest(t, realDolt, port, "SELECT id, name FROM beads WHERE id >= 200 ORDER BY id")
 	if strings.Join(rows, "|") != "200,committed|201,pending" {
 		t.Fatalf("writer rows after the restore = %q, want the committed row 200 and the pending row 201 kept:\n%s", rows, out)
+	}
+}
+
+// A flatten commit whose hash result lost its value row, or vanished as a
+// whole, must not be replaced by the hash before it: with a writer's W
+// spliced in after the reset, W's readable hash would otherwise stand in for
+// F, and the walk would count the real F as a later descendant and defer.
+// Either way the run quarantines, with no pending-GC marker (GPT-6.2 Astra
+// round 3 on #411).
+func TestCompactScriptRealDoltMissingFlattenHashIsNotReplacedByAWritersHash(t *testing.T) {
+	realDolt := realDoltForFlattenWindow(t)
+	for _, tc := range []struct{ mode, want string }{
+		{"row", "could not be parsed"},
+		{"result", "does not carry this run's flatten message"},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			shimDir := flattenWindowShim(t, realDolt)
+			cityPath, dataDir, port := setupFlattenWindowDB(t, realDolt)
+			out, err := runFlattenWindowCompact(t, realDolt, shimDir, cityPath, dataDir, port,
+				"GC_TEST_BETWEEN_RESET_AND_COMMIT_SQL=INSERT INTO beads VALUES (4, 'fourth'); CALL DOLT_COMMIT('-Am', 'bd: writer W');",
+				"GC_TEST_DROP_FLATTEN_HASH="+tc.mode)
+			assertShimSideSQLRan(t, shimDir, "between.done", out)
+			assertShimSideSQLRan(t, shimDir, "dropped.done", out)
+			assertFlattenQuarantined(t, cityPath, out, err, flattenUnproven, "flatten_sequence_check", tc.want)
+			if _, statErr := os.Stat(flattenWindowPendingGCMarker(cityPath)); statErr == nil {
+				t.Fatalf("an unproven flatten must not leave a pending-GC marker:\n%s", out)
+			}
+		})
+	}
+}
+
+// The proof excuses no table the flatten commit lacks, whatever dolt_ignore
+// says (the mayor's ruling of 2026-12-20 on ga-xluyfg, after review rounds 3
+// to 5 on #411 each found a way the old exception could hide a loss). A table
+// lost between the checkpoint and the reset quarantines under a pattern with
+// a space or an overridden ignore; an exactly ignored, force-added table that
+// Dolt keeps in F still certifies.
+func TestCompactScriptRealDoltIgnoredTablesGetNoException(t *testing.T) {
+	realDolt := realDoltForFlattenWindow(t)
+	const table = "CREATE TABLE auditlog (id int primary key); INSERT INTO auditlog VALUES (1), (2); "
+	for _, tc := range []struct {
+		name, seed, inFlatten, want string
+		lost, keepsRows             bool
+	}{
+		{
+			name:      "pattern with an internal space",
+			seed:      table + "INSERT INTO dolt_ignore VALUES ('audit log', true); CALL DOLT_COMMIT('-Am', 'seed auditlog, pattern with a space');",
+			inFlatten: "DROP TABLE auditlog;",
+			lost:      true,
+		},
+		{
+			name:      "ignore overridden by a more specific unignore",
+			seed:      table + "INSERT INTO dolt_ignore VALUES ('audit*', true), ('auditlog', false); CALL DOLT_COMMIT('-Am', 'seed auditlog, unignored');",
+			inFlatten: "DROP TABLE auditlog;",
+			lost:      true,
+		},
+		{
+			// Dropping a tracked, exactly ignored table from the working set
+			// between K and the reset: Dolt 2.2.4's -A does not commit the drop
+			// of an ignored table, so F still holds it and nothing committed is
+			// lost (measured on a scratch repo, 2026-12-20). If a Dolt version
+			// ever committed that drop, F would lack the table and the run
+			// would quarantine: the proof keeps no exception.
+			name:      "exact ignore, table dropped from the working set before the flatten",
+			seed:      "INSERT INTO dolt_ignore VALUES ('auditlog', true); CALL DOLT_COMMIT('-Am', 'ignore auditlog'); CREATE TABLE auditlog (id int primary key); INSERT INTO auditlog VALUES (1), (2); CALL DOLT_ADD('--force', 'auditlog'); CALL DOLT_COMMIT('-m', 'force-add auditlog');",
+			inFlatten: "DROP TABLE auditlog;",
+			keepsRows: true,
+		},
+		{
+			// Force-added after the ignore rule, so the table is tracked at the
+			// pre-flight head under an exact ignore rule (ga-1b7c5u's shape;
+			// committing the rule with -Am instead drops the table from the
+			// committed root).
+			name: "control: an exact ignore pattern",
+			seed: "INSERT INTO dolt_ignore VALUES ('auditlog', true); CALL DOLT_COMMIT('-Am', 'ignore auditlog'); CREATE TABLE auditlog (id int primary key); INSERT INTO auditlog VALUES (1), (2); CALL DOLT_ADD('--force', 'auditlog'); CALL DOLT_COMMIT('-m', 'force-add auditlog');",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shimDir := flattenWindowShim(t, realDolt)
+			cityPath, dataDir, port := setupFlattenWindowDB(t, realDolt)
+			doltServerQueryForCompactTest(t, realDolt, port, tc.seed)
+			if rows := doltServerQueryForCompactTest(t, realDolt, port, "SELECT COUNT(*) FROM auditlog AS OF 'HEAD'"); len(rows) != 1 || rows[0] != "2" {
+				t.Fatalf("precondition: auditlog must be committed at the pre-flight head, got %q", rows)
+			}
+			var env []string
+			if tc.inFlatten != "" {
+				env = append(env, "GC_TEST_INSIDE_FLATTEN_SQL="+tc.inFlatten)
+			}
+			out, err := runFlattenWindowCompact(t, realDolt, shimDir, cityPath, dataDir, port, env...)
+			if tc.inFlatten != "" {
+				assertShimSideSQLRan(t, shimDir, "inside.done", out)
+			}
+			if tc.lost {
+				want := tc.want
+				if want == "" {
+					want = "auditlog (missing from the flatten commit)"
+				}
+				assertFlattenQuarantined(t, cityPath, out, err, flattenUnexplained, "flatten_content_check", want)
+				return
+			}
+			// Dolt 2.2.4 keeps a force-added table through both -A commits, so
+			// nothing is lost here: the control shows the stricter rule
+			// quarantines nothing a healthy flatten of an ignored table needs.
+			assertFlattenCertified(t, cityPath, out, err)
+			if tc.keepsRows {
+				if rows := doltServerQueryForCompactTest(t, realDolt, port, "SELECT COUNT(*) FROM auditlog AS OF 'HEAD'"); len(rows) != 1 || rows[0] != "2" {
+					t.Fatalf("the flatten commit should still hold auditlog's two rows: %q\n%s", rows, out)
+				}
+			}
+		})
+	}
+}
+
+// A statement after the flatten commit that fails leaves the branch on F
+// with no proof run. The restore refuses to move a branch that is neither
+// the pre-flight head nor the base, and the run must leave a GC block that a
+// later --gc-only honors (GPT-6.2 Astra round 3 on #411).
+func TestCompactScriptRealDoltFailureAfterTheFlattenCommitBlocksGC(t *testing.T) {
+	realDolt := realDoltForFlattenWindow(t)
+	shimDir := flattenWindowShim(t, realDolt)
+	cityPath, dataDir, port := setupFlattenWindowDB(t, realDolt)
+	out, err := runFlattenWindowCompact(t, realDolt, shimDir, cityPath, dataDir, port, "GC_TEST_FAIL_AFTER_FLATTEN_COMMIT=1")
+	if err == nil {
+		t.Fatalf("compact succeeded although the statement after the flatten commit failed:\n%s", out)
+	}
+	if !strings.Contains(out, "gc_test_no_such_table") {
+		t.Fatalf("the flatten call did not fail after F; the test exercised nothing:\n%s", out)
+	}
+	if head := doltServerQueryForCompactTest(t, realDolt, port, "SELECT message FROM dolt_log ORDER BY commit_order DESC LIMIT 1"); len(head) != 1 || !isFlattenMessageForTest(head[0]) {
+		t.Fatalf("HEAD should still be the flatten commit, got %q\n%s", head, out)
+	}
+	marker := flattenWindowQuarantineMarker(cityPath)
+	if got := compactMarkerValue(t, marker, "reason"); got != "flatten failed after its checkpoint and the branch could not be restored" {
+		t.Fatalf("quarantine reason = %q\n%s", got, out)
+	}
+	if strings.Contains(out, "running DOLT_GC --full") {
+		t.Fatalf("full GC must not run:\n%s", out)
+	}
+	gcOut, _ := runCompactScriptForRealDoltTest(t, filepath.Join(shimDir, "dolt"), repoRoot(t), cityPath, dataDir, port, []string{"--gc-only"},
+		"GC_TEST_SHIM_DIR="+shimDir, "GC_DOLT_COMPACT_CALL_TIMEOUT_SECS=20")
+	if strings.Contains(gcOut, "running DOLT_GC --full") {
+		t.Fatalf("--gc-only ran full GC over an unproven flatten:\n%s", gcOut)
+	}
+	if _, statErr := os.Stat(marker); statErr != nil {
+		t.Fatalf("the quarantine marker must survive --gc-only: %v\n%s", statErr, gcOut)
+	}
+}
+
+// A merge on the branch after the flatten commit keeps the commit before it
+// reachable as a parent, so nothing is orphaned: the run defers full GC as
+// for any writer after F, and does not quarantine (GPT-6.2 Astra round 3 on
+// #411).
+func TestCompactScriptRealDoltMergeAfterTheFlattenDefers(t *testing.T) {
+	realDolt := realDoltForFlattenWindow(t)
+	shimDir := flattenWindowShim(t, realDolt)
+	cityPath, dataDir, port := setupFlattenWindowDB(t, realDolt)
+	out, err := runFlattenWindowCompact(t, realDolt, shimDir, cityPath, dataDir, port,
+		"GC_TEST_AFTER_FLATTEN_SQL=CALL DOLT_BRANCH('side'); CALL DOLT_CHECKOUT('side'); INSERT INTO beads VALUES (9, 'side'); CALL DOLT_COMMIT('-Am', 'bd: side'); CALL DOLT_CHECKOUT('main'); INSERT INTO beads VALUES (8, 'main'); CALL DOLT_COMMIT('-Am', 'bd: main'); CALL DOLT_MERGE('side');")
+	assertShimSideSQLRan(t, shimDir, "after.done", out)
+	if data, statErr := os.ReadFile(flattenWindowQuarantineMarker(cityPath)); statErr == nil {
+		t.Fatalf("a merge after the flatten quarantined:\n%s\n%s", data, out)
+	}
+	if err != nil {
+		t.Fatalf("compact failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "deferring full GC until the next quiet run") {
+		t.Fatalf("commits on top of F should defer full GC:\n%s", out)
+	}
+	if parents := doltServerQueryForCompactTest(t, realDolt, port, "SELECT COUNT(*) FROM dolt_commit_ancestors WHERE commit_hash = HASHOF('HEAD')"); len(parents) != 1 || parents[0] != "2" {
+		t.Fatalf("HEAD should be a merge commit: %q\n%s", parents, out)
 	}
 }

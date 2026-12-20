@@ -635,15 +635,21 @@ flatten commit)` must show no change (certified, full GC) or rows added only
 
 | Reason | Meaning |
 |--------|---------|
-| `post-flatten sequence unproven` | The reflog does not prove the sequence: the commit hashes could not be read from the flatten call, the pre-flight head has left Dolt's in-memory reflog ring (the newest 5,000 root updates; a server restart empties it), the branch came back to the pre-flight head after preflight read it, or an entry is not a direct child of the one before. `flatten_sequence_check` says which. |
+| `post-flatten sequence unproven` | The reflog does not prove the sequence: the commit hashes could not be read from the flatten call, the pre-flight head has left Dolt's in-memory reflog ring (the newest 5,000 root updates; a server restart empties it), the branch came back to the pre-flight head after preflight read it, an entry is not a direct child of the one before, or the entry taken as the checkpoint or the flatten commit does not carry this run's own message. `flatten_sequence_check` says which. |
 | `post-flatten content differs from the pre-reset head` | The flatten commit deleted or modified rows of the pre-reset head, or a table committed at the pre-flight head is gone. `flatten_content_check` names the tables. |
-| `post-flatten content proof failed` | A diff or hash probe of the content proof failed. |
-| `branch left the flatten commit before full GC` | After a certified flatten the branch moved to something that is not a descendant of the flatten commit. |
+| `post-flatten content proof failed` | A diff or hash probe of the content proof failed, or the table names it returned could not be decoded. |
+| `flatten failed after its checkpoint and the branch could not be restored` | The flatten call failed after the checkpoint (for example the statement after the flatten commit), and the branch was neither at the pre-flight head nor at the base, so it was left where it was. Nothing proved what it holds; read `dolt_log` and `dolt_reflog('main')` before clearing. |
+| `post-flatten final fence unproven` | Before full GC (or a deferral of it), a fresh reflog read did not prove the branch still on the flatten commit: it moved to something that is not a descendant (a merge that keeps the commit before it as a parent counts as one), even if it came back, or the read failed. `flatten_fence_check` says which. |
 
 The markers carry `flatten_checkpoint`, `flatten_pre_reset_head_proven`,
-`flatten_sequence_check` and `flatten_content_check`. None of these four
-reasons auto-clears. Markers written before ga-xluyfg.2 can carry the reasons
-below, which current runs no longer write:
+`flatten_sequence_check`, `flatten_content_check` and `flatten_fence_check`,
+and since ga-xluyfg.3 the v2 evidence: `marker_version=2`, `proof_version`,
+`run_token`, `flatten_branch`, `flatten_base`, `flatten_content_target` (the
+commit the content proof compared with the pre-reset head),
+`flatten_content_tables` and `flatten_descendants_after`. A pending-GC marker
+written by a deferral or a failed full GC carries the same fields. None of
+these reasons auto-clears. Markers written before ga-xluyfg.2 can carry the
+reasons below, which current runs no longer write:
 
 | Reason | Meaning |
 |--------|---------|
@@ -673,14 +679,71 @@ full GC in the same cycle. Any probe failure, deleted or modified row, drift
 outside the proved set, or any other reason keeps the marker and blocks GC.
 You do not need to clear these by hand — check the compactor log first.
 
-When flatten verify sees a concurrent writer (HEAD moved across the flatten
-window), those table-hash reasons are not written. Compact defers full GC to
-the next run instead. That includes a busy database that both appends rows
-(row-count gain plus hash drift on one table) and updates rows (same-count
-hash drift on another) during the window, provided `DOLT_DIFF` proves the
-same-count tables only gained rows relative to the preflight commit. Mixed
-append-plus-update without a proven writer, or with a same-count table whose
-diff shows modified or deleted rows, still quarantines.
+### A flatten in progress, or a run that ended without a verdict
+
+Before the flatten call that holds its reset, a run writes and reads back
+`.gc/runtime/packs/dolt/compact-in-progress/<database>` (reason
+`flatten in progress: the run that wrote this marker has not reached its
+verdict`, with `run_token`, `pid`, `flatten_branch`, `flatten_base`,
+`flatten_preflight_head` and `flatten_checkpoint_message`). The same run
+removes it once its outcome is on record: a certified proof (just before full
+GC), a pending-GC marker for a deferral, or a quarantine marker. The
+replacing marker must read back complete at its exact path first; if it
+cannot be installed, the in-progress marker stays. It also stays when the
+flatten call itself fails, even after the branch is restored: a failed call
+does not show that the server has finished the statements it was sent. The
+run then appends an `outcome=` line saying what it saw.
+
+While it stands, the scheduled flatten, `--gc-only` and the bare GC all refuse
+the database, and each refusal raises a `dolt.compact.quarantine` event of
+type `compact-in-progress` (mail on first sight and after the reminder
+backstop, like a quarantine). A state or marker directory the run cannot
+read also refuses, with an event and a mail on every refused run. `gc dolt
+health` lists a marker whose `pid` is no longer running, and flags one older
+than 6 hours for investigation. Such a marker means the run was killed, timed
+out, lost its host, could not install the marker that records its verdict, or
+had its flatten call fail (its stderr, the `outcome=` line and
+`compact-decisions.jsonl` say which), and its flatten may be unproven.
+
+To clear it, first make sure the run and every statement it sent are over.
+Killing the compactor does not kill the `dolt` SQL client it started, so a
+gone `pid` is not enough: no compactor-started `dolt sql` client process may
+still be running (`pgrep -fl 'dolt .* sql'` lists clients; the server is
+`dolt sql-server`), and `SHOW FULL PROCESSLIST` must show no session connected
+to that database by the compactor's user other than your own, whenever it
+started: the flatten opens its connection after the marker is written, and
+the server can keep running a statement after its client has gone. If a
+session remains, `KILL` it (or wait for it to end) before going on. Then read
+`dolt_reflog('<flatten_branch>')` oldest first. Order by the reflog itself,
+which uses the server's clock; never by the marker's `created_at`, which
+uses the compactor's.
+
+1. **The reflog holds this run's checkpoint entry (its message is
+   `flatten_checkpoint_message`), and no entry after it is at
+   `flatten_base` or carries the message
+   `compaction: flatten history (<run_token>)`**: the reset never took
+   effect and nothing was flattened. Remove the marker. If the reflog holds
+   no checkpoint entry, you cannot tell a run that stopped before its
+   checkpoint from a reflog that has dropped it (it keeps only the newest
+   5,000 root updates and is emptied by a server restart): keep the marker
+   and escalate. An entry at `flatten_preflight_head` is not a substitute (a
+   restore after the reset returns there), and neither is ancestry (a merge
+   can bring the pre-flight head back into a history that holds a flatten).
+   This step assumes nobody has moved the branch onto a compactor commit by
+   hand since the run (such a move would add a later entry with the same
+   message); if anyone may have, keep the marker and escalate.
+2. **The branch moved to `flatten_base` after it**: find the pre-reset tip P,
+   the last reflog entry before that move (the checkpoint, whose message is
+   `flatten_checkpoint_message`, or a writer commit on top of it), and the
+   state that took the reset working set: the child of `flatten_base` on the
+   branch (the flatten commit, or a writer's commit that got there first); if
+   the run restored the branch to `flatten_preflight_head` afterwards (its
+   `outcome=` line says so) or died between the reset and the flatten commit,
+   the working set (`'WORKING'`). `DOLT_DIFF_STAT(P, <that state>)` must show
+   no deleted or modified rows and no table of P missing, and a commit you
+   compared must still be on the branch (`dolt_log`). Otherwise keep the
+   marker and escalate.
+3. Remove the marker and rerun `gc dolt compact --only-db <database>`.
 
 Quarantine markers also carry structured evidence. New markers include the
 database name, the preflight/flatten/post-verify HEADs, the
@@ -753,7 +816,7 @@ Safe marker-clear procedure:
    the marker contents and command output.
 
 `gc dolt compact --gc-only` and the bare-GC path refuse databases with
-quarantine markers unconditionally. The scheduled `gc dolt compact` flatten
+quarantine or in-progress markers unconditionally. The scheduled `gc dolt compact` flatten
 path also refuses, except for the four auto-clearable reasons above, which it
 may clear on its own after proving content preservation. The refusal output
 repeats the marker path, reason, key evidence fields, and the clear/retry

@@ -22,7 +22,8 @@ func assertCompactNoStatementsAfterFlattenButLiveProbes(t *testing.T, log string
 		}
 		for _, rest := range lines[i+1:] {
 			rest = strings.TrimSpace(rest)
-			if rest == "" {
+			// The last line of the flatten invocation itself, not a new one.
+			if rest == "" || rest == "SELECT 'flatten' AS gc_compact_step;" {
 				continue
 			}
 			if rest != "db=beads query="+compactLiveProbeQuery {
@@ -72,12 +73,12 @@ func TestCompactScriptLiveGateQuarantineAllowsFlattenRestoration(t *testing.T) {
 		{
 			name:        "flatten reset fails",
 			mode:        "flatten_failure",
-			restoration: []string{"reset exploded", "already at pre-flatten HEAD=headcommit"},
+			restoration: []string{"reset exploded", "already at pre-flatten HEAD=" + compactFakeHeadCommit},
 		},
 		{
 			name:        "flatten commit fails and HEAD is restored",
 			mode:        "commit_failure_after_reset",
-			restoration: []string{"commit rejected after reset", "restored pre-flatten HEAD=headcommit"},
+			restoration: []string{"commit rejected after reset", "restored pre-flatten HEAD=" + compactFakeHeadCommit},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

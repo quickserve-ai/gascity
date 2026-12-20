@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Real-Dolt regressions for #5958: the scheduled compactor must never flatten
@@ -103,10 +104,29 @@ func (c *historyProtectionCity) compactCommand(extraEnv ...string) (string, erro
 
 func (c *historyProtectionCity) compactCommandWithArgs(args []string, extraEnv ...string) (string, error) {
 	c.t.Helper()
+	c.waitPastHeadSecond()
 	env := append([]string{"GC_DOLT_COMPACT_THRESHOLD_COMMITS=" + strconv.Itoa(historyProtectionThreshold)}, extraEnv...)
 	out, err := runCompactScriptForRealDoltTest(c.t, c.dolt, c.root, c.city, c.dataDir, c.port, args, env...)
 	c.t.Logf("compact %v (err=%v):\n%s", args, err, out)
 	return out, err
+}
+
+// waitPastHeadSecond waits until the server clock is past the second of the
+// branch's newest reflog entry. The flatten proof refuses a pre-flight head
+// whose reflog entry falls in the same second as preflight's clock read (a
+// return to it cannot be ruled out there), so a run started right after a
+// fixture commit would quarantine by chance (seen in bazel CI on #411). It
+// costs nothing when the head is already older than the current second.
+func (c *historyProtectionCity) waitPastHeadSecond() {
+	c.t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if c.cell("SELECT COUNT(*) FROM dolt_reflog('main') WHERE UNIX_TIMESTAMP(ref_timestamp) >= UNIX_TIMESTAMP(NOW())") == "0" {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	c.t.Fatalf("the server clock did not pass the newest reflog entry's second within 3 s")
 }
 
 func (c *historyProtectionCity) compact(extraEnv ...string) string {
@@ -439,5 +459,72 @@ func TestCompactHistoryRealDoltPastDatedCommitDoesNotHideRoot(t *testing.T) {
 	}
 	if rows := c.cell("SELECT COUNT(*) FROM beads"); rows != "36" {
 		t.Fatalf("rows = %s, want 36", rows)
+	}
+}
+
+// Only a message this compactor could have generated for THIS database marks
+// history as already flattened: the legacy exact message, or "(<this db>
+// <pid>.<epoch>)" with positive pid and epoch. A hand-written root child, one
+// naming another database, or an impossible token does not, and its history
+// stays protected (GPT-6.2 Astra rounds 4-6 on #411).
+func TestCompactHistoryRealDoltOnlyGeneratedFlattenMessagesMarkOwnedHistory(t *testing.T) {
+	for _, tc := range []struct {
+		message string
+		owned   bool
+	}{
+		{"compaction: flatten history (manual import", false},
+		{"compaction: flatten history (manual import)", false},
+		{"compaction: flatten history (-audit 12.34)", false},
+		{"Compaction: Flatten History (beads 4242.1797766764)", false},
+		{"COMPACTION: FLATTEN HISTORY", false},
+		{"compaction: flatten history (beads 0.34)", false},
+		{"compaction: flatten history (mysql 12.34)", false},
+		{"compaction: flatten history (audit_log 12.34)", false},
+		{"compaction: flatten history (beads 18446744073709551616.1797766764)", false},
+		{"compaction: flatten history (beads 4242.34)", false},
+		{"compaction: flatten history (beads 4242.1797766764)", true},
+	} {
+		t.Run(tc.message, func(t *testing.T) {
+			c := newHistoryProtectionCity(t)
+			seedTeamHistory(t, c.dolt, c.dbDir(), 0)
+			c.start()
+			root := c.rootCommit()
+			c.addCommits(1, 5)
+			c.sql(fmt.Sprintf("CALL DOLT_RESET('--soft', '%s'); CALL DOLT_COMMIT('-Am', '%s');", root, tc.message))
+			c.addCommits(100, historyProtectionThreshold+10)
+			out := c.compact()
+			stampedRoot := strings.Contains(out, "set gc-compact-base="+root+": history already flattened by this compactor")
+			if stampedRoot != tc.owned {
+				t.Fatalf("root child %q: stamped at root = %v, want %v\n%s", tc.message, stampedRoot, tc.owned, out)
+			}
+			if !tc.owned && c.tag() == root {
+				t.Fatalf("root child %q: the watermark is at root; its history is not protected\n%s", tc.message, out)
+			}
+		})
+	}
+}
+
+// First sight with a zero threshold flattens onto a watermark equal to the
+// pre-flight head itself: the reflog then holds H, K, H (the reset), F. The
+// anchor is H's entry before K, so the reset is not read as a return to H
+// and the run does not quarantine (GPT-6.2 Astra round 4 on #411).
+func TestCompactHistoryRealDoltZeroThresholdOnTheWatermarkDoesNotQuarantine(t *testing.T) {
+	c := newHistoryProtectionCity(t)
+	seedTeamHistory(t, c.dolt, c.dbDir(), 0)
+	c.start()
+	c.compact()
+	if c.tag() == "" {
+		t.Fatalf("first sight did not stamp the watermark")
+	}
+	out, err := c.compactCommand("GC_DOLT_COMPACT_THRESHOLD_COMMITS=0")
+	if strings.Contains(out, "quarantine") {
+		t.Fatalf("a zero-threshold run on the watermark quarantined: %v\n%s", err, out)
+	}
+	if err != nil {
+		t.Fatalf("compact failed: %v\n%s", err, out)
+	}
+	// The run must have flattened and proven, not skipped early.
+	if !strings.Contains(out, "decision=certified") {
+		t.Fatalf("a zero-threshold run on the watermark should flatten and certify:\n%s", out)
 	}
 }
