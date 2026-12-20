@@ -169,6 +169,14 @@ type fakeClaudePane struct {
 	// that Backspace a no-op: a box that will not leave shell mode.
 	shell        bool
 	stuckInShell bool
+	// faintShellMarker draws the "!" of the shell-mode marker faint in a
+	// styled capture (#408 review, round 5).
+	faintShellMarker bool
+	// shellAfterPaste opens shell mode right after the first literal text,
+	// the way a person may between the clear and the submit key.
+	shellAfterPaste bool
+	// literals is every literal text sent.
+	literals []string
 	// shellRan is every draft Enter ran as a shell command.
 	shellRan []string
 
@@ -291,7 +299,11 @@ func (f *fakeClaudePane) renderStyled(escapes bool) []string {
 				}
 			}
 			if f.shell {
-				lines = append(lines, shellModeLine+row)
+				marker := shellModeLine
+				if escapes && f.faintShellMarker {
+					marker = "\x1b[2m!\x1b[0m\u00a0"
+				}
+				lines = append(lines, marker+row)
 			} else {
 				lines = append(lines, "❯ "+row)
 			}
@@ -419,6 +431,10 @@ func (f *fakeClaudePane) sendKeys(args []string) {
 			f.captureErrAfterPaste = 0
 		}
 		text := strings.Join(keys, " ")
+		f.literals = append(f.literals, text)
+		if f.shellAfterPaste {
+			defer func() { f.shell = true }()
+		}
 		c := f.cur()
 		f.draft = f.draft[:c] + text + f.draft[c:]
 		f.setCursor(c + len(text))
@@ -869,8 +885,11 @@ func TestNudgeSessionDefersWhenShellModeWillNotClear(t *testing.T) {
 
 			err := tm.NudgeSession(pane.sessionName, "ga-ty5vno probe")
 			assertDeferred(t, err, NudgeDeferReasonShellMode)
-			if len(pane.shellRan) != 0 || len(pane.submitted) != 0 {
-				t.Fatalf("ran %q, submitted %q; want nothing", pane.shellRan, pane.submitted)
+			if len(pane.shellRan) != 0 || len(pane.submitted) != 0 || len(pane.literals) != 0 {
+				t.Fatalf("ran %q, submitted %q, typed %q; want nothing", pane.shellRan, pane.submitted, pane.literals)
+			}
+			if strings.Contains(err.Error(), "should-never-run") {
+				t.Fatalf("the deferral carries the box's text: %v", err)
 			}
 			if pane.draft != "" {
 				t.Fatalf("box holds %q; want the text cleared and nothing typed", pane.draft)
@@ -893,11 +912,75 @@ func TestNudgeSessionSendsNoShellModeKeysOnceAClientAttaches(t *testing.T) {
 	pane.attachOnCapture = 3
 	tm := newFakeClaudeTmux(pane)
 
-	_ = tm.NudgeSession(pane.sessionName, "ga-ty5vno probe")
-	if pane.keyCount("BSpace") != 0 || pane.keyCount("C-u") != 0 {
-		t.Fatalf("keys = %q, want none once a client attached", pane.keys)
+	err := tm.NudgeSession(pane.sessionName, "ga-ty5vno probe")
+	if err == nil {
+		t.Fatal("NudgeSession delivered; want it stopped once a client attached")
 	}
-	if len(pane.shellRan) != 0 || len(pane.submitted) != 0 {
-		t.Fatalf("ran %q, submitted %q; want nothing", pane.shellRan, pane.submitted)
+	if len(pane.keys) != 0 || len(pane.literals) != 0 {
+		t.Fatalf("keys %q, typed %q; want none once a client attached", pane.keys, pane.literals)
+	}
+	if pane.draft != "ls" || !pane.shell {
+		t.Fatalf("box = %q (shell %v); want the person's shell draft untouched", pane.draft, pane.shell)
+	}
+}
+
+// A faint "!" marker, and a box of spaces with the cursor at its start (it
+// reads empty, and Backspace there does nothing): both still leave shell mode
+// and deliver, and nothing runs as a command.
+func TestNudgeSessionLeavesShellModeEdgeBoxes(t *testing.T) {
+	for name, setup := range map[string]func(*fakeClaudePane){
+		"faint marker":                func(f *fakeClaudePane) { f.faintShellMarker = true },
+		"faint marker, text":          func(f *fakeClaudePane) { f.faintShellMarker, f.draft = true, "make deploy" },
+		"spaces, cursor at the start": func(f *fakeClaudePane) { f.draft, f.cursor = "    ", 0 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			pane := newFakeClaudePane("")
+			pane.shell = true
+			setup(pane)
+			tm := newFakeClaudeTmux(pane)
+			const msg = "ga-ty5vno edge probe"
+
+			if err := tm.NudgeSession(pane.sessionName, msg); err != nil {
+				t.Fatalf("NudgeSession: %v", err)
+			}
+			if len(pane.shellRan) != 0 || pane.shell {
+				t.Fatalf("ran %q, still in shell mode %v", pane.shellRan, pane.shell)
+			}
+			if !slices.Equal(pane.submitted, []string{msg}) {
+				t.Fatalf("Claude received %q, want only %q", pane.submitted, msg)
+			}
+		})
+	}
+}
+
+// Shell mode opened after the text went in, on a detached pane: the submit
+// key is withheld, so nothing runs as a command.
+func TestNudgeSessionWithholdsSubmitWhenShellModeOpensAfterPaste(t *testing.T) {
+	pane := newFakeClaudePane("")
+	pane.shellAfterPaste = true
+	tm := newFakeClaudeTmux(pane)
+
+	err := tm.NudgeSession(pane.sessionName, "ga-ty5vno probe")
+	assertDeferred(t, err, NudgeDeferReasonShellMode)
+	if len(pane.shellRan) != 0 || pane.keyCount("Enter") != 0 {
+		t.Fatalf("ran %q, keys %q; want no Enter", pane.shellRan, pane.keys)
+	}
+}
+
+// The clear's own read fails: whether the box is in shell mode cannot be
+// told, so nothing is typed.
+func TestNudgeSessionTypesNothingWhenTheClearCannotReadTheBox(t *testing.T) {
+	pane := newFakeClaudePane("")
+	pane.shell = true
+	pane.captureErr = errors.New("capture failed under load")
+	pane.captureErrOnCapture = 4
+	tm := newFakeClaudeTmux(pane)
+
+	err := tm.NudgeSession(pane.sessionName, "ga-ty5vno probe")
+	if !errors.Is(err, ErrNudgeDeferredHumanPrompt) {
+		t.Fatalf("NudgeSession = %v, want a deferral", err)
+	}
+	if len(pane.literals) != 0 || len(pane.keys) != 0 || len(pane.shellRan) != 0 {
+		t.Fatalf("typed %q, keys %q, ran %q; want nothing", pane.literals, pane.keys, pane.shellRan)
 	}
 }
