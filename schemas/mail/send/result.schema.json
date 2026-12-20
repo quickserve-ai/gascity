@@ -26,7 +26,10 @@
     "message": { "$ref": "#/$defs/message" },
     "messages": { "type": "array", "items": { "$ref": "#/$defs/message" } },
     "count": { "type": "integer", "minimum": 0 },
-    "notified": { "type": "boolean" }
+    "notified": { "type": "boolean" },
+    "held": { "type": "boolean" },
+    "held_reason": { "type": "string" },
+    "held_recipients": { "type": "array", "items": { "type": "string" } }
   },
   "additionalProperties": true
 }

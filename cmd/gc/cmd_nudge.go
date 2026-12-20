@@ -1963,7 +1963,10 @@ func queuedMailNudgeReference(n notify.Notification) *nudgeReference {
 // notification to the pre-plane wake text and walks exactly the delivery
 // ladder sendMailNotifyWithWorker always walked — live wait-idle nudge,
 // managed enqueue+wake, plain local queue — byte-for-byte, so seats on the
-// default transport see zero behavioral difference.
+// default transport see zero behavioral difference. When the live nudge is
+// refused by the human-prompt guard the hint is queued all the same, and the
+// result is notify.OutcomeQueuedHeld with a *mailNotifyHeldError carrying
+// the guard's reason, so the sender can be told it was not delivered now.
 //
 //nolint:unparam // the Outcome return is the notification-plane transport contract (claudemsg-bridge-design §4); the session transport's current callers consume only the error
 func deliverSessionNotification(target nudgeTarget, store beads.Store, sp runtime.Provider, n notify.Notification) (notify.Outcome, error) {
@@ -1990,6 +1993,7 @@ func deliverSessionNotification(target nudgeTarget, store beads.Store, sp runtim
 	if err != nil {
 		return "", err
 	}
+	var held *mailNotifyHeldError
 	if obs.Running {
 		handle, err := workerHandleForNudgeTarget(target, sessStore, sp)
 		if err == nil {
@@ -2013,6 +2017,33 @@ func deliverSessionNotification(target nudgeTarget, store beads.Store, sp runtim
 				}
 				stampLastNudgeDeliveredAt(sessFront, target.sessionID, time.Now())
 				return notify.OutcomeDelivered, nil
+			}
+			// The human-prompt guard refused to type: a person's draft or a
+			// dialog is on screen. Queue exactly as below, but say so
+			// (ga-8xlls0): a held wake must not read like a delivered one.
+			if reason, ok := tmux.NudgeDeferredReason(nudgeErr); ok {
+				held = &mailNotifyHeldError{Seat: target.agentKey(), Reason: reason, AfterTyping: tmux.NudgeDeferredAfterTyping(nudgeErr)}
+			} else if errors.Is(nudgeErr, runtime.ErrPendingInteraction) {
+				// A permission menu does not reach the guard: the check before
+				// typing refuses, or the one before Enter does. The error does
+				// not say which, so the text may already be in the box. A
+				// provider that refused outright (ACP) sent nothing.
+				held = &mailNotifyHeldError{
+					Seat:       target.agentKey(),
+					Reason:     tmux.NudgeDeferReasonApprovalPrompt,
+					MaybeTyped: !errors.Is(nudgeErr, runtime.ErrNudgeRefusedPendingInteraction),
+				}
+			} else if !errors.Is(nudgeErr, tmux.ErrNudgeSubmitUnconfirmed) {
+				// The idle wait times out behind a menu or dialog without
+				// naming it. Not asked after an unconfirmed submit: that wake
+				// may have landed, and a menu up now cannot say it did not.
+				if pending, perr := handle.Pending(context.Background()); perr == nil && pending != nil {
+					reason := tmux.NudgeDeferReasonApprovalPrompt
+					if pending.Kind == "human-input" {
+						reason = tmux.NudgeDeferReasonSelectionPrompt // a person's prompt of a kind the seat does not name
+					}
+					held = &mailNotifyHeldError{Seat: target.agentKey(), Reason: reason}
+				}
 			}
 		}
 	}
@@ -2038,8 +2069,37 @@ func deliverSessionNotification(target nudgeTarget, store beads.Store, sp runtim
 	if obs.Running {
 		maybeStartNudgePoller(target)
 	}
+	if held != nil {
+		return notify.OutcomeQueuedHeld, held
+	}
 	return notify.OutcomeQueuedLocal, nil
 }
+
+// errMailNotifyHeld is the sentinel a held notification's error matches:
+// the human-prompt guard refused the live wake, and the hint is queued for
+// the seat's next safe boundary (ga-8xlls0).
+var errMailNotifyHeld = errors.New("notification held: the seat's input box has unsent text or a dialog")
+
+// mailNotifyHeldError accompanies notify.OutcomeQueuedHeld. The hint WAS
+// queued; this error only tells the sender it was not delivered now, and
+// why (the guard's reason, e.g. human_draft).
+type mailNotifyHeldError struct {
+	Seat   string
+	Reason string
+	// AfterTyping: the guard withheld the submit after wake text had reached
+	// the box, so "nothing was typed" would be untrue.
+	AfterTyping bool
+	// MaybeTyped: a permission menu refused the wake at one of two checks,
+	// before typing or before Enter, and the error does not say which.
+	MaybeTyped bool
+}
+
+func (e *mailNotifyHeldError) Error() string {
+	return fmt.Sprintf("%v (seat %q, %s)", errMailNotifyHeld, e.Seat, e.Reason)
+}
+
+// Is makes errors.Is(err, errMailNotifyHeld) true.
+func (e *mailNotifyHeldError) Is(target error) bool { return target == errMailNotifyHeld }
 
 func resolveNudgeTarget(identifier string, warningWriter ...io.Writer) (nudgeTarget, error) {
 	return resolveNudgeTargetPreferringHookIdentity(identifier, false, warningWriter...)
