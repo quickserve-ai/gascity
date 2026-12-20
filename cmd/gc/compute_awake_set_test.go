@@ -79,9 +79,9 @@ func TestNamedAlways_DrainedCompatibilityStateStillWakes(t *testing.T) {
 	assertReason(t, result, "deacon", "named-always")
 }
 
-// A city stop parks every seat with sleep_reason=city-stop. That reason holds
-// no always-on named seat asleep at the next start; an on-demand one waits for
-// work or an explicit wake (ga-skv6sc).
+// A city stop parks every seat with sleep_reason=city-stop. The wake decision
+// at the next start still picks an always-on named seat; an on-demand one
+// waits for work or an explicit wake (ga-skv6sc).
 func TestNamedSession_CityStopHoldsOnlyOnDemandAsleep(t *testing.T) {
 	result := computeAwakeSetChecked(t, AwakeInput{
 		Agents: []AwakeAgent{{QualifiedName: "deacon"}, {QualifiedName: "archer"}},
