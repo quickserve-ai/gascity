@@ -1,9 +1,6 @@
 package main
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"path/filepath"
 	"strings"
 
 	"github.com/gastownhall/gascity/internal/session"
@@ -20,12 +17,7 @@ const loginKeyMetadata = "started_login_key"
 // launchTranscriptRoots applies. The path is hashed so no account folder name
 // lands in session metadata.
 func launchLoginKey(tp TemplateParams) string {
-	dir := strings.TrimSpace(tp.OperatorEnv["CLAUDE_CONFIG_DIR"])
-	if !filepath.IsAbs(dir) {
-		return ""
-	}
-	sum := sha256.Sum256([]byte(filepath.Clean(dir)))
-	return hex.EncodeToString(sum[:8])
+	return session.LaunchLoginKey(tp.OperatorEnv["CLAUDE_CONFIG_DIR"])
 }
 
 // recordedLogin is the started_login_key value a committed start writes:
@@ -56,14 +48,8 @@ func recordedLogin(tp TemplateParams, sessionKey string) string {
 // claude). An unrecorded login (from before started_login_key, adopted, or
 // recorded for another key) keeps the probe's verdict.
 func loginMoved(row session.Info, tp TemplateParams) bool {
-	login, key, ok := strings.Cut(strings.TrimSpace(row.StartedLoginKey), "/")
-	if !ok || key == "" || key != strings.TrimSpace(row.SessionKey) ||
-		!strings.EqualFold(sessionTranscriptProvider(tp.ResolvedProvider, row), "claude") {
+	if !strings.EqualFold(sessionTranscriptProvider(tp.ResolvedProvider, row), "claude") {
 		return false
 	}
-	now := launchLoginKey(tp)
-	if now == "" {
-		now = "none"
-	}
-	return login != now
+	return session.RecordedLoginMoved(row.StartedLoginKey, row.SessionKey, launchLoginKey(tp))
 }
