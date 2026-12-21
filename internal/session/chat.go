@@ -326,30 +326,12 @@ func (m *Manager) retainFailedResume(id, sessName string, env map[string]string,
 	return fmt.Errorf("session %s: %w after failed resume; run `gc session reset %s` to start fresh: %w", id, ErrConversationRetained, id, startErr)
 }
 
-// retryFreshStartAfterStaleKey recovers a resume that died during startup by
-// relaunching the session fresh. startErr is the failed Start's error, nil
-// when the launch started and then exited.
-func (m *Manager) retryFreshStartAfterStaleKey(
-	ctx context.Context,
-	id string,
-	b *beads.Bead,
-	sessName,
-	resumeCommand string,
-	cfg runtime.Config,
-	startErr error,
-	unroute func(),
-) (bool, error) {
-	if retainsCommittedConversation(infoFromPersistedBead(*b)) {
-		return false, m.retainFailedResume(id, sessName, cfg.Env, startErr, unroute)
-	}
-	// An empty session_key does not mean there is nothing to recover. The
-	// command can still carry a generated resume shape, because it was built
-	// while the key was present and the key was cleared before this start ran.
-	// Refusing the recovery on an empty key is what made that launch
-	// unrecoverable: the caller returned the start error, the supervisor
-	// retried the identical doomed command, and the loop never converged.
-	// stripResumeFlag is an exact no-op on an empty key, so this case falls
-	// through to the value-agnostic strip below.
+// freshStartCommand is resumeCommand with its resume shape removed, for a
+// fresh start of b's session: the keyed "<resume_flag> <key>" and
+// "<session_id_flag> <key>" strips, then, where a key embedded in the command
+// diverged from b's, the stored start command or a value-agnostic strip. A
+// command with no resume shape comes back unchanged.
+func freshStartCommand(id string, b beads.Bead, resumeCommand string) string {
 	resumeFlag := b.Metadata["resume_flag"]
 	sessionKey := b.Metadata["session_key"]
 	freshCmd := stripResumeFlag(resumeCommand, resumeFlag, b.Metadata["session_key"])
@@ -403,6 +385,35 @@ func (m *Manager) retryFreshStartAfterStaleKey(
 			freshCmd = stripResumeFlagArg(resumeCommand, resumeFlag, b.Metadata["resume_style"])
 		}
 	}
+	return freshCmd
+}
+
+// retryFreshStartAfterStaleKey recovers a resume that died during startup by
+// relaunching the session fresh. startErr is the failed Start's error, nil
+// when the launch started and then exited.
+func (m *Manager) retryFreshStartAfterStaleKey(
+	ctx context.Context,
+	id string,
+	b *beads.Bead,
+	sessName,
+	resumeCommand string,
+	cfg runtime.Config,
+	startErr error,
+	unroute func(),
+) (bool, error) {
+	if retainsCommittedConversation(infoFromPersistedBead(*b)) {
+		return false, m.retainFailedResume(id, sessName, cfg.Env, startErr, unroute)
+	}
+	// An empty session_key does not mean there is nothing to recover. The
+	// command can still carry a generated resume shape, because it was built
+	// while the key was present and the key was cleared before this start ran.
+	// Refusing the recovery on an empty key is what made that launch
+	// unrecoverable: the caller returned the start error, the supervisor
+	// retried the identical doomed command, and the loop never converged.
+	// stripResumeFlag is an exact no-op on an empty key, so this case falls
+	// through to the value-agnostic strip below.
+	sessionKey := b.Metadata["session_key"]
+	freshCmd := freshStartCommand(id, *b, resumeCommand)
 	// On the empty-key path there is no stale key to clear and no orphan of our
 	// own to sweep, so a command that the strips left untouched carries no
 	// resume shape at all. Relaunching it verbatim repeats the same failure at the
@@ -725,6 +736,23 @@ func (m *Manager) ensureRunningOn(ctx context.Context, by Actor, id string, b be
 		return err
 	}
 	b = fresh
+	// A conversation started under another Claude login than this launch's
+	// is not resumable: Claude refuses it ("This session belongs to another
+	// account"). An attach, message or nudge that wakes a stopped row then
+	// starts it fresh, as the reconciler's starts do, with the prior key
+	// stamped (ga-r5zcs8, ga-sr0lhb). Judged on the row read under the lease
+	// and on the env this launch runs under.
+	if startCrossesLogin(b.Metadata, hints.Env) {
+		freshCmd := freshStartCommand(id, b, resumeCommand)
+		if err := m.clearStaleResumeMetadata(id, &b); err != nil {
+			if unroute != nil {
+				unroute()
+			}
+			return err
+		}
+		log.Printf("session: %s was started under another Claude login; starting it fresh, prior key stamped", id)
+		resumeCommand = freshCmd
+	}
 
 	cfg := hints
 	cfg.Command = resumeCommand
