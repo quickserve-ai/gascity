@@ -106,9 +106,13 @@ func (cr *CityRuntime) enterBeadsQuiescenceIfDue(ctx context.Context) bool {
 	}
 	// Store work dispatched before the city went quiescent (an autoclose run
 	// for a drained session's wisp) may still be reading; work dispatched
-	// from now on defers itself. The pairs go once none has been in flight
-	// for a whole tick, so no straggler read restarts them.
-	cr.retireSuspendedScopes(ctx, suspended, func(string) bool { return !cr.cs.storeWorkInFlight() })
+	// from now on defers itself. So may a drain-ack stop: its kill empties
+	// the running list above while its goroutine still reads and releases
+	// the session's bead (ga-2cqr6l). The pairs go once neither has been in
+	// flight for a whole tick, so no straggler read restarts them.
+	cr.retireSuspendedScopes(ctx, suspended, func(string) bool {
+		return !cr.cs.storeWorkInFlight() && !cr.asyncStops.inFlight()
+	})
 	return true
 }
 

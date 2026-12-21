@@ -981,3 +981,63 @@ func (s *reconcileHoldingStore) List(q beads.ListQuery) ([]beads.Bead, error) {
 	})
 	return s.Store.List(q)
 }
+
+// A drain-ack stop's kill empties the running list while its goroutine still
+// reads and releases the session's bead. Retired under it, the pair is
+// restarted by that read and stopped again a tick later, which a suspended
+// city's quiet window counts as a touch (ga-2cqr6l; acceptance:
+// TestProxiedSuspensionIsQuiescenceSuspendedCity). The retire waits for it.
+func TestBeadsQuiescenceRetiresOnlyAfterInFlightDrainAckStopFinishes(t *testing.T) {
+	cr, _, _, logPath := quiescenceRuntime(t, "")
+	t.Setenv("GC_SUSPENDED", "1")
+	cr.cs = &controllerState{beadsQuiescent: new(atomic.Bool)}
+
+	done, ok := cr.asyncStops.startDrainAckStop("drain-ack:aa-wisp-wyl:worker")
+	if !ok {
+		t.Fatal("startDrainAckStop refused on a fresh tracker")
+	}
+	for i := 0; i < 3; i++ {
+		if !cr.enterBeadsQuiescenceIfDue(context.Background()) {
+			t.Fatal("a suspended city with nothing running is not quiescent")
+		}
+	}
+	if ops := providerOpsLogged(t, logPath); ops != "" {
+		t.Fatalf("provider ops while a drain-ack stop was in flight = %q, want none", ops)
+	}
+
+	done()
+	cr.enterBeadsQuiescenceIfDue(context.Background())
+	if ops := providerOpsLogged(t, logPath); ops != "" {
+		t.Fatalf("provider ops on the first tick with no drain-ack stop in flight = %q, want none yet", ops)
+	}
+	cr.enterBeadsQuiescenceIfDue(context.Background())
+	if ops := providerOpsLogged(t, logPath); ops != "stop" {
+		t.Fatalf("provider ops = %q, want one stop once the drain-ack stop finished", ops)
+	}
+}
+
+func TestAsyncStartTrackerInFlightCountsAdmittedWork(t *testing.T) {
+	var tr asyncStartTracker
+	if tr.inFlight() {
+		t.Fatal("a new tracker reports work in flight")
+	}
+	done, ok := tr.startDrainAckStop("k")
+	if !ok || !tr.inFlight() {
+		t.Fatalf("admitted drain-ack stop not counted (ok=%v)", ok)
+	}
+	if _, again := tr.startDrainAckStop("k"); again {
+		t.Fatal("a second stop with the same key was admitted")
+	}
+	done()
+	done()
+	if tr.inFlight() {
+		t.Fatal("work still counted after done (called twice)")
+	}
+	if !tr.wait(time.Second) {
+		t.Fatal("wait did not return after the work finished")
+	}
+	var nilTracker *asyncStartTracker
+	if nilTracker.inFlight() {
+		t.Fatal("a nil tracker reports work in flight")
+	}
+}
