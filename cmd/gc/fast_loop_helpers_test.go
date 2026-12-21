@@ -1,7 +1,11 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -104,13 +108,32 @@ func reserveRandomTCPPort(t *testing.T) int {
 
 func startTCPListenerProcess(t *testing.T, port int) *exec.Cmd {
 	t.Helper()
-	skipSlowCmdGCTest(t, "spawns a TCP listener process to emulate managed dolt; run make test-cmd-gc-process for full coverage")
-	cmd := exec.Command("python3", "-c", `
+	cmd, _ := startOwnedTCPListenerProcess(t, port, "")
+	return cmd
+}
+
+// startTCPListenerProcessOnFreePort starts the emulated listener on a port
+// the listener itself picks, so no other process can take the port between
+// choosing it and binding it. It returns the process and that port.
+func startTCPListenerProcessOnFreePort(t *testing.T) (*exec.Cmd, int) {
+	t.Helper()
+	return startOwnedTCPListenerProcess(t, 0, "")
+}
+
+// tcpListenerScript binds 127.0.0.1:<argv[1]> (0 = any free port), changes
+// into argv[2] when it is not empty, and prints the bound port on stdout
+// once it is listening. That line is the readiness signal: it proves the
+// listener process itself owns the port. Dialling the port could not prove
+// that, because a stranger that took a reserved port also answers a dial.
+const tcpListenerScript = `
+import os
 import signal
 import socket
 import sys
 import time
 port = int(sys.argv[1])
+if sys.argv[2]:
+    os.chdir(sys.argv[2])
 sock = socket.socket()
 sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 sock.bind(("127.0.0.1", port))
@@ -119,29 +142,106 @@ def _stop(*_args):
     raise SystemExit(0)
 signal.signal(signal.SIGTERM, _stop)
 signal.signal(signal.SIGINT, _stop)
+print(sock.getsockname()[1], flush=True)
 while True:
     time.sleep(1)
-`, strconv.Itoa(port))
+`
+
+const tcpListenerReadyTimeout = 5 * time.Second
+
+// startOwnedTCPListenerProcess starts a python listener on port (0 = free
+// port) in dir ("" = inherit) and returns once that process reports the
+// port it bound. If the process exits first (for example because another
+// process holds the port), the test fails with the listener's own stderr.
+func startOwnedTCPListenerProcess(t *testing.T, port int, dir string) (*exec.Cmd, int) {
+	t.Helper()
+	skipSlowCmdGCTest(t, "spawns a TCP listener process to emulate managed dolt; run make test-cmd-gc-process for full coverage")
+	cmd, bound, err := launchOwnedTCPListener(port, dir, tcpListenerReadyTimeout)
+	if cmd != nil {
+		t.Cleanup(func() {
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+			_ = cmd.Wait()
+		})
+	}
+	if err != nil {
+		t.Fatalf("%v", err)
+		return nil, 0
+	}
+	return cmd, bound
+}
+
+// launchOwnedTCPListener does the work of startOwnedTCPListenerProcess
+// without a *testing.T, so the failure path can be tested. On error the
+// process (if it started) has already been killed and reaped.
+func launchOwnedTCPListener(port int, dir string, timeout time.Duration) (*exec.Cmd, int, error) {
+	if dir != "" {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, 0, fmt.Errorf("MkdirAll(%s): %w", dir, err)
+		}
+	}
+	cmd := exec.Command("python3", "-c", tcpListenerScript, strconv.Itoa(port), dir)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, 0, fmt.Errorf("listener stdout pipe: %w", err)
+	}
 	if err := cmd.Start(); err != nil {
-		t.Fatalf("start listener process: %v", err)
+		return nil, 0, fmt.Errorf("start listener process: %w", err)
 	}
-	t.Cleanup(func() {
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
+	bound, readErr := readListenerBoundPort(stdout, timeout)
+	if readErr == nil && port != 0 && bound != port {
+		readErr = fmt.Errorf("listener reported port %d, want %d", bound, port)
+	}
+	if readErr != nil {
+		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
-	})
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 200*time.Millisecond)
-		if err == nil {
-			_ = conn.Close()
-			return cmd
-		}
-		time.Sleep(50 * time.Millisecond)
+		return cmd, 0, errors.New(listenerNotReadyMessage(port, dir, readErr, stderr.String()))
 	}
-	t.Fatalf("listener process on %d did not become ready", port)
-	return nil
+	return cmd, bound, nil
+}
+
+// readListenerBoundPort reads the one line the listener prints once it is
+// listening and parses it as the bound port.
+func readListenerBoundPort(stdout io.Reader, timeout time.Duration) (int, error) {
+	type result struct {
+		port int
+		err  error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		line, err := bufio.NewReader(stdout).ReadString('\n')
+		if err != nil {
+			ch <- result{err: fmt.Errorf("listener exited before it reported a bound port: %w", err)}
+			return
+		}
+		p, err := strconv.Atoi(strings.TrimSpace(line))
+		if err != nil {
+			ch <- result{err: fmt.Errorf("listener readiness line %q is not a port: %w", strings.TrimSpace(line), err)}
+			return
+		}
+		ch <- result{port: p}
+	}()
+	select {
+	case r := <-ch:
+		return r.port, r.err
+	case <-time.After(timeout):
+		return 0, fmt.Errorf("listener did not report a bound port within %s", timeout)
+	}
+}
+
+func listenerNotReadyMessage(port int, dir string, readErr error, stderr string) string {
+	where := ""
+	if dir != "" {
+		where = " in " + dir
+	}
+	what := "a free port"
+	if port != 0 {
+		what = fmt.Sprintf("port %d (another process may have taken it after reserveRandomTCPPort closed it)", port)
+	}
+	return fmt.Sprintf("listener process%s did not bind %s: %v; listener stderr: %s", where, what, readErr, strings.TrimSpace(stderr))
 }
 
 func writeDoltState(cityPath string, state doltRuntimeState) error {

@@ -24,8 +24,7 @@ func TestPublishManagedDoltRuntimeStateRepairsStaleProviderState(t *testing.T) {
 		t.Fatalf("MkdirAll(data dir): %v", err)
 	}
 
-	port := reserveRandomTCPPort(t)
-	listener := startTCPListenerProcessInDir(t, port, layout.DataDir)
+	listener, port := startTCPListenerProcessOnFreePortInDir(t, layout.DataDir)
 	defer func() {
 		_ = listener.Process.Kill()
 		_ = listener.Wait()
@@ -126,8 +125,7 @@ func TestPublishManagedDoltRuntimeStateRecoversMissingProviderStateWithPortHint(
 		t.Fatalf("MkdirAll(data dir): %v", err)
 	}
 
-	port := reserveRandomTCPPort(t)
-	listener := startTCPListenerProcessInDir(t, port, layout.DataDir)
+	listener, port := startTCPListenerProcessOnFreePortInDir(t, layout.DataDir)
 	defer func() {
 		_ = listener.Process.Kill()
 		_ = listener.Wait()
@@ -200,8 +198,7 @@ func TestPublishManagedDoltRuntimeStateRecoversStaleWrongPortProviderStateWithPu
 		t.Fatalf("writeDoltRuntimeStateFile(provider): %v", err)
 	}
 
-	port := reserveRandomTCPPort(t)
-	listener := startTCPListenerProcessInDir(t, port, layout.DataDir)
+	listener, port := startTCPListenerProcessOnFreePortInDir(t, layout.DataDir)
 	defer func() {
 		_ = listener.Process.Kill()
 		_ = listener.Wait()
@@ -290,8 +287,7 @@ func TestPublishManagedDoltRuntimeStateSucceedsWhenAlreadyValid(t *testing.T) {
 		t.Fatalf("MkdirAll(data dir): %v", err)
 	}
 
-	port := reserveRandomTCPPort(t)
-	listener := startTCPListenerProcessInDir(t, port, layout.DataDir)
+	listener, port := startTCPListenerProcessOnFreePortInDir(t, layout.DataDir)
 	defer func() {
 		_ = listener.Process.Kill()
 		_ = listener.Wait()

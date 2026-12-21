@@ -1347,8 +1347,7 @@ dolt.auto-start: false
 		t.Fatal(err)
 	}
 
-	port := reserveRandomTCPPort(t)
-	listener := startTCPListenerProcessInDir(t, port, filepath.Join(cityPath, ".beads", "dolt"))
+	listener, port := startTCPListenerProcessOnFreePortInDir(t, filepath.Join(cityPath, ".beads", "dolt"))
 	defer func() {
 		_ = listener.Process.Kill()
 		_ = listener.Wait()
@@ -1594,8 +1593,7 @@ dolt.host: canonical-db.example.com
 		t.Fatal(err)
 	}
 
-	port := reserveRandomTCPPort(t)
-	listener := startTCPListenerProcessInDir(t, port, filepath.Join(cityPath, ".beads", "dolt"))
+	listener, port := startTCPListenerProcessOnFreePortInDir(t, filepath.Join(cityPath, ".beads", "dolt"))
 	defer func() {
 		_ = listener.Process.Kill()
 		_ = listener.Wait()
