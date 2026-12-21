@@ -461,8 +461,11 @@ func escalateWedgedDrainAckStopPending(
 
 	// The event is emitted from the goroutine, at the point an outcome is known
 	// — see recordDrainAckEscalation.
-	handedOff = true
 	queueDrainAckForcedTermination(cityPath, store, sp, cfg, info, name, reason, attempt, now, processNames, drainAckDetectSubreaperPID(), done, rec, stderr)
+	// Disarmed only once the queue helper has returned, so a panic in its
+	// synchronous setup (or in the subreaper probe) still releases the claim.
+	// If the goroutine had already started, done is idempotent.
+	handedOff = true
 	return true
 }
 
