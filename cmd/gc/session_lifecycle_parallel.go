@@ -816,9 +816,14 @@ func (t *asyncStartTracker) startDrainAckStop(key string) (func(), bool) {
 		t.drainAckStopKeys.Delete(key)
 		return nil, false
 	}
+	// One completion only: a second call must not delete a key a later stop
+	// has claimed since (ga-2cqr6l review).
+	var once sync.Once
 	return func() {
-		t.drainAckStopKeys.Delete(key)
-		done()
+		once.Do(func() {
+			t.drainAckStopKeys.Delete(key)
+			done()
+		})
 	}, true
 }
 
@@ -1746,21 +1751,21 @@ func buildPreparedStartWithTranscript(
 	agentCfg.Env = git.ApplySSHKeepaliveEnv(agentCfg.Env)
 	agentCfg = runtime.SyncWorkDirEnv(agentCfg)
 	return &preparedStart{
-		candidate: candidate,
-		cfg: agentCfg,
-		coreHash: coreHash,
-		coreBreakdown: coreBreakdown,
-		liveHash: liveHash,
-		provisionHash: provisionHash,
+		candidate:              candidate,
+		cfg:                    agentCfg,
+		coreHash:               coreHash,
+		coreBreakdown:          coreBreakdown,
+		liveHash:               liveHash,
+		provisionHash:          provisionHash,
 		prePolicyProvisionHash: prePolicyProvisionHash,
-		launchHash: launchHash,
-		prePolicyLaunchHash: prePolicyLaunchHash,
-		loginKey: recordedLogin(tp, candidate.info.SessionKey),
-		promptDelivered: promptDelivered,
-		promptHash: promptHash,
-		transcriptRoots: transcriptRoots,
-		conversationReset: conversationReset,
-		resumed: resumed,
+		launchHash:             launchHash,
+		prePolicyLaunchHash:    prePolicyLaunchHash,
+		loginKey:               recordedLogin(tp, candidate.info.SessionKey),
+		promptDelivered:        promptDelivered,
+		promptHash:             promptHash,
+		transcriptRoots:        transcriptRoots,
+		conversationReset:      conversationReset,
+		resumed:                resumed,
 	}, candidate.info, nil
 }
 
