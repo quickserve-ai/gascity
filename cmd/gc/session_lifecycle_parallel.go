@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gastownhall/gascity/internal/api"
@@ -664,6 +665,10 @@ type asyncStartTracker struct {
 	// a provider swap's wait (waitLaunchedStarts).
 	launched         int
 	drainAckStopKeys sync.Map
+	// active counts the work start() admitted that has not called its done
+	// yet, for a reader that must not act while any of it still runs
+	// (inFlight; beads quiescence, ga-2cqr6l).
+	active atomic.Int64
 }
 
 func (t *asyncStartTracker) start() (func(), bool) {
@@ -676,7 +681,22 @@ func (t *asyncStartTracker) start() (func(), bool) {
 		return nil, false
 	}
 	t.wg.Add(1)
-	return t.wg.Done, true
+	t.active.Add(1)
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			t.active.Add(-1)
+			t.wg.Done()
+		})
+	}, true
+}
+
+// inFlight reports whether any work start() admitted is still running. A
+// drain-ack stop's goroutine still issues bd reads and writes after its kill
+// has emptied the provider's running list, so beads quiescence waits on it
+// as it waits on the controller's store work (ga-2cqr6l).
+func (t *asyncStartTracker) inFlight() bool {
+	return t != nil && t.active.Load() > 0
 }
 
 func (t *asyncStartTracker) startDrainAckStop(key string) (func(), bool) {
@@ -695,9 +715,14 @@ func (t *asyncStartTracker) startDrainAckStop(key string) (func(), bool) {
 		t.drainAckStopKeys.Delete(key)
 		return nil, false
 	}
+	// One completion only: a second call must not delete a key a later stop
+	// has claimed since (ga-2cqr6l review).
+	var once sync.Once
 	return func() {
-		t.drainAckStopKeys.Delete(key)
-		done()
+		once.Do(func() {
+			t.drainAckStopKeys.Delete(key)
+			done()
+		})
 	}, true
 }
 

@@ -102,13 +102,29 @@ func (cr *CityRuntime) enterBeadsQuiescenceIfDue(ctx context.Context) bool {
 	}
 	cr.setBeadsQuiescent(quiescent)
 	if !quiescent {
+		// A drained tick from before this interruption must not count as the
+		// previous tick when the city next goes quiescent: the retire waits a
+		// whole quiescent tick after the interruption too (ga-2cqr6l review).
+		// That covers every scope the city's suspension alone retires (the
+		// city root and its rigs); a rig suspended in its own right keeps its
+		// bit, which the suspended-rig phase owns.
+		own := suspended.withoutCity()
+		for _, root := range cr.beadsScopeRoots() {
+			if !own.Suspended(root) {
+				delete(cr.drainedLastTick, normalizePathForCompare(root))
+			}
+		}
 		return false
 	}
 	// Store work dispatched before the city went quiescent (an autoclose run
 	// for a drained session's wisp) may still be reading; work dispatched
-	// from now on defers itself. The pairs go once none has been in flight
-	// for a whole tick, so no straggler read restarts them.
-	cr.retireSuspendedScopes(ctx, suspended, func(string) bool { return !cr.cs.storeWorkInFlight() })
+	// from now on defers itself. So may a drain-ack stop: its kill empties
+	// the running list above while its goroutine still reads and releases
+	// the session's bead (ga-2cqr6l). The pairs go once neither has been in
+	// flight for a whole tick, so no straggler read restarts them.
+	cr.retireSuspendedScopes(ctx, suspended, func(string) bool {
+		return !cr.cs.storeWorkInFlight() && !cr.asyncStops.inFlight()
+	})
 	return true
 }
 
