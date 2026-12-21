@@ -136,8 +136,7 @@ func TestValidDoltRuntimeStateAcceptsSymlinkEquivalentDataDir(t *testing.T) {
 		t.Fatalf("resolveManagedDoltRuntimeLayout: %v", err)
 	}
 
-	port := reserveRandomTCPPort(t)
-	listener := startTCPListenerProcessInDir(t, port, layout.DataDir)
+	listener, port := startTCPListenerProcessOnFreePortInDir(t, layout.DataDir)
 	defer func() {
 		_ = listener.Process.Kill()
 		_ = listener.Wait()
@@ -183,8 +182,7 @@ func TestRepairedManagedDoltRuntimeStateAcceptsSymlinkEquivalentDataDir(t *testi
 		t.Fatalf("resolveManagedDoltRuntimeLayout: %v", err)
 	}
 
-	port := reserveRandomTCPPort(t)
-	listener := startTCPListenerProcessInDir(t, port, layout.DataDir)
+	listener, port := startTCPListenerProcessOnFreePortInDir(t, layout.DataDir)
 	defer func() {
 		_ = listener.Process.Kill()
 		_ = listener.Wait()
@@ -385,8 +383,7 @@ func TestDoltStateAllocatePortCmdReusesLiveProviderState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveManagedDoltRuntimeLayout: %v", err)
 	}
-	port := reserveRandomTCPPort(t)
-	listener := startTCPListenerProcessInDir(t, port, layout.DataDir)
+	listener, port := startTCPListenerProcessOnFreePortInDir(t, layout.DataDir)
 	if err := writeDoltRuntimeStateFile(stateFile, doltRuntimeState{
 		Running:   true,
 		PID:       listener.Process.Pid,
@@ -519,8 +516,7 @@ func TestValidDoltRuntimeStateRejectsAlivePIDThatDoesNotOwnManagedDolt(t *testin
 		t.Fatalf("MkdirAll(data dir): %v", err)
 	}
 
-	port := reserveRandomTCPPort(t)
-	listener := startTCPListenerProcessInDir(t, port, layout.DataDir)
+	listener, port := startTCPListenerProcessOnFreePortInDir(t, layout.DataDir)
 	defer func() {
 		_ = listener.Process.Kill()
 		_ = listener.Wait()
@@ -548,8 +544,7 @@ func TestDoltStateAllocatePortCmdRepairsStaleProviderStateFromOwnedLivePortHolde
 		t.Fatalf("MkdirAll(data dir): %v", err)
 	}
 
-	port := reserveRandomTCPPort(t)
-	listener := startTCPListenerProcessInDir(t, port, layout.DataDir)
+	listener, port := startTCPListenerProcessOnFreePortInDir(t, layout.DataDir)
 	defer func() {
 		_ = listener.Process.Kill()
 		_ = listener.Wait()
@@ -600,8 +595,7 @@ func TestDoltStateAllocatePortCmdRepairsStoppedProviderStateFromOwnedLivePortHol
 		t.Fatalf("MkdirAll(data dir): %v", err)
 	}
 
-	port := reserveRandomTCPPort(t)
-	listener := startTCPListenerProcessInDir(t, port, layout.DataDir)
+	listener, port := startTCPListenerProcessOnFreePortInDir(t, layout.DataDir)
 	defer func() {
 		_ = listener.Process.Kill()
 		_ = listener.Wait()
@@ -652,8 +646,7 @@ func TestDoltStateAllocatePortCmdRepairsMissingProviderStateFromPublishedHint(t 
 		t.Fatalf("MkdirAll(data dir): %v", err)
 	}
 
-	port := reserveRandomTCPPort(t)
-	listener := startTCPListenerProcessInDir(t, port, layout.DataDir)
+	listener, port := startTCPListenerProcessOnFreePortInDir(t, layout.DataDir)
 	defer func() {
 		_ = listener.Process.Kill()
 		_ = listener.Wait()
@@ -707,8 +700,7 @@ func TestDoltStateAllocatePortCmdRepairsMissingCanonicalProviderStateFromPublish
 		t.Fatalf("MkdirAll(data dir): %v", err)
 	}
 
-	port := reserveRandomTCPPort(t)
-	listener := startTCPListenerProcessInDir(t, port, layout.DataDir)
+	listener, port := startTCPListenerProcessOnFreePortInDir(t, layout.DataDir)
 	defer func() {
 		_ = listener.Process.Kill()
 		_ = listener.Wait()
@@ -759,6 +751,13 @@ func TestDoltStateAllocatePortCmdRepairsStaleWrongPortProviderStateFromPublished
 		t.Fatalf("MkdirAll(data dir): %v", err)
 	}
 
+	listener, port := startTCPListenerProcessOnFreePortInDir(t, layout.DataDir)
+	defer func() {
+		_ = listener.Process.Kill()
+		_ = listener.Wait()
+	}()
+	// Reserved while the live listener holds its port, so the stale port
+	// cannot be the live one.
 	stalePort := reserveRandomTCPPort(t)
 	if err := writeDoltRuntimeStateFile(stateFile, doltRuntimeState{
 		Running:   true,
@@ -769,13 +768,6 @@ func TestDoltStateAllocatePortCmdRepairsStaleWrongPortProviderStateFromPublished
 	}); err != nil {
 		t.Fatalf("writeDoltRuntimeStateFile(provider): %v", err)
 	}
-
-	port := reserveRandomTCPPort(t)
-	listener := startTCPListenerProcessInDir(t, port, layout.DataDir)
-	defer func() {
-		_ = listener.Process.Kill()
-		_ = listener.Wait()
-	}()
 
 	if err := writeDoltRuntimeStateFile(managedDoltStatePath(cityPath), doltRuntimeState{
 		Running:   false,
@@ -933,8 +925,7 @@ func TestDoltStateInspectManagedCmdUsesPIDFileAndStateOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveManagedDoltRuntimeLayout: %v", err)
 	}
-	port := reserveRandomTCPPort(t)
-	proc := startTCPListenerProcessInDir(t, port, layout.DataDir)
+	proc, port := startTCPListenerProcessOnFreePortInDir(t, layout.DataDir)
 	defer func() {
 		_ = proc.Process.Kill()
 		_ = proc.Wait()
@@ -1056,8 +1047,7 @@ func TestDoltStateInspectManagedCmdReportsPortHolderOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveManagedDoltRuntimeLayout: %v", err)
 	}
-	port := reserveRandomTCPPort(t)
-	listener := startTCPListenerProcessInDir(t, port, layout.DataDir)
+	listener, port := startTCPListenerProcessOnFreePortInDir(t, layout.DataDir)
 	defer func() {
 		_ = listener.Process.Kill()
 		_ = listener.Wait()
@@ -1096,8 +1086,7 @@ func TestDoltStateProbeManagedCmdReportsRunningOwnedHolder(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(layout.StateFile), 0o755); err != nil {
 		t.Fatalf("MkdirAll(runtime dir): %v", err)
 	}
-	port := reserveRandomTCPPort(t)
-	listener := startTCPListenerProcessInDir(t, port, layout.DataDir)
+	listener, port := startTCPListenerProcessOnFreePortInDir(t, layout.DataDir)
 	defer func() {
 		_ = listener.Process.Kill()
 		_ = listener.Wait()
@@ -1292,8 +1281,7 @@ esac
 `)
 	t.Setenv("INVOCATION_FILE", invocationFile)
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	port := reserveRandomTCPPort(t)
-	listener := startTCPListenerProcessInDir(t, port, layout.DataDir)
+	listener, port := startTCPListenerProcessOnFreePortInDir(t, layout.DataDir)
 	defer func() {
 		_ = listener.Process.Kill()
 		_ = listener.Wait()
@@ -1358,8 +1346,7 @@ esac
 `)
 	t.Setenv("INVOCATION_FILE", invocationFile)
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	port := reserveRandomTCPPort(t)
-	listener := startTCPListenerProcessInDir(t, port, layout.DataDir)
+	listener, port := startTCPListenerProcessOnFreePortInDir(t, layout.DataDir)
 	defer func() {
 		_ = listener.Process.Kill()
 		_ = listener.Wait()
@@ -1624,51 +1611,15 @@ func TestDoltStatePreflightCleanCmdPreservesLiveArtifacts(t *testing.T) {
 
 func startTCPListenerProcessInDir(t *testing.T, port int, dir string) *exec.Cmd {
 	t.Helper()
-	skipSlowCmdGCTest(t, "spawns a TCP listener process to emulate managed dolt; run make test-cmd-gc-process for full coverage")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatalf("MkdirAll(%s): %v", dir, err)
-	}
-	cmd := exec.Command("python3", "-c", `
-import os
-import signal
-import socket
-import sys
-import time
-port = int(sys.argv[1])
-os.chdir(sys.argv[2])
-sock = socket.socket()
-sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-sock.bind(("127.0.0.1", port))
-sock.listen(5)
-def _stop(*_args):
-    raise SystemExit(0)
-signal.signal(signal.SIGTERM, _stop)
-signal.signal(signal.SIGINT, _stop)
-while True:
-    time.sleep(1)
-`, strconv.Itoa(port), dir)
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start listener process in %s: %v", dir, err)
-	}
-	t.Cleanup(func() {
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
-		_ = cmd.Wait()
-	})
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 200*time.Millisecond)
-		if err == nil {
-			_ = conn.Close()
-			return cmd
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	_ = cmd.Process.Kill()
-	_, _ = cmd.Process.Wait()
-	t.Fatalf("listener process on %d in %s did not become ready", port, dir)
-	return nil
+	cmd, _ := startOwnedTCPListenerProcess(t, port, dir)
+	return cmd
+}
+
+// startTCPListenerProcessOnFreePortInDir is startTCPListenerProcessInDir on a
+// port the listener picks itself; it returns the process and that port.
+func startTCPListenerProcessOnFreePortInDir(t *testing.T, dir string) (*exec.Cmd, int) {
+	t.Helper()
+	return startOwnedTCPListenerProcess(t, 0, dir)
 }
 
 func startLockedDelayedTCPListenerProcessInDir(t *testing.T, lockFile string, port int, dir string, delay time.Duration) *exec.Cmd {
@@ -2519,8 +2470,7 @@ func TestDoltStateStopManagedCmdStopsManagedPID(t *testing.T) {
 		t.Fatalf("MkdirAll(runtime dir): %v", err)
 	}
 
-	port := reserveRandomTCPPort(t)
-	proc := startTCPListenerProcessInDir(t, port, layout.DataDir)
+	proc, port := startTCPListenerProcessOnFreePortInDir(t, layout.DataDir)
 	defer func() {
 		_ = proc.Process.Kill()
 		_ = proc.Wait()
@@ -2696,8 +2646,7 @@ func TestDoltStateRecoverManagedCmdReportsReadOnlyAndRestarts(t *testing.T) {
 		t.Fatalf("MkdirAll(data dir): %v", err)
 	}
 
-	port := reserveRandomTCPPort(t)
-	original := startTCPListenerProcessInDir(t, port, layout.DataDir)
+	original, port := startTCPListenerProcessOnFreePortInDir(t, layout.DataDir)
 	defer func() {
 		_ = original.Process.Kill()
 		_ = original.Wait()
