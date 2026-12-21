@@ -2570,6 +2570,7 @@ go_test(
         "session_lifecycle_worker_boundary_test.go",
         "session_list_contract_test.go",
         "session_list_events_test.go",
+        "session_list_nudge_refusal_test.go",
         "session_list_unified_test.go",
         "session_liveness_read_degraded_test.go",
         "session_liveness_test.go",
