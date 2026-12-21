@@ -713,6 +713,12 @@ func mustCompleteStatusJSON(t *testing.T, label string, reads []statusRead) {
 //   - "sessions: loading session snapshot timed out after <duration>", the
 //     status endpoint's own short session-read budget, which a loaded runner
 //     misses.
+//   - "mail: count timed out after <duration>" and "store health: counting
+//     retained bead rows: hydrating list fallback: list timed out: context
+//     deadline exceeded": the same endpoint's short budgets for the mail count
+//     and the store-health row count, missed the same way (ga-k89f8s: gascity
+//     #418 and #419 acceptance runs, 2026-12-21). Only these exact budget
+//     misses; the same sub-reads failing any other way stay unknown.
 //
 // The busy-cache variant, another rig's name and every other reason are not
 // on this list.
@@ -722,7 +728,9 @@ func statusKnownPartialReason(rigs []string) *regexp.Regexp {
 		scopes = append(scopes, regexp.QuoteMeta("rig "+rig))
 	}
 	return regexp.MustCompile(`^(?:(?:` + strings.Join(scopes, "|") +
-		`) work ready: reading complete ready projection from cache: bead cache unavailable|sessions: loading session snapshot timed out after [0-9]+(?:\.[0-9]+)?(?:ms|s))$`)
+		`) work ready: reading complete ready projection from cache: bead cache unavailable|sessions: loading session snapshot timed out after [0-9]+(?:\.[0-9]+)?(?:ms|s)` +
+		`|mail: count timed out after [0-9]+(?:\.[0-9]+)?(?:ms|s)` +
+		`|store health: counting retained bead rows: hydrating list fallback: list timed out: context deadline exceeded)$`)
 }
 
 // statusJSONUnknownPartialReasons returns the partial_errors entries of gc
@@ -844,6 +852,28 @@ func testKnownPartialStatusReasons(t *testing.T) {
 			false,
 		},
 		{"a session timeout with a fractional duration", status(true, "sessions: loading session snapshot timed out after 1.5s"), nil, false},
+		{"a mail-count budget miss", status(true, cityReady, "mail: count timed out after 1s"), nil, false},
+		{
+			"a store-health row-count budget miss",
+			status(true, "store health: counting retained bead rows: hydrating list fallback: list timed out: context deadline exceeded"),
+			nil, false,
+		},
+		{
+			"a mail count that failed another way is not known", status(true, "mail: count failed: boom"),
+			[]string{"mail: count failed: boom"},
+			false,
+		},
+		{
+			"a store-health count that failed another way is not known",
+			status(true, "store health: counting retained bead rows: store unavailable"),
+			[]string{"store health: counting retained bead rows: store unavailable"},
+			false,
+		},
+		{
+			"a mail-count timeout that is not a duration", status(true, "mail: count timed out after soon"),
+			[]string{"mail: count timed out after soon"},
+			false,
+		},
 		{"not a status", `{"error":"boom"}`, nil, true},
 		{"not JSON", "boom", nil, true},
 	} {
