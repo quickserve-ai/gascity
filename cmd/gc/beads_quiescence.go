@@ -102,6 +102,11 @@ func (cr *CityRuntime) enterBeadsQuiescenceIfDue(ctx context.Context) bool {
 	}
 	cr.setBeadsQuiescent(quiescent)
 	if !quiescent {
+		// A drained tick from before this interruption must not count as the
+		// previous tick when the city next goes quiescent: the retire waits a
+		// whole quiescent tick after the interruption too (ga-2cqr6l review).
+		// Rig roots keep theirs; the suspended-rig phase reads them.
+		delete(cr.drainedLastTick, normalizePathForCompare(cr.cityPath))
 		return false
 	}
 	// Store work dispatched before the city went quiescent (an autoclose run

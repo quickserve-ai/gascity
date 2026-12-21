@@ -1029,9 +1029,20 @@ func TestAsyncStartTrackerInFlightCountsAdmittedWork(t *testing.T) {
 		t.Fatal("a second stop with the same key was admitted")
 	}
 	done()
-	done()
+	done2, ok2 := tr.startDrainAckStop("k")
+	if !ok2 {
+		t.Fatal("the key was not released by done")
+	}
+	done() // a late second call of the first stop's done
+	if _, ok3 := tr.startDrainAckStop("k"); ok3 {
+		t.Fatal("a stale second done released the key a later stop holds")
+	}
+	if !tr.inFlight() {
+		t.Fatal("a stale second done uncounted the later stop")
+	}
+	done2()
 	if tr.inFlight() {
-		t.Fatal("work still counted after done (called twice)")
+		t.Fatal("work still counted after every done")
 	}
 	if !tr.wait(time.Second) {
 		t.Fatal("wait did not return after the work finished")
@@ -1039,5 +1050,35 @@ func TestAsyncStartTrackerInFlightCountsAdmittedWork(t *testing.T) {
 	var nilTracker *asyncStartTracker
 	if nilTracker.inFlight() {
 		t.Fatal("a nil tracker reports work in flight")
+	}
+}
+
+// A tick on which the city is not quiescent (a session started) breaks the
+// settle: when it next goes quiescent, the retire waits a whole tick again
+// rather than counting a drained tick from before the interruption.
+func TestBeadsQuiescenceSettleRestartsAfterAnInterruption(t *testing.T) {
+	cr, sp, _, logPath := quiescenceRuntime(t, "")
+	t.Setenv("GC_SUSPENDED", "1")
+	cr.cs = &controllerState{beadsQuiescent: new(atomic.Bool)}
+
+	if !cr.enterBeadsQuiescenceIfDue(context.Background()) {
+		t.Fatal("a suspended city with nothing running is not quiescent")
+	}
+	if err := sp.Start(context.Background(), "city--worker", runtime.Config{}); err != nil {
+		t.Fatal(err)
+	}
+	if cr.enterBeadsQuiescenceIfDue(context.Background()) {
+		t.Fatal("quiescent while a session is running")
+	}
+	if err := sp.Stop("city--worker"); err != nil {
+		t.Fatal(err)
+	}
+	cr.enterBeadsQuiescenceIfDue(context.Background())
+	if ops := providerOpsLogged(t, logPath); ops != "" {
+		t.Fatalf("provider ops on the first quiescent tick after an interruption = %q, want none yet", ops)
+	}
+	cr.enterBeadsQuiescenceIfDue(context.Background())
+	if ops := providerOpsLogged(t, logPath); ops != "stop" {
+		t.Fatalf("provider ops = %q, want one stop a whole tick after the interruption", ops)
 	}
 }

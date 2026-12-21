@@ -434,6 +434,16 @@ func escalateWedgedDrainAckStopPending(
 		fmt.Fprintf(stderr, "%s: %s: a termination is already in flight; leaving this tick to the ordinary stop\n", drainAckEscalationLabel, name) //nolint:errcheck
 		return false
 	}
+	// Until the goroutine owns the claim, any way out of this function (a
+	// refusal below, or a panic in the pacing write that safeTick recovers)
+	// releases it: a leaked claim would hold a suspended city's retire forever
+	// (asyncStartTracker.inFlight; ga-2cqr6l review). done is idempotent.
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			done()
+		}
+	}()
 
 	// Pacing is written BEFORE any force is applied, and a write that does not
 	// land refuses the escalation outright. Releasing the claim on that path
@@ -451,6 +461,7 @@ func escalateWedgedDrainAckStopPending(
 
 	// The event is emitted from the goroutine, at the point an outcome is known
 	// — see recordDrainAckEscalation.
+	handedOff = true
 	queueDrainAckForcedTermination(cityPath, store, sp, cfg, info, name, reason, attempt, now, processNames, drainAckDetectSubreaperPID(), done, rec, stderr)
 	return true
 }
