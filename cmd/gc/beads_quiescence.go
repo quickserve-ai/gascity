@@ -105,8 +105,15 @@ func (cr *CityRuntime) enterBeadsQuiescenceIfDue(ctx context.Context) bool {
 		// A drained tick from before this interruption must not count as the
 		// previous tick when the city next goes quiescent: the retire waits a
 		// whole quiescent tick after the interruption too (ga-2cqr6l review).
-		// Rig roots keep theirs; the suspended-rig phase reads them.
-		delete(cr.drainedLastTick, normalizePathForCompare(cr.cityPath))
+		// That covers every scope the city's suspension alone retires (the
+		// city root and its rigs); a rig suspended in its own right keeps its
+		// bit, which the suspended-rig phase owns.
+		own := suspended.withoutCity()
+		for _, root := range cr.beadsScopeRoots() {
+			if !own.Suspended(root) {
+				delete(cr.drainedLastTick, normalizePathForCompare(root))
+			}
+		}
 		return false
 	}
 	// Store work dispatched before the city went quiescent (an autoclose run
