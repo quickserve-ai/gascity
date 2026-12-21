@@ -2264,7 +2264,7 @@ func TestWriteSessionListJSONEmitsSessionClassificationFields(t *testing.T) {
 		},
 	}
 	var stdout, stderr bytes.Buffer
-	if code := writeSessionListJSON(sessionListJSONRows(infos, nil), "", "", nil, &stdout, &stderr); code != 0 {
+	if code := writeSessionListJSON(sessionListJSONRows(infos, nil, sessionNudgeRefusals{}), "", "", nil, &stdout, &stderr); code != 0 {
 		t.Fatalf("writeSessionListJSON = %d; stderr=%s", code, stderr.String())
 	}
 	var envelope map[string]any
@@ -4464,7 +4464,7 @@ func TestSessionListJSONRowsEmitsControlPlaneAndRawBaseState(t *testing.T) {
 		SessionOrigin: "ephemeral",
 		PoolManaged:   true,
 	}
-	rows := sessionListJSONRows([]session.Info{info}, cfg)
+	rows := sessionListJSONRows([]session.Info{info}, cfg, sessionNudgeRefusals{})
 	if len(rows) != 1 {
 		t.Fatalf("rows = %d, want 1", len(rows))
 	}

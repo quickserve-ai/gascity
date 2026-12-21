@@ -186,7 +186,11 @@ func writeNudgeDeliveryLine(path string, rec nudgeDeliveryRecord) error {
 // readNudgeDeliveryRecords returns every record in the live delivery log,
 // oldest first. A missing log is an empty history.
 func readNudgeDeliveryRecords(cityPath string) ([]nudgeDeliveryRecord, error) {
-	f, err := os.Open(nudgeDeliveryLogPath(cityPath))
+	return readNudgeDeliveryFile(nudgeDeliveryLogPath(cityPath))
+}
+
+func readNudgeDeliveryFile(path string) ([]nudgeDeliveryRecord, error) {
+	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -205,4 +209,56 @@ func readNudgeDeliveryRecords(cityPath string) ([]nudgeDeliveryRecord, error) {
 		out = append(out, rec)
 	}
 	return out, sc.Err()
+}
+
+// nudgeRefusal is a queued nudge the runtime's human-prompt guard refused to
+// type or to submit.
+type nudgeRefusal struct {
+	// At is the logged time. A deferral repeated with the same reason and
+	// items is not logged again, so At is when that run of them began.
+	At     time.Time
+	Reason string
+}
+
+// readStandingNudgeRefusals returns, by session id, each session's last logged
+// refusal that no later logged delivery follows. Records are ordered by their
+// own time, since two processes can append out of turn, then by line.
+// A failed or undelivered attempt does not end a refusal: nothing reached the
+// seat. A record with no session id belongs to no seat that can be named, so it
+// is skipped.
+//
+// It reads the rotated generation too, so a refusal outlives one rotation. The
+// live log is read first: a rotation between the two reads then repeats the
+// records just read, where the other order would skip them. A refusal known
+// only to the generation that rotation drops is lost, as it is from the disk.
+func readStandingNudgeRefusals(cityPath string) (map[string]nudgeRefusal, error) {
+	path := nudgeDeliveryLogPath(cityPath)
+	live, err := readNudgeDeliveryRecords(cityPath)
+	if err != nil {
+		return nil, fmt.Errorf("reading nudge delivery log %s: %w", path, err)
+	}
+	rotated, err := readNudgeDeliveryFile(path + ".1")
+	if err != nil {
+		return nil, fmt.Errorf("reading nudge delivery log %s.1: %w", path, err)
+	}
+	refused := map[string]nudgeRefusal{}
+	latest := map[string]time.Time{}
+	for _, recs := range [][]nudgeDeliveryRecord{rotated, live} {
+		for _, rec := range recs {
+			id := rec.SessionID
+			if id == "" || rec.Time.Before(latest[id]) {
+				continue
+			}
+			switch rec.Outcome {
+			case nudgeDeliveryOutcomeDeferred, nudgeDeliveryOutcomeSubmitWithheld:
+				refused[id] = nudgeRefusal{At: rec.Time, Reason: rec.Reason}
+			case nudgeDeliveryOutcomeDelivered, nudgeDeliveryOutcomeDeliveredUnobserved:
+				delete(refused, id)
+			default:
+				continue
+			}
+			latest[id] = rec.Time
+		}
+	}
+	return refused, nil
 }

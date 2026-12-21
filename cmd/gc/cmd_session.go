@@ -864,7 +864,16 @@ session_list_failed error document.
 
 The REASON column shows a session's lifecycle reason (a hold, sleep,
 quarantine or open circuit), else the reasons it is kept awake (session,
-config, create, attached, pin, ...), else "-", on every route.`,
+config, create, attached, pin, ...), else "-", on every route.
+
+REASON carries nudge-held@<local time>(<why>) when the nudge delivery log holds
+a queued nudge that was held back from the seat (not typed, or typed and not
+submitted), to keep it out of a dialog or a person's draft, and no later
+delivery is on record. It is a past observation, not the pane's present state;
+<why> also names a pane that could not be read. The log keeps a limited history,
+and a direct nudge delivered in the same second does not clear the entry.
+nudge-held:unknown means the log, or the time in it, could not be read. Listings
+served by the controller API do not carry any of this.`,
 		Args: cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			if cmdSessionList(stateFilter, templateFilter, jsonOutput, stdout, stderr) != 0 {
@@ -1164,8 +1173,13 @@ func doSessionListFallback(stateFilter, templateFilter string, jsonOutput bool, 
 	sessions := catalog.ListFromInfos(infos, stateFilter, templateFilter)
 	sortSessionsCreatedDesc(sessions)
 
+	var refusals sessionNudgeRefusals
+	if len(sessions) > 0 {
+		refusals = loadSessionNudgeRefusals(providerCtx.cityPath)
+	}
+
 	if jsonOutput {
-		return writeSessionListJSON(sessionListJSONRows(sessions, providerCtx.cfg), stateFilter, templateFilter, nil, stdout, stderr)
+		return writeSessionListJSON(sessionListJSONRows(sessions, providerCtx.cfg, refusals), stateFilter, templateFilter, nil, stdout, stderr)
 	}
 
 	// Build the per-session reason-projection index from the one snapshot (no
@@ -1190,6 +1204,10 @@ func doSessionListFallback(stateFilter, templateFilter string, jsonOutput bool, 
 	}
 	reasonInputs := newSessionListReasonInputs(sessions, infoIndex, providerCtx.cfg, sp, waitRes.set)
 
+	if refusals.err != nil {
+		fmt.Fprintf(stderr, "gc session list: refused nudges unknown: %v\n", refusals.err) //nolint:errcheck // best-effort stderr
+	}
+
 	w := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(w, "ID\tTEMPLATE\tSTATE\tREASON\tTARGET\tTITLE\tWORKDIR\tAGE\tLAST ACTIVE\tLAST NUDGE") //nolint:errcheck // best-effort stdout
 	for _, s := range sessions {
@@ -1198,6 +1216,13 @@ func doSessionListFallback(stateFilter, templateFilter string, jsonOutput bool, 
 			state = "closed"
 		}
 		reason := reasonInputs.cell(s)
+		if held := refusals.reasonToken(s, time.Now()); held != "" {
+			if reason == "-" {
+				reason = held
+			} else {
+				reason += "," + held
+			}
+		}
 		target := sessionListTarget(s)
 		title := sessionListTitle(s)
 		workDir := sessionListWorkDir(s)
@@ -1269,8 +1294,13 @@ type sessionListJSONRow struct {
 	// not been active.
 	LastActive           string     `json:"last_active"`
 	LastNudgeDeliveredAt *time.Time `json:"last_nudge_delivered_at,omitempty"`
-	Attached             bool       `json:"attached"`
-	Closed               bool       `json:"closed"`
+	// LastNudgeRefusedAt and LastNudgeRefusedReason describe the last queued
+	// nudge the seat's pane refused, absent once a later nudge is delivered.
+	// The reason is "unknown", with no time, when the log could not be read.
+	LastNudgeRefusedAt     *time.Time `json:"last_nudge_refused_at,omitempty"`
+	LastNudgeRefusedReason string     `json:"last_nudge_refused_reason,omitempty"`
+	Attached               bool       `json:"attached"`
+	Closed                 bool       `json:"closed"`
 
 	// Running, Reason, LastOutput and ProgramStatus are set only on an
 	// API-served read: they are the server's own observations, and the CLI
@@ -1358,7 +1388,7 @@ func writeSessionNewJSON(stdout, stderr io.Writer, result sessionNewJSON) error 
 // sessionListJSONRows builds the local read's rows. It fills the fields the
 // API redacts (command, session_key, resume_*) and leaves the API-only
 // fields empty.
-func sessionListJSONRows(sessions []session.Info, cfg *config.City) []sessionListJSONRow {
+func sessionListJSONRows(sessions []session.Info, cfg *config.City, refusals sessionNudgeRefusals) []sessionListJSONRow {
 	rows := make([]sessionListJSONRow, len(sessions))
 	for i, s := range sessions {
 		rows[i] = sessionListJSONRow{
@@ -1392,8 +1422,83 @@ func sessionListJSONRows(sessions []session.Info, cfg *config.City) []sessionLis
 			LastNudgeDeliveredAt:   sessionListNudge(s.LastNudgeDeliveredAt),
 			Attached:               s.Attached,
 		}
+		if refusal, ok := refusals.standing(s); ok {
+			rows[i].LastNudgeRefusedReason = refusal.Reason
+			if !refusal.At.IsZero() {
+				at := refusal.At.UTC()
+				rows[i].LastNudgeRefusedAt = &at
+			}
+		}
 	}
 	return rows
+}
+
+// nudgeRefusalUnknown is the refusal reason shown when the nudge delivery log
+// could not be read, or the refusal carries no time, so a seat is never shown
+// as reachable by default.
+const nudgeRefusalUnknown = "unknown"
+
+// sessionNudgeRefusals is what the nudge delivery log says about refused
+// nudges, for one session listing.
+type sessionNudgeRefusals struct {
+	bySession map[string]nudgeRefusal
+	err       error
+}
+
+func loadSessionNudgeRefusals(cityPath string) sessionNudgeRefusals {
+	bySession, err := readStandingNudgeRefusals(cityPath)
+	return sessionNudgeRefusals{bySession: bySession, err: err}
+}
+
+// standing returns the refusal to show for s. A direct nudge writes no log
+// line, so the session's own delivery stamp ends a refusal too. The stamp holds
+// whole seconds: a direct delivery in the refusal's own second leaves it
+// showing, since the order cannot be told and a false "held" is the safer miss.
+// A refusal from before s was created belongs to an earlier holder of its id.
+func (r sessionNudgeRefusals) standing(s session.Info) (nudgeRefusal, bool) {
+	if s.State == "" || s.Closed {
+		return nudgeRefusal{}, false
+	}
+	if r.err != nil {
+		return nudgeRefusal{Reason: nudgeRefusalUnknown}, true
+	}
+	refusal, ok := r.bySession[s.ID]
+	if ok && refusal.At.IsZero() {
+		return nudgeRefusal{Reason: nudgeRefusalUnknown}, true
+	}
+	if !ok || s.LastNudgeDeliveredAt.After(refusal.At) || s.CreatedAt.After(refusal.At) {
+		return nudgeRefusal{}, false
+	}
+	return refusal, true
+}
+
+// reasonToken renders the refusal for the REASON column as an observation
+// with its time, never as the pane's present state. It holds no whitespace,
+// because scripts split the table's rows on it.
+func (r sessionNudgeRefusals) reasonToken(s session.Info, now time.Time) string {
+	refusal, ok := r.standing(s)
+	switch {
+	case !ok:
+		return ""
+	case refusal.At.IsZero():
+		return "nudge-held:" + refusal.Reason
+	default:
+		return "nudge-held@" + nudgeRefusalClock(refusal.At, now) + "(" + refusal.Reason + ")"
+	}
+}
+
+// nudgeRefusalClock formats at in local time, with the date when it is not
+// today's.
+func nudgeRefusalClock(at, now time.Time) string {
+	at, now = at.Local(), now.Local()
+	switch {
+	case at.Year() != now.Year():
+		return at.Format("2006/1/2-3:04PM")
+	case at.YearDay() != now.YearDay():
+		return at.Format("1/2-3:04PM")
+	default:
+		return at.Format("3:04PM")
+	}
 }
 
 func sessionListJSONBaseState(info session.Info) string {

@@ -135,6 +135,13 @@
             "format": "date-time",
             "description": "RFC 3339, UTC, second precision."
           },
+          "last_nudge_refused_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_nudge_refused_reason": {
+            "type": "string"
+          },
           "attached": {
             "type": "boolean"
           },
