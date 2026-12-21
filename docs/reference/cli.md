@@ -4490,6 +4490,15 @@ gc session kill <session-id-or-alias> [flags]
 
 List all chat sessions. By default shows active and suspended sessions.
 
+REASON carries nudge-held@&lt;local time&gt;(&lt;why&gt;) when the nudge delivery log holds
+a queued nudge that was held back from the seat (not typed, or typed and not
+submitted), to keep it out of a dialog or a person's draft, and no later
+delivery is on record. It is a past observation, not the pane's present state;
+&lt;why&gt; also names a pane that could not be read. The log keeps a limited history,
+and a direct nudge delivered in the same second does not clear the entry.
+nudge-held:unknown means the log, or the time in it, could not be read. Listings
+served by the controller API do not carry any of this.
+
 ```
 gc session list [flags]
 ```
