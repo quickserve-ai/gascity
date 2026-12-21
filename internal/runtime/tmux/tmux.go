@@ -1613,6 +1613,12 @@ func (t *Tmux) listSessionNames() ([]string, error) {
 // restart marker's option mirror (empty when unset).
 const runtimeInventoryFormat = "#{session_name}\t#{session_id}\t#{session_created}\t#{session_attached}\t#{window_index}.#{pane_index}\t#{pane_dead}\t#{pane_pid}\t#{window_activity}\t#{" + restartRequestedOption + "}"
 
+// runtimeInventoryEnd is a verbatim last field for a tab-separated format, so
+// the executor's trim cannot drop an empty field before it and a row cut short
+// is visibly malformed. Upstream introduced it with #8073, which this branch
+// does not carry; here only agentInputTarget uses it.
+const runtimeInventoryEnd = "gc-eol"
+
 // listRuntimeInventory reads every pane on the server with one untargeted
 // list-panes -a and folds the panes into one entry per session. A live server
 // holding no sessions answers "no current target", which is an empty
