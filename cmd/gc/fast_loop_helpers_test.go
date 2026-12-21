@@ -123,7 +123,7 @@ func startTCPListenerProcessOnFreePort(t *testing.T) (*exec.Cmd, int) {
 // tcpListenerScript binds 127.0.0.1:<argv[1]> (0 = any free port), changes
 // into argv[2] when it is not empty, and prints the bound port on stdout
 // once it is listening. That line is the readiness signal: it proves the
-// listener process itself owns the port. Dialling the port could not prove
+// listener process itself owns the port. Dialing the port could not prove
 // that, because a stranger that took a reserved port also answers a dial.
 const tcpListenerScript = `
 import os
