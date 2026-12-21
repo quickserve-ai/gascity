@@ -751,6 +751,13 @@ func TestDoltStateAllocatePortCmdRepairsStaleWrongPortProviderStateFromPublished
 		t.Fatalf("MkdirAll(data dir): %v", err)
 	}
 
+	listener, port := startTCPListenerProcessOnFreePortInDir(t, layout.DataDir)
+	defer func() {
+		_ = listener.Process.Kill()
+		_ = listener.Wait()
+	}()
+	// Reserved while the live listener holds its port, so the stale port
+	// cannot be the live one.
 	stalePort := reserveRandomTCPPort(t)
 	if err := writeDoltRuntimeStateFile(stateFile, doltRuntimeState{
 		Running:   true,
@@ -761,12 +768,6 @@ func TestDoltStateAllocatePortCmdRepairsStaleWrongPortProviderStateFromPublished
 	}); err != nil {
 		t.Fatalf("writeDoltRuntimeStateFile(provider): %v", err)
 	}
-
-	listener, port := startTCPListenerProcessOnFreePortInDir(t, layout.DataDir)
-	defer func() {
-		_ = listener.Process.Kill()
-		_ = listener.Wait()
-	}()
 
 	if err := writeDoltRuntimeStateFile(managedDoltStatePath(cityPath), doltRuntimeState{
 		Running:   false,
