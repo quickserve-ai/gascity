@@ -713,6 +713,14 @@ func mustCompleteStatusJSON(t *testing.T, label string, reads []statusRead) {
 //   - "sessions: loading session snapshot timed out after <duration>", the
 //     status endpoint's own short session-read budget, which a loaded runner
 //     misses.
+//   - "mail: count timed out after 1s" and "store health: counting retained
+//     bead rows: hydrating list fallback: list timed out: context deadline
+//     exceeded": the same endpoint's short budgets for the mail count and the
+//     store-health row count, missed the same way (ga-k89f8s: gascity #418
+//     and #419 acceptance runs, 2026-12-21). The mail budget is the literal
+//     1s, so a budget set to anything else, zero included, is not accepted.
+//     Only these exact budget misses; the same sub-reads failing any other
+//     way stay unknown.
 //
 // The busy-cache variant, another rig's name and every other reason are not
 // on this list.
@@ -722,7 +730,9 @@ func statusKnownPartialReason(rigs []string) *regexp.Regexp {
 		scopes = append(scopes, regexp.QuoteMeta("rig "+rig))
 	}
 	return regexp.MustCompile(`^(?:(?:` + strings.Join(scopes, "|") +
-		`) work ready: reading complete ready projection from cache: bead cache unavailable|sessions: loading session snapshot timed out after [0-9]+(?:\.[0-9]+)?(?:ms|s))$`)
+		`) work ready: reading complete ready projection from cache: bead cache unavailable|sessions: loading session snapshot timed out after [0-9]+(?:\.[0-9]+)?(?:ms|s)` +
+		`|mail: count timed out after 1s` +
+		`|store health: counting retained bead rows: hydrating list fallback: list timed out: context deadline exceeded)$`)
 }
 
 // statusJSONUnknownPartialReasons returns the partial_errors entries of gc
@@ -844,6 +854,39 @@ func testKnownPartialStatusReasons(t *testing.T) {
 			false,
 		},
 		{"a session timeout with a fractional duration", status(true, "sessions: loading session snapshot timed out after 1.5s"), nil, false},
+		{"a mail-count budget miss", status(true, cityReady, "mail: count timed out after 1s"), nil, false},
+		{
+			"a store-health row-count budget miss",
+			status(true, "store health: counting retained bead rows: hydrating list fallback: list timed out: context deadline exceeded"),
+			nil, false,
+		},
+		{
+			"a mail count that failed another way is not known", status(true, "mail: count failed: boom"),
+			[]string{"mail: count failed: boom"},
+			false,
+		},
+		{
+			"a store-health count that failed another way is not known",
+			status(true, "store health: counting retained bead rows: store unavailable"),
+			[]string{"store health: counting retained bead rows: store unavailable"},
+			false,
+		},
+		{
+			"a mail-count timeout that is not a duration", status(true, "mail: count timed out after soon"),
+			[]string{"mail: count timed out after soon"},
+			false,
+		},
+		{
+			"a mail-count timeout on a zero budget is not known", status(true, "mail: count timed out after 0s"),
+			[]string{"mail: count timed out after 0s"},
+			false,
+		},
+		{
+			"a store-health list fallback that failed on its own deadline is not known",
+			status(true, "store health: counting retained bead rows: hydrating list fallback: context deadline exceeded"),
+			[]string{"store health: counting retained bead rows: hydrating list fallback: context deadline exceeded"},
+			false,
+		},
 		{"not a status", `{"error":"boom"}`, nil, true},
 		{"not JSON", "boom", nil, true},
 	} {
@@ -2001,16 +2044,19 @@ func TestBeadsProxiedDefaultStart(t *testing.T) {
 	t.Run("start-default-pack", func(t *testing.T) {
 		p.city.StartWithSupervisor()
 
-		// This row judges gc status --json for completeness, accepting two
-		// partial reasons this city is expected to report (ga-n5ie2v): the
-		// work-ready cache message for the city and testrig (the status
+		// This row judges gc status --json for completeness, accepting only
+		// the partial reasons statusKnownPartialReason lists: the work-ready
+		// cache message for the city and testrig (ga-n5ie2v: the status
 		// endpoint reads work ready from the bead cache only, and on a plain
 		// BdStore the cache's dependency witness latches only once bd lists a
 		// row with a blocks edge, which a new default-pack city and an empty
-		// rig never have), and the endpoint's short session-read timeout.
-		// Matching the cache message does not show that the missing witness
-		// is its cause; it only bounds what this row lets through. Any other
-		// partial reason fails the row.
+		// rig never have), and the endpoint's own short budgets for the
+		// session read, the mail count and the store-health row count
+		// (ga-k89f8s). Matching a message does not show its cause: a budget
+		// miss says the read ran out of time, not why, so a read that became
+		// slow for a real reason reads the same as a loaded runner here. It
+		// only bounds what this row lets through. Any other partial reason
+		// fails the row.
 		reads := mustReadStatus(t, "gc status --json", func() {}, gcStatus(p.city.Env, p.city.Dir, "--json"))
 		mustCompleteOrKnownPartialStatusJSON(t, "gc status --json", reads, "testrig")
 
