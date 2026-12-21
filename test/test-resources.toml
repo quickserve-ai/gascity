@@ -10,7 +10,7 @@ version = 2
 [[audit_baseline]]
 scope = "all"
 resource = "subprocess"
-baseline_calls = 777
+baseline_calls = 776
 baseline_files = 237
 reported_calls = 495
 reported_files = 135
@@ -23,8 +23,8 @@ expires = "2026-12-31"
 [[audit_baseline]]
 scope = "all"
 resource = "fixed_sleep"
-baseline_calls = 514
-baseline_files = 190
+baseline_calls = 512
+baseline_files = 189
 reported_calls = 447
 reported_files = 157
 owner_bead = "ga-cp3hwi"
@@ -51,7 +51,7 @@ expires = "2026-12-31"
 [[debt]]
 scope = "untagged"
 resource = "subprocess"
-baseline_calls = 524
+baseline_calls = 523
 baseline_files = 161
 reported_calls = 380
 reported_files = 98
@@ -64,8 +64,8 @@ expires = "2026-12-31"
 [[debt]]
 scope = "untagged"
 resource = "fixed_sleep"
-baseline_calls = 328
-baseline_files = 125
+baseline_calls = 326
+baseline_files = 124
 reported_calls = 295
 reported_files = 114
 owner_bead = "ga-cp3hwi"
@@ -553,7 +553,7 @@ medium_reason = "package TestMain mutates process state"
 [[small_debt]]
 scope = "untagged"
 resource = "subprocess"
-baseline_calls = 493
+baseline_calls = 492
 baseline_files = 144
 reported_calls = 394
 reported_files = 105
@@ -566,8 +566,8 @@ expires = "2026-12-31"
 [[small_debt]]
 scope = "untagged"
 resource = "fixed_sleep"
-baseline_calls = 328
-baseline_files = 125
+baseline_calls = 326
+baseline_files = 124
 reported_calls = 287
 reported_files = 113
 owner_bead = "ga-cp3hwi"

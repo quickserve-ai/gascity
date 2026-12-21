@@ -24,8 +24,7 @@ func TestPublishManagedDoltRuntimeStateRepairsStaleProviderState(t *testing.T) {
 		t.Fatalf("MkdirAll(data dir): %v", err)
 	}
 
-	port := reserveRandomTCPPort(t)
-	listener := startTCPListenerProcessInDir(t, port, layout.DataDir)
+	listener, port := startTCPListenerProcessOnFreePortInDir(t, layout.DataDir)
 	defer func() {
 		_ = listener.Process.Kill()
 		_ = listener.Wait()
@@ -126,8 +125,7 @@ func TestPublishManagedDoltRuntimeStateRecoversMissingProviderStateWithPortHint(
 		t.Fatalf("MkdirAll(data dir): %v", err)
 	}
 
-	port := reserveRandomTCPPort(t)
-	listener := startTCPListenerProcessInDir(t, port, layout.DataDir)
+	listener, port := startTCPListenerProcessOnFreePortInDir(t, layout.DataDir)
 	defer func() {
 		_ = listener.Process.Kill()
 		_ = listener.Wait()
@@ -189,6 +187,13 @@ func TestPublishManagedDoltRuntimeStateRecoversStaleWrongPortProviderStateWithPu
 		t.Fatalf("MkdirAll(data dir): %v", err)
 	}
 
+	listener, port := startTCPListenerProcessOnFreePortInDir(t, layout.DataDir)
+	defer func() {
+		_ = listener.Process.Kill()
+		_ = listener.Wait()
+	}()
+	// Reserved while the live listener holds its port, so the stale port
+	// cannot be the live one.
 	stalePort := reserveRandomTCPPort(t)
 	if err := writeDoltRuntimeStateFile(layout.StateFile, doltRuntimeState{
 		Running:   true,
@@ -199,13 +204,6 @@ func TestPublishManagedDoltRuntimeStateRecoversStaleWrongPortProviderStateWithPu
 	}); err != nil {
 		t.Fatalf("writeDoltRuntimeStateFile(provider): %v", err)
 	}
-
-	port := reserveRandomTCPPort(t)
-	listener := startTCPListenerProcessInDir(t, port, layout.DataDir)
-	defer func() {
-		_ = listener.Process.Kill()
-		_ = listener.Wait()
-	}()
 
 	if err := writeDoltRuntimeStateFile(managedDoltStatePath(cityPath), doltRuntimeState{
 		Running:   false,
@@ -290,8 +288,7 @@ func TestPublishManagedDoltRuntimeStateSucceedsWhenAlreadyValid(t *testing.T) {
 		t.Fatalf("MkdirAll(data dir): %v", err)
 	}
 
-	port := reserveRandomTCPPort(t)
-	listener := startTCPListenerProcessInDir(t, port, layout.DataDir)
+	listener, port := startTCPListenerProcessOnFreePortInDir(t, layout.DataDir)
 	defer func() {
 		_ = listener.Process.Kill()
 		_ = listener.Wait()
