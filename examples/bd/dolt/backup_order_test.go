@@ -2,6 +2,7 @@ package dolt_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -18,6 +19,7 @@ import (
 // through environment variables so one double covers every case:
 //
 //	FAKE_RIG_LIST_JSON       gc rig list --json output (default: no rigs)
+//	FAKE_RIG_LIST_FAIL       set: gc rig list exits 1
 //	FAKE_SCOPE_DBS           "city=prod rig:api=apidb" (default city=prod)
 //	FAKE_NOT_BD_SCOPES       scopes gc refuses as not bd-backed (file provider)
 //	FAKE_UNREACHABLE_SCOPES  scopes whose bd calls fail
@@ -48,6 +50,7 @@ log=%s
 state=%s
 printf 'gc %%s\n' "$*" >> "$log"
 if [ "${1:-}" = "rig" ] && [ "${2:-}" = "list" ]; then
+  if [ -n "${FAKE_RIG_LIST_FAIL:-}" ]; then exit 1; fi
   printf '%%s\n' "${FAKE_RIG_LIST_JSON:-{\"rigs\":[]\}}"
   exit 0
 fi
@@ -177,6 +180,19 @@ func mustRunBackupOrder(t *testing.T, binDir, cityPath string, extraEnv ...strin
 	return out
 }
 
+// mustFailBackupOrder runs the order and requires exit 1, the status gc records
+// as order.failed: a run that did not refresh a selected database is never a
+// success (ga-hc5y27).
+func mustFailBackupOrder(t *testing.T, binDir, cityPath string, extraEnv ...string) string {
+	t.Helper()
+	out, err := runBackupOrder(t, binDir, cityPath, extraEnv...)
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+		t.Fatalf("mol-dog-backup.sh err = %v, want exit status 1 for a database left without a fresh backup\n%s", err, out)
+	}
+	return out
+}
+
 type backupOutcome struct {
 	Outcome string `json:"outcome"`
 	Reason  string `json:"reason"`
@@ -282,7 +298,7 @@ func TestBackupOrderCountsFailedDestinationRegistration(t *testing.T) {
 	gc := writeBackupFakeGC(t, binDir)
 	outcomeFile := filepath.Join(t.TempDir(), "outcome.json")
 
-	out := mustRunBackupOrder(t, binDir, cityPath,
+	out := mustFailBackupOrder(t, binDir, cityPath,
 		`FAKE_RIG_LIST_JSON={"rigs":[{"name":"archive","hq":false}]}`,
 		"FAKE_SCOPE_DBS=city=prod rig:archive=archive",
 		"FAKE_CONFIGURED_DBS=prod",
@@ -312,7 +328,7 @@ func TestBackupOrderEscalatesFailedSyncWithDiagnostic(t *testing.T) {
 	binDir := t.TempDir()
 	gc := writeBackupFakeGC(t, binDir)
 
-	out := mustRunBackupOrder(t, binDir, cityPath,
+	out := mustFailBackupOrder(t, binDir, cityPath,
 		"FAKE_CONFIGURED_DBS=prod",
 		"FAKE_SYNC_FAIL_UNTIL=99",
 		"GC_DOLT_BACKUP_SYNC_ATTEMPTS=2",
@@ -340,7 +356,7 @@ func TestBackupOrderEscalatesFirstSyncFailureWithCredentialsRedacted(t *testing.
 	binDir := t.TempDir()
 	gc := writeBackupFakeGC(t, binDir)
 
-	out := mustRunBackupOrder(t, binDir, cityPath,
+	out := mustFailBackupOrder(t, binDir, cityPath,
 		"FAKE_CONFIGURED_DBS=prod",
 		"FAKE_SYNC_FAIL_UNTIL=99",
 		"GC_DOLT_BACKUP_SYNC_ATTEMPTS=2",
@@ -382,8 +398,8 @@ func TestBackupOrderRaisesUnchangedSyncFailureAsOneIncident(t *testing.T) {
 	failing := []string{"FAKE_CONFIGURED_DBS=prod", "FAKE_SYNC_FAIL_UNTIL=99", "GC_DOLT_BACKUP_SYNC_ATTEMPTS=1"}
 	const notified = "mail send human -s Dolt backup: 1/1 databases failed to sync [MEDIUM]"
 
-	mustRunBackupOrder(t, binDir, cityPath, failing...)
-	mustRunBackupOrder(t, binDir, cityPath, failing...)
+	mustFailBackupOrder(t, binDir, cityPath, failing...)
+	mustFailBackupOrder(t, binDir, cityPath, failing...)
 	if got := strings.Count(gc.log(t), notified); got != 1 {
 		t.Fatalf("an unchanged sync failure notified %d times over two runs, want 1:\n%s", got, gc.log(t))
 	}
@@ -395,7 +411,7 @@ func TestBackupOrderRaisesUnchangedSyncFailureAsOneIncident(t *testing.T) {
 		t.Fatalf("incident state files = %v, want one incident for the sync failure", states)
 	}
 
-	mustRunBackupOrder(t, binDir, cityPath, append(failing, "FAKE_SYNC_STDERR=Error: backup sync failed: remote rejected the push")...)
+	mustFailBackupOrder(t, binDir, cityPath, append(failing, "FAKE_SYNC_STDERR=Error: backup sync failed: remote rejected the push")...)
 	if got := strings.Count(gc.log(t), notified); got != 2 {
 		t.Fatalf("a changed sync failure notified %d times in total, want a second notification:\n%s", got, gc.log(t))
 	}
@@ -414,7 +430,11 @@ func TestBackupOrderAlertsWhenASyncFailureReturnsAfterRecovery(t *testing.T) {
 	// fails every later run and 0 lets the next one succeed.
 	run := func(failUntil string) {
 		t.Helper()
-		mustRunBackupOrder(t, binDir, cityPath,
+		order := mustFailBackupOrder
+		if failUntil == "0" {
+			order = mustRunBackupOrder
+		}
+		order(t, binDir, cityPath,
 			"FAKE_CONFIGURED_DBS=prod", "GC_DOLT_BACKUP_SYNC_ATTEMPTS=1", "FAKE_SYNC_FAIL_UNTIL="+failUntil)
 	}
 
@@ -456,7 +476,7 @@ func TestBackupOrderRedactsEveryCredentialShape(t *testing.T) {
 			binDir := t.TempDir()
 			gc := writeBackupFakeGC(t, binDir)
 
-			out := mustRunBackupOrder(t, binDir, cityPath,
+			out := mustFailBackupOrder(t, binDir, cityPath,
 				"FAKE_CONFIGURED_DBS=prod",
 				"FAKE_SYNC_FAIL_UNTIL=99",
 				"GC_DOLT_BACKUP_SYNC_ATTEMPTS=1",
@@ -482,7 +502,7 @@ func TestBackupOrderRedactsEveryFailureDiagnostic(t *testing.T) {
 	binDir := t.TempDir()
 	gc := writeBackupFakeGC(t, binDir)
 
-	out := mustRunBackupOrder(t, binDir, cityPath,
+	out := mustFailBackupOrder(t, binDir, cityPath,
 		`FAKE_RIG_LIST_JSON={"rigs":[{"name":"api","hq":false},{"name":"archive","hq":false}]}`,
 		"FAKE_SCOPE_DBS=city=prod rig:api=apidb rig:archive=archive",
 		"FAKE_STATUS_FAIL_DBS=prod",
@@ -560,7 +580,7 @@ func TestBackupOrderUnreachableScopeIsFailedAndDeclared(t *testing.T) {
 	gc := writeBackupFakeGC(t, binDir)
 	outcomeFile := filepath.Join(t.TempDir(), "outcome.json")
 
-	out := mustRunBackupOrder(t, binDir, cityPath,
+	out := mustFailBackupOrder(t, binDir, cityPath,
 		`FAKE_RIG_LIST_JSON={"rigs":[{"name":"api","hq":false}]}`,
 		"FAKE_SCOPE_DBS=city=prod rig:api=apidb",
 		"FAKE_CONFIGURED_DBS=prod apidb",
@@ -747,7 +767,9 @@ func TestBackupOrderRejectsUnusableOffsiteTimeout(t *testing.T) {
 	}
 }
 
-func TestBackupOrderSkipsConcurrentRunBeforeBackupSync(t *testing.T) {
+// A run that finds the lock held copies nothing. It exits 1 and says so: exiting
+// 0 there made gc record two empty runs as successes (ga-hc5y27).
+func TestBackupOrderFailsWhenAnotherBackupHoldsTheLock(t *testing.T) {
 	if _, err := exec.LookPath("flock"); err != nil {
 		t.Skip("flock not installed; skipping")
 	}
@@ -780,18 +802,21 @@ func TestBackupOrderSkipsConcurrentRunBeforeBackupSync(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 
+	outcomeFile := filepath.Join(t.TempDir(), "outcome.json")
 	secondOut, secondErr := runBackupOrder(t, binDir, cityPath,
 		"FAKE_CONFIGURED_DBS=prod",
 		"GC_DOLT_BACKUP_LOCK_WAIT_SECONDS=0",
+		"GC_ORDER_OUTCOME_FILE="+outcomeFile,
 	)
 	if err := os.WriteFile(releaseFile, []byte("ok\n"), 0o644); err != nil {
 		t.Fatalf("release first backup run: %v", err)
 	}
-	if secondErr != nil {
-		t.Fatalf("second backup run failed: %v\n%s", secondErr, secondOut)
+	var exitErr *exec.ExitError
+	if !errors.As(secondErr, &exitErr) || exitErr.ExitCode() != 1 {
+		t.Errorf("second backup run err = %v, want exit status 1 while the lock is held\n%s", secondErr, secondOut)
 	}
-	if !strings.Contains(secondOut, "already running") {
-		t.Fatalf("second backup run should skip while the lock is held:\n%s", secondOut)
+	if !strings.Contains(secondOut, "not run: another backup held the lock for 0s") {
+		t.Errorf("second backup run does not say why it copied nothing:\n%s", secondOut)
 	}
 	select {
 	case <-firstDone:
@@ -802,7 +827,23 @@ func TestBackupOrderSkipsConcurrentRunBeforeBackupSync(t *testing.T) {
 		t.Fatalf("first backup run failed: %v\n%s", firstErr, firstOut)
 	}
 	if got := syncAttempts(t, binDir, "prod"); got != 1 {
-		t.Fatalf("backup sync count = %d, want 1 while the concurrent run skipped", got)
+		t.Fatalf("backup sync count = %d, want 1: the run without the lock must not sync", got)
+	}
+}
+
+// The rig list decides which databases the run covers. Without it the run backs
+// up the city alone and cannot know what it left out, so it is not a success.
+func TestBackupOrderFailsWhenTheRigListIsUnreadable(t *testing.T) {
+	cityPath := resolvedTempDir(t)
+	binDir := t.TempDir()
+	_ = writeBackupFakeGC(t, binDir)
+
+	out := mustFailBackupOrder(t, binDir, cityPath,
+		"FAKE_CONFIGURED_DBS=prod",
+		"FAKE_RIG_LIST_FAIL=1",
+	)
+	if !strings.Contains(out, "gc rig list failed") || !strings.Contains(out, "synced: 1/1") {
+		t.Fatalf("run without a rig list should still back up the city and name the gap:\n%s", out)
 	}
 }
 

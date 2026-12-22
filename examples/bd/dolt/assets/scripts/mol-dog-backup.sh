@@ -299,10 +299,12 @@ acquire_backup_lock() {
     mkdir -p "$(dirname "$BACKUP_LOCK_FILE")"
     exec 9>"$BACKUP_LOCK_FILE"
     if ! flock -w "$BACKUP_LOCK_WAIT_SECONDS" 9; then
-        SUMMARY="backup — skipped: already running"
+        # Nothing was copied, so this run must not read as a success (ga-hc5y27: two
+        # runs in a row ended here with exit 0 while the city's copy aged to 27 h).
+        SUMMARY="backup — not run: another backup held the lock for ${BACKUP_LOCK_WAIT_SECONDS}s"
         dolt_notify_done "$SUMMARY"
-        echo "backup: $SUMMARY"
-        exit 0
+        echo "backup: $SUMMARY" >&2
+        exit 1
     fi
 }
 
@@ -321,6 +323,7 @@ database_selected() {
 
 SCOPE_SPECS="city"
 SUSPENDED=0
+RIGS_UNREAD=0
 if RIG_LIST=$(cd "$CITY_ABS" && run_bounded "$BACKUP_BD_TIMEOUT_SECS" gc rig list --json 2>/dev/null); then
     while IFS= read -r rig_name; do
         [ -n "$rig_name" ] || continue
@@ -346,6 +349,7 @@ rig $rig_name"
         outcome_scope_skipped "rig:$rig_name" "rig suspended"
     done < <(printf '%s\n' "$RIG_LIST" | jq -r '.rigs[]? | select((.hq // false) == false and (.suspended // false) == true) | [(.name // ""), (.prefix // "")] | @tsv' 2>/dev/null)
 else
+    RIGS_UNREAD=1
     echo "backup: gc rig list failed; backing up the city scope only" >&2
     outcome_scope_skipped "rigs" "rig list unavailable"
 fi
@@ -496,3 +500,10 @@ if [ "$SUSPENDED" -gt 0 ]; then
 fi
 dolt_notify_done "$SUMMARY"
 echo "backup: $SUMMARY"
+
+# A store that should have been copied and was not fails the run, so gc records
+# order.failed with this output. A suspended rig, or a store bd cannot back up,
+# is declared above and does not.
+if [ "$FAILED_COUNT" -gt 0 ] || [ "$RIGS_UNREAD" -eq 1 ]; then
+    exit 1
+fi
