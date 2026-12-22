@@ -3543,9 +3543,9 @@ func commitStartFailure(result startResult, sessFront *sessionpkg.Store, clk clo
 	// each time its quarantine expires (ClearExpiredQuarantinePatch). The
 	// startup-health episode keeps both the error and the count until a start
 	// succeeds, so it records an existing row's failed start too (ga-plp2mk).
-	// Once the episode quarantines, its count goes on the row at once, so the
-	// session list names the failed starts instead of a bare quarantine.
-	if episode, ok := recordStartupHealthFailure(info, name, result.err, sessFront, clk, stderr); ok && !episode.QuarantinedUntil.IsZero() {
+	// The count goes on the row at once, so the session list names the failed
+	// starts instead of a bare quarantine.
+	if episode, ok := recordStartupHealthFailure(info, name, result.err, sessFront, clk, stderr); ok {
 		if err := mirrorStartupHealthEpisodeMetadata(sessFront, info.ID, episode); err != nil {
 			fmt.Fprintf(stderr, "session reconciler: mirroring startup-health episode for %s: %v\n", name, err) //nolint:errcheck
 		}

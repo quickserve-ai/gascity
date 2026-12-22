@@ -110,3 +110,57 @@ func TestReconcileSessionBeads_ExistingRowStartFailuresRecordTheirCause(t *testi
 		t.Errorf("session list reason after a successful start = %q, want none", got)
 	}
 }
+
+// TestReconcileSessionBeads_LiveRowClearsStartFailuresOnlyWhenStartedByHand: a
+// person's attach starts a seat without the reconciler's start commit, so the
+// failed-start record must end on the next pass over the live seat. A live row
+// whose last_woke_at is set is the reconciler's own start, possibly one that is
+// about to die, and must keep its count.
+func TestReconcileSessionBeads_LiveRowClearsStartFailuresOnlyWhenStartedByHand(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		woke  bool
+		count int
+	}{
+		{"started by hand", false, 0},
+		{"reconciler's start in flight", true, 6},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			env := newReconcilerTestEnv(t)
+			env.cfg = &config.City{
+				Workspace: config.Workspace{Name: "test-city"},
+				Agents:    []config.Agent{{Name: "helper", StartCommand: "true"}},
+			}
+			env.addDesired("helper", "helper", true)
+			session := env.createSessionBead("helper", "helper")
+			woke := ""
+			if c.woke {
+				woke = env.clk.Now().Add(-40 * time.Second).UTC().Format(time.RFC3339)
+			}
+			env.setSessionMetadata(&session, map[string]string{
+				"state":                             "active",
+				"last_woke_at":                      woke,
+				startupHealthActiveCountMetadataKey: "6",
+				startupHealthActiveKindMetadataKey:  "other",
+			})
+			front := sessionFrontDoor(env.store)
+			if err := front.SaveStartupHealthEpisode(sessionpkg.StartupHealthEpisode{SessionName: "helper", ConsecutiveCount: 6, LastDetail: "refused"}); err != nil {
+				t.Fatalf("SaveStartupHealthEpisode: %v", err)
+			}
+
+			env.reconcile([]beads.Bead{session})
+
+			episode, err := front.LoadStartupHealthEpisode("helper")
+			if err != nil || episode.ConsecutiveCount != c.count {
+				t.Errorf("episode count = %d (err %v), want %d", episode.ConsecutiveCount, err, c.count)
+			}
+			row, err := env.store.Get(session.ID)
+			if err != nil {
+				t.Fatalf("Get(%s): %v", session.ID, err)
+			}
+			if got := sessionpkg.StartFailureCount(row.Metadata[startupHealthActiveCountMetadataKey]); got != c.count {
+				t.Errorf("row count = %d, want %d", got, c.count)
+			}
+		})
+	}
+}

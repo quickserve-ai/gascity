@@ -4176,6 +4176,11 @@ func reconcileSessionBeadsTracedWithNamedDemand(
 			// and idle kill) read that same snapshot — so a just-cleared quarantine no
 			// longer splits from a stale raw bead (the W6 fail-safe drift). No mirror.
 		}
+		// A start by hand (attach, submit) commits outside the reconciler, so
+		// the failed-start record it ends is cleared here.
+		if alive {
+			tick.set(id, clearEndedStartFailures(infoByID[id], name, sessFront, stderr))
+		}
 		// Clear churn counter for sessions that have been productive.
 		// clearChurn returns the write-returns-Info result (Step 6d); the input Info
 		// unchanged when churn_count was already absent/zero. Pre-pass-masked (STEP6-PREPASS-AUDIT group 5).
@@ -6544,6 +6549,27 @@ func mirrorStartupHealthEpisodeMetadata(sessFront *sessionpkg.Store, id string, 
 		startupHealthActiveCountMetadataKey: strconv.Itoa(episode.ConsecutiveCount),
 		startupHealthActiveKindMetadataKey:  string(episode.Kind),
 	})
+}
+
+// clearEndedStartFailures clears a live session's startup-health episode and
+// its mirror when the session was started outside the reconciler, whose own
+// start commit clears both. A row with a last_woke_at is left alone: that is
+// the reconciler's own start, which may still be in flight and about to fail,
+// and whose commit settles the episode either way.
+func clearEndedStartFailures(info sessionpkg.Info, name string, sessFront *sessionpkg.Store, stderr io.Writer) sessionpkg.Info {
+	if sessionpkg.StartFailureCount(info.StartFailures) == 0 || strings.TrimSpace(info.LastWokeAt) != "" {
+		return info
+	}
+	cleared := sessionpkg.ClearStartupHealthEpisode(startupHealthEpisodeKey(info, name))
+	if err := sessFront.SaveStartupHealthEpisode(cleared); err != nil {
+		fmt.Fprintf(stderr, "session reconciler: clearing startup-health episode for %s: %v\n", name, err) //nolint:errcheck
+		return info                                                                                        // the mirror still marks it, so the next pass retries
+	}
+	if err := mirrorStartupHealthEpisodeMetadata(sessFront, info.ID, cleared); err != nil {
+		fmt.Fprintf(stderr, "session reconciler: clearing mirrored startup-health metadata for %s: %v\n", name, err) //nolint:errcheck
+		return info
+	}
+	return info.ApplyPatch(sessionpkg.MetadataPatch{startupHealthActiveCountMetadataKey: "0", startupHealthActiveKindMetadataKey: ""})
 }
 
 type strandedAssignedWork struct {
