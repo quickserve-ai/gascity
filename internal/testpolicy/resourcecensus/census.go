@@ -506,7 +506,9 @@ var bootstrapPolicy = Ledger{
 			Invariant:       "the mol-scoped-work cleanup-worktree behavior proof is a checked Medium subprocess owner",
 			ResourceOwner:   "the one bash subprocess is confined to TestMolScopedWorkTeardownScript, which runs scripts/test-mol-scoped-work-teardown.sh: the step under test is agent-executed shell rendered from formula TOML, so only running that shell against a stub gc can prove what it does",
 			MigrationTarget: "P0.4b",
-			Expires:         "2026-12-31",
+			// Renewed by woodhouse on the mayor's word, 2026-12-22, by 6 weeks: a
+			// fork-only row, so no upstream renewal reaches it (ga-gkhuiz).
+			Expires: "2027-02-11",
 		},
 		{
 			PackageDir:      "scripts",
