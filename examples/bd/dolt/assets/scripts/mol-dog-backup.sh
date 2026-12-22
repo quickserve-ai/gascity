@@ -318,7 +318,7 @@ if [ -n "${GC_BACKUP_DATABASES:-}" ]; then
 fi
 database_selected() {
     [ -z "$DATABASE_FILTER" ] && return 0
-    printf '%s\n' "$DATABASE_FILTER" | grep -qxF "$1"
+    printf '%s\n' "$DATABASE_FILTER" | grep -qxF -- "$1"
 }
 
 SCOPE_SPECS="city"
@@ -326,8 +326,12 @@ SUSPENDED=0
 RIGS_UNREAD=0
 # Databases this run copied, or declared it leaves alone (suspended, unsupported).
 SETTLED_DBS=""
+# Databases it tried and failed to copy. A failure outweighs a settled name: a
+# suspended rig's prefix can be the name of another scope's database.
+UNCOPIED_DBS=""
 if RIG_LIST=$(cd "$CITY_ABS" && run_bounded "$BACKUP_BD_TIMEOUT_SECS" gc rig list --json 2>/dev/null) &&
-    printf '%s' "$RIG_LIST" | jq -e '(.rigs | type) == "array"' >/dev/null 2>&1; then
+    printf '%s' "$RIG_LIST" | jq -es 'length == 1 and (.[0].rigs | type) == "array" and
+        all(.[0].rigs[]; (.name | type) == "string" and .name != "")' >/dev/null 2>&1; then
     while IFS= read -r rig_name; do
         [ -n "$rig_name" ] || continue
         SCOPE_SPECS="$SCOPE_SPECS
@@ -415,6 +419,8 @@ $db
         continue
     elif [ "$dest_rc" -ne 0 ]; then
         append_failed_db "$db(backup init failed)"
+        UNCOPIED_DBS="${UNCOPIED_DBS}${db}
+"
         append_failed_detail "$db" "$dest_detail"
         outcome_scope_skipped "$SCOPE_LABEL" "backup destination failed"
         continue
@@ -437,6 +443,8 @@ $db
         esac
     else
         append_failed_db "$db(sync failed)"
+        UNCOPIED_DBS="${UNCOPIED_DBS}${db}
+"
         append_failed_detail "$db" "$sync_failure_detail"
         outcome_scope_skipped "$SCOPE_LABEL" "backup sync failed"
     fi
@@ -452,7 +460,9 @@ FAILED_COUNT=$FAILED
 NOT_COPIED=""
 if [ -n "$DATABASE_FILTER" ]; then
     while IFS= read -r db; do
-        grep -qxF -- "$db" <<<"$SETTLED_DBS" || NOT_COPIED="$NOT_COPIED $db"
+        if grep -qxF -- "$db" <<<"$UNCOPIED_DBS" || ! grep -qxF -- "$db" <<<"$SETTLED_DBS"; then
+            NOT_COPIED="$NOT_COPIED $db"
+        fi
     done <<EOF
 $DATABASE_FILTER
 EOF
@@ -493,7 +503,7 @@ Each backup sync was attempted up to $BACKUP_SYNC_ATTEMPTS times with a ${BACKUP
 A scope listed here has no backup newer than its last successful sync, so the recoverable copy is as old as that run. Check freshness per scope with gc bd backup status." \
         "dolt-backup:required-sync" "$FAILED_DBS|$FAILED_DETAILS" \
         2>/dev/null || true
-elif [ -z "$NOT_COPIED" ]; then
+elif [ -z "$NOT_COPIED" ] && [ "$RIGS_UNREAD" -eq 0 ]; then
     dolt_resolve_incident "dolt-backup:required-sync" || true
 fi
 
