@@ -994,7 +994,7 @@ func TestReadStartFailureAccrues(t *testing.T) {
 		{"unattributed name collision", startFailure{cause: causeAttribution, err: runtime.ErrSessionExists, pending: true}, "", false, false},
 		{"terminal", startFailure{cause: causeStartError, err: boom, pending: true, terminal: "model_not_found"}, "", false, false},
 		{"rate-limited", startFailure{cause: causeStartError, err: boom, pending: true, peek: true}, "Usage limit reached", false, true},
-		{"any other", startFailure{cause: causeStartError, err: boom}, "", false, false},
+		{"existing row", startFailure{cause: causeStartError, err: boom}, "", true, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			m := beads.NewMemStore()

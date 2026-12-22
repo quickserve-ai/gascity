@@ -1,0 +1,112 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gastownhall/gascity/internal/beads"
+	"github.com/gastownhall/gascity/internal/config"
+	sessionpkg "github.com/gastownhall/gascity/internal/session"
+)
+
+// TestReconcileSessionBeads_ExistingRowStartFailuresRecordTheirCause pins
+// ga-plp2mk: a seat that already has a session row (no pending create) and
+// whose every start fails must say so and must back off. The wake-failure lane
+// keeps no cause, and its attempt counter returns to zero whenever its
+// quarantine expires, so a refused account was retried in bursts of
+// defaultMaxWakeAttempts all day. The startup-health episode carries the count
+// and the last error for this lane too, holds the retries to one per
+// quarantine, and is cleared by a successful start.
+func TestReconcileSessionBeads_ExistingRowStartFailuresRecordTheirCause(t *testing.T) {
+	env := newReconcilerTestEnv(t)
+	env.cfg = &config.City{
+		Workspace:     config.Workspace{Name: "test-city"},
+		Agents:        []config.Agent{{Name: "helper", StartCommand: "true"}},
+		NamedSessions: []config.NamedSession{{Template: "helper", Mode: "always"}},
+	}
+	name := config.NamedSessionRuntimeName(env.cfg.Workspace.Name, env.cfg.Workspace, "helper")
+	const cause = "advisor bills to usage credits"
+	env.sp.StartErrors = map[string]error{name: errors.New(cause)}
+	env.desiredState[name] = TemplateParams{Command: "test-cmd", SessionName: name, TemplateName: "helper"}
+	session := env.createSessionBead(name, "helper")
+	env.setSessionMetadata(&session, map[string]string{
+		"session_name_explicit":      "true",
+		"state":                      "asleep",
+		"continuation_epoch":         "1",
+		namedSessionMetadataKey:      "true",
+		namedSessionIdentityMetadata: "helper",
+		namedSessionModeMetadata:     "always",
+	})
+
+	starts := func() int {
+		n := 0
+		for _, c := range env.sp.Calls {
+			if c.Method == "Start" && c.Name == name {
+				n++
+			}
+		}
+		return n
+	}
+	begin, seen, current := env.clk.Now(), 0, session
+	var last time.Time
+	tick := func() {
+		t.Helper()
+		env.reconcileWithPoolDesiredAndDrainOps([]beads.Bead{current}, nil, nil)
+		if n := starts(); n != seen {
+			seen = n
+			now := env.clk.Now()
+			t.Logf("start %d at +%s", n, now.Sub(begin))
+			if gap := now.Sub(last); n > defaultMaxWakeAttempts && gap < defaultQuarantineDuration {
+				t.Errorf("start %d came %s after the last, want at least %s once %d starts in a row have failed", n, gap, defaultQuarantineDuration, defaultMaxWakeAttempts)
+			}
+			last = now
+		}
+		// Not a divisor of the quarantine: a tick exactly at its expiry
+		// starts the row before the expired timer is healed, which hides the
+		// counter reset.
+		env.clk.Advance(31 * time.Second)
+		var err error
+		if current, err = env.store.Get(session.ID); err != nil {
+			t.Fatalf("Get(%s): %v", session.ID, err)
+		}
+	}
+	for i := 0; i < 60; i++ { // about 30 minutes
+		tick()
+	}
+	t.Logf("row: wake_attempts=%q quarantined_until=%q sleep_reason=%q state=%q",
+		current.Metadata["wake_attempts"], current.Metadata["quarantined_until"], current.Metadata["sleep_reason"], current.Metadata["state"])
+
+	episode, err := sessionFrontDoor(env.store).LoadStartupHealthEpisode(name)
+	if err != nil {
+		t.Fatalf("LoadStartupHealthEpisode: %v", err)
+	}
+	if episode.ConsecutiveCount != seen || seen < defaultMaxWakeAttempts {
+		t.Errorf("episode ConsecutiveCount = %d after %d failed starts, want them equal and at least %d", episode.ConsecutiveCount, seen, defaultMaxWakeAttempts)
+	}
+	if !strings.Contains(episode.LastDetail, cause) {
+		t.Errorf("episode LastDetail = %q, want the start error %q", episode.LastDetail, cause)
+	}
+	reason := func() string {
+		return sessionpkg.LifecycleDisplayReasonWithLivenessInfo(sessionInfoFromBead(current), env.clk.Now(), env.sp.IsRunning)
+	}
+	if got, want := reason(), fmt.Sprintf("start-failed(%d)", seen); got != want {
+		t.Errorf("session list reason = %q, want %q", got, want)
+	}
+
+	delete(env.sp.StartErrors, name)
+	for i := 0; i < 15 && !env.sp.IsRunning(name); i++ {
+		tick()
+	}
+	if !env.sp.IsRunning(name) {
+		t.Fatalf("seat not running after its starts stopped failing")
+	}
+	if episode, err = sessionFrontDoor(env.store).LoadStartupHealthEpisode(name); err != nil || episode.ConsecutiveCount != 0 || episode.LastDetail != "" {
+		t.Errorf("episode after a successful start = %+v (err %v), want cleared", episode, err)
+	}
+	if got := reason(); got != "" {
+		t.Errorf("session list reason after a successful start = %q, want none", got)
+	}
+}

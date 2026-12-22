@@ -124,6 +124,7 @@ func infoFromPersistedBeadFrozen(b beads.Bead) Info {
 		WaitHold:                       b.Metadata["wait_hold"],
 		ChurnCount:                     b.Metadata["churn_count"],
 		ResumeFailures:                 b.Metadata["resume_failures"],
+		StartFailures:                  b.Metadata["startup_health_active_count"],
 		ResumeLaunch:                   b.Metadata["resume_launch"],
 		IdleRespawnAttempts:            b.Metadata["idle_respawn_attempts"],
 		IdleRespawnBeadID:              b.Metadata["idle_respawn_bead_id"],

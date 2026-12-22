@@ -550,6 +550,10 @@ type Info struct {
 	// ResumeFailures is the RAW resume_failures metadata: the resume-shaped
 	// wake failures in a row of the current conversation (mc-bm1af).
 	ResumeFailures string // resume_failures (raw)
+	// StartFailures is the RAW startup_health_active_count metadata: the failed
+	// starts in a row, set once they reach the quarantine threshold and "0"
+	// again after a successful start.
+	StartFailures string // startup_health_active_count (raw)
 	// ResumeLaunch is the RAW resume_launch metadata: "true" when the
 	// incarnation that last committed was launched as a resume.
 	ResumeLaunch string // resume_launch (raw)

@@ -3539,6 +3539,17 @@ func commitStartFailure(result startResult, sessFront *sessionpkg.Store, clk clo
 	// not carry it. Terminal failure arm; discard the fold (never assign back into
 	// infoByID — this is the async start goroutine). The persist lands via
 	// recordWakeFailure's ApplyPatchInfo/SetMarker writes.
+	// The wake failure below keeps no cause, and its counter returns to zero
+	// each time its quarantine expires (ClearExpiredQuarantinePatch). The
+	// startup-health episode keeps both the error and the count until a start
+	// succeeds, so it records an existing row's failed start too (ga-plp2mk).
+	// Once the episode quarantines, its count goes on the row at once, so the
+	// session list names the failed starts instead of a bare quarantine.
+	if episode, ok := recordStartupHealthFailure(info, name, result.err, sessFront, clk, stderr); ok && !episode.QuarantinedUntil.IsZero() {
+		if err := mirrorStartupHealthEpisodeMetadata(sessFront, info.ID, episode); err != nil {
+			fmt.Fprintf(stderr, "session reconciler: mirroring startup-health episode for %s: %v\n", name, err) //nolint:errcheck
+		}
+	}
 	rf := startResumeFailure(result.prepared.resumed, result.diedDuringStartup, result.prepared.candidate.info.SessionKey, result.err, result.diedPane)
 	_ = recordWakeFailure(result.prepared.candidate.info, result.prepared.transcriptRoots, sessFront, clk, tp.DisplayName(), rf, rec)
 	if trace != nil {
@@ -3551,13 +3562,14 @@ func commitStartFailure(result startResult, sessFront *sessionpkg.Store, clk clo
 
 // recordStartupHealthFailure accrues one failed start on the session's
 // startup-health episode, which quarantines the name once it reaches
-// defaultMaxWakeAttempts.
-func recordStartupHealthFailure(info sessionpkg.Info, name string, err error, sessFront *sessionpkg.Store, clk clock.Clock, stderr io.Writer) {
+// defaultMaxWakeAttempts. It returns the saved episode, or false when it could
+// not be read or saved.
+func recordStartupHealthFailure(info sessionpkg.Info, name string, err error, sessFront *sessionpkg.Store, clk clock.Clock, stderr io.Writer) (sessionpkg.StartupHealthEpisode, bool) {
 	episodeKey := startupHealthEpisodeKey(info, name)
 	prior, loadErr := sessFront.LoadStartupHealthEpisode(episodeKey)
 	if loadErr != nil {
 		fmt.Fprintf(stderr, "session reconciler: loading startup-health episode for %s: %v\n", name, loadErr) //nolint:errcheck
-		return
+		return sessionpkg.StartupHealthEpisode{}, false
 	}
 	prior.SessionName = episodeKey
 	kind := sessionpkg.FailureKindOther
@@ -3567,7 +3579,9 @@ func recordStartupHealthFailure(info sessionpkg.Info, name string, err error, se
 	episode := sessionpkg.RecordStartupFailure(prior, kind, err.Error(), clk.Now(), defaultMaxWakeAttempts, defaultQuarantineDuration)
 	if saveErr := sessFront.SaveStartupHealthEpisode(episode); saveErr != nil {
 		fmt.Fprintf(stderr, "session reconciler: saving startup-health episode for %s: %v\n", name, saveErr) //nolint:errcheck
+		return sessionpkg.StartupHealthEpisode{}, false
 	}
+	return episode, true
 }
 
 // recoverRunningPendingCreate heals an already-active bead whose
