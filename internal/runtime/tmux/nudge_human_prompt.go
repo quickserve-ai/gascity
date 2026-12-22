@@ -955,6 +955,9 @@ func (t *Tmux) humanPromptGuardOwning(session, target, stage string, checkDraft 
 		return &NudgeDeferredError{Session: session, Reason: NudgeDeferReasonCaptureFailed, Stage: stage, Err: err}
 	}
 	reason := t.classifyPaneLines(session, target, lines, checkDraft)
+	if reason == "" && checkDraft && stage == nudgeGuardStageBeforeType {
+		reason = t.liveInputHold(session, target, lines)
+	}
 	if reason == "" && stage == nudgeGuardStageBeforeSubmit {
 		// A person can open shell mode between our read and our text: the
 		// submit key would then run the nudge as a command (ga-o96ljt). On a
