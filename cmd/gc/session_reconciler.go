@@ -4179,7 +4179,7 @@ func reconcileSessionBeadsTracedWithNamedDemand(
 		// A start by hand (attach, submit) commits outside the reconciler, so
 		// the failed-start record it ends is cleared here.
 		if alive {
-			tick.set(id, clearEndedStartFailures(infoByID[id], name, sessFront, stderr))
+			tick.set(id, clearEndedStartFailures(infoByID[id], name, sessFront, clk, stderr))
 		}
 		// Clear churn counter for sessions that have been productive.
 		// clearChurn returns the write-returns-Info result (Step 6d); the input Info
@@ -5202,7 +5202,7 @@ func reconcileSessionBeadsTracedWithNamedDemand(
 				if mirrorErr := mirrorStartupHealthEpisodeMetadata(sessFront, target.info.ID, episode); mirrorErr != nil {
 					fmt.Fprintf(stderr, "session reconciler: mirroring startup-health episode for %s: %v\n", name, mirrorErr) //nolint:errcheck
 				}
-				if clk.Now().Before(episode.QuarantinedUntil) && !wakeOverridesStartEpisode(info) {
+				if clk.Now().Before(episode.QuarantinedUntil) && !wakeOverridesStartEpisode(info, episode) {
 					continue // startup-health crash-loop protection
 				}
 			}
@@ -6552,18 +6552,29 @@ func mirrorStartupHealthEpisodeMetadata(sessFront *sessionpkg.Store, id string, 
 }
 
 // clearEndedStartFailures clears a live session's startup-health episode and
-// its mirror when the session was started outside the reconciler, whose own
-// start commit clears both. A row with a last_woke_at is left alone: that is
-// the reconciler's own start, which may still be in flight and about to fail,
-// and whose commit settles the episode either way.
-func clearEndedStartFailures(info sessionpkg.Info, name string, sessFront *sessionpkg.Store, stderr io.Writer) sessionpkg.Info {
+// its mirror when no reconciler start commit will: a person's attach starts a
+// row without one. The session must have stayed clear of a failed start for
+// churnProductivityThreshold, so a runtime that is up but may still die keeps
+// its record. A row with a last_woke_at is left alone: that is the reconciler's
+// own start, whose commit settles the episode either way.
+func clearEndedStartFailures(info sessionpkg.Info, name string, sessFront *sessionpkg.Store, clk clock.Clock, stderr io.Writer) sessionpkg.Info {
 	if sessionpkg.StartFailureCount(info.StartFailures) == 0 || strings.TrimSpace(info.LastWokeAt) != "" {
 		return info
 	}
-	cleared := sessionpkg.ClearStartupHealthEpisode(startupHealthEpisodeKey(info, name))
+	key := startupHealthEpisodeKey(info, name)
+	episode, err := sessFront.LoadStartupHealthEpisode(key)
+	if err != nil {
+		fmt.Fprintf(stderr, "session reconciler: loading startup-health episode for %s: %v\n", name, err) //nolint:errcheck
+		return info
+	}
+	if clk.Now().Sub(episode.LastFailureAt) < churnProductivityThreshold {
+		return info
+	}
+	cleared := sessionpkg.ClearStartupHealthEpisode(key)
+	// The mirror goes last: until it clears, the next pass retries.
 	if err := sessFront.SaveStartupHealthEpisode(cleared); err != nil {
 		fmt.Fprintf(stderr, "session reconciler: clearing startup-health episode for %s: %v\n", name, err) //nolint:errcheck
-		return info                                                                                        // the mirror still marks it, so the next pass retries
+		return info
 	}
 	if err := mirrorStartupHealthEpisodeMetadata(sessFront, info.ID, cleared); err != nil {
 		fmt.Fprintf(stderr, "session reconciler: clearing mirrored startup-health metadata for %s: %v\n", name, err) //nolint:errcheck

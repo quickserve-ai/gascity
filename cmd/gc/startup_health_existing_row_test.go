@@ -136,12 +136,14 @@ func TestReconcileSessionBeads_ExistingRowStartFailuresRecordTheirCause(t *testi
 // about to die, and must keep its count.
 func TestReconcileSessionBeads_LiveRowClearsStartFailuresOnlyWhenStartedByHand(t *testing.T) {
 	for _, c := range []struct {
-		name  string
-		woke  bool
-		count int
+		name   string
+		woke   bool
+		failed time.Duration // since the last failed start
+		count  int
 	}{
-		{"started by hand", false, 0},
-		{"reconciler's start in flight", true, 6},
+		{"started by hand", false, 10 * time.Minute, 0},
+		{"up, but a start failed a minute ago", false, time.Minute, 6},
+		{"reconciler's start in flight", true, 10 * time.Minute, 6},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			env := newReconcilerTestEnv(t)
@@ -162,7 +164,7 @@ func TestReconcileSessionBeads_LiveRowClearsStartFailuresOnlyWhenStartedByHand(t
 				startupHealthActiveKindMetadataKey:  "other",
 			})
 			front := sessionFrontDoor(env.store)
-			if err := front.SaveStartupHealthEpisode(sessionpkg.StartupHealthEpisode{SessionName: "helper", ConsecutiveCount: 6, LastDetail: "refused"}); err != nil {
+			if err := front.SaveStartupHealthEpisode(sessionpkg.StartupHealthEpisode{SessionName: "helper", ConsecutiveCount: 6, LastDetail: "refused", LastFailureAt: env.clk.Now().Add(-c.failed)}); err != nil {
 				t.Fatalf("SaveStartupHealthEpisode: %v", err)
 			}
 
@@ -193,6 +195,8 @@ func TestStartFailureCounts(t *testing.T) {
 		{fmt.Errorf("start: %w", context.DeadlineExceeded), true},
 		{fmt.Errorf("start: %w", context.Canceled), false},
 		{fmt.Errorf("start: %w", runtime.ErrSessionExists), false},
+		{errors.Join(errors.New("invalid handshake response"), context.Canceled), true},
+		{fmt.Errorf("start: %w", errors.Join(context.Canceled, runtime.ErrSessionExists)), false},
 	} {
 		if got := startFailureCounts(c.err); got != c.want {
 			t.Errorf("startFailureCounts(%v) = %v, want %v", c.err, got, c.want)
@@ -201,6 +205,8 @@ func TestStartFailureCounts(t *testing.T) {
 }
 
 func TestWakeOverridesStartEpisode(t *testing.T) {
+	failed := time.Date(2026, 12, 22, 21, 0, 0, 0, time.UTC)
+	at := func(d time.Duration) string { return failed.Add(d).Format(time.RFC3339) }
 	explicit := string(sessionpkg.WakeCauseExplicit)
 	for _, c := range []struct {
 		name string
@@ -208,10 +214,12 @@ func TestWakeOverridesStartEpisode(t *testing.T) {
 		want bool
 	}{
 		{"no request", sessionpkg.Info{}, false},
-		{"explicit wake of an existing row", sessionpkg.Info{WakeRequest: explicit}, true},
-		{"explicit wake of a pending create", sessionpkg.Info{WakeRequest: explicit, PendingCreateClaimMetadata: "true"}, false},
+		{"asked for since the last failure", sessionpkg.Info{WakeRequest: explicit, WakeRequestedAt: at(time.Second)}, true},
+		{"already tried", sessionpkg.Info{WakeRequest: explicit, WakeRequestedAt: at(0)}, false},
+		{"undated request", sessionpkg.Info{WakeRequest: explicit}, false},
+		{"pending create", sessionpkg.Info{WakeRequest: explicit, WakeRequestedAt: at(time.Second), PendingCreateClaimMetadata: "true"}, false},
 	} {
-		if got := wakeOverridesStartEpisode(c.info); got != c.want {
+		if got := wakeOverridesStartEpisode(c.info, sessionpkg.StartupHealthEpisode{LastFailureAt: failed}); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 	}

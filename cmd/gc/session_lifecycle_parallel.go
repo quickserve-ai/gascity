@@ -10,6 +10,7 @@ import (
 	"maps"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -4089,18 +4090,36 @@ func startupHealthEpisodeKey(info sessionpkg.Info, name string) string {
 }
 
 // wakeOverridesStartEpisode reports whether an explicit wake request releases
-// info's start from its startup-health quarantine. For an existing row it does,
-// as it clears the row's own quarantine: PreWake consumes the request, so each
-// one buys a single start. A pending create stays held.
-func wakeOverridesStartEpisode(info sessionpkg.Info) bool {
-	return strings.TrimSpace(info.WakeRequest) == string(sessionpkg.WakeCauseExplicit) &&
-		strings.TrimSpace(info.PendingCreateClaimMetadata) == ""
+// info's start from episode's quarantine. For an existing row it does, as it
+// clears the row's own quarantine, but only a request made after the last
+// failed start: a failed start puts its request back on the row
+// (restorePreWakeState), and that one has had its try. A pending create stays
+// held.
+func wakeOverridesStartEpisode(info sessionpkg.Info, episode sessionpkg.StartupHealthEpisode) bool {
+	if strings.TrimSpace(info.WakeRequest) != string(sessionpkg.WakeCauseExplicit) ||
+		strings.TrimSpace(info.PendingCreateClaimMetadata) != "" {
+		return false
+	}
+	requestedAt, err := time.Parse(time.RFC3339, strings.TrimSpace(info.WakeRequestedAt))
+	return err == nil && requestedAt.After(episode.LastFailureAt)
 }
 
 // startFailureCounts reports whether err shows the session failed to start. A
-// name already in use and a canceled attempt show nothing about it.
+// name already in use and a canceled attempt show nothing about it; an error
+// that joins either with another cause still counts.
 func startFailureCounts(err error) bool {
-	return err != nil && !errors.Is(err, runtime.ErrSessionExists) && !errors.Is(err, context.Canceled)
+	if err == nil {
+		return false
+	}
+	switch e := err.(type) { //nolint:errorlint // walks the tree itself
+	case interface{ Unwrap() []error }:
+		return slices.ContainsFunc(e.Unwrap(), startFailureCounts)
+	case interface{ Unwrap() error }:
+		if inner := e.Unwrap(); inner != nil {
+			return startFailureCounts(inner)
+		}
+	}
+	return !errors.Is(err, runtime.ErrSessionExists) && !errors.Is(err, context.Canceled)
 }
 
 // legacyPoolStartupHealthEpisodeKey is the key a bead-scoped pool row's
