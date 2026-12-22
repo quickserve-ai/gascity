@@ -1042,6 +1042,9 @@ func TestBackupOrderFailsWhenTheRigListIsUnreadable(t *testing.T) {
 		"command fails":  "FAKE_RIG_LIST_FAIL=1",
 		"truncated JSON": `FAKE_RIG_LIST_JSON={"rigs":[{"name":"api"`,
 		"no rigs key":    "FAKE_RIG_LIST_JSON={}",
+		"unusable row":   `FAKE_RIG_LIST_JSON={"rigs":[42,{"name":"api"}]}`,
+		"nameless row":   `FAKE_RIG_LIST_JSON={"rigs":[{}]}`,
+		"two documents":  `FAKE_RIG_LIST_JSON={} {"rigs":[]}`,
 		"blank":          "FAKE_RIG_LIST_JSON= ",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1071,6 +1074,13 @@ func TestBackupOrderAnswersForTheDatabasesItNames(t *testing.T) {
 		"no store has the name": {
 			env:       []string{rigs, "GC_BACKUP_DATABASES=prod,typo"},
 			notCopied: "not copied: typo\n",
+		},
+		"failed store shares a suspended rig's prefix": {
+			env: []string{
+				`FAKE_RIG_LIST_JSON={"rigs":[{"name":"cold","prefix":"prod","hq":false,"suspended":true}]}`,
+				"GC_BACKUP_DATABASES=prod", "FAKE_SYNC_FAIL_UNTIL=99", "GC_DOLT_BACKUP_SYNC_ATTEMPTS=1",
+			},
+			notCopied: "failed: prod(sync failed)\nbackup: not copied: prod\n",
 		},
 		"rig list unreadable hides a named store": {
 			env:       []string{"FAKE_RIG_LIST_JSON={}", "GC_BACKUP_DATABASES=prod,apidb"},
