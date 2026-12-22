@@ -4093,8 +4093,10 @@ func startupHealthEpisodeKey(info sessionpkg.Info, name string) string {
 // info's start from episode's quarantine. For an existing row it does, as it
 // clears the row's own quarantine, but only a request made after the last
 // failed start: a failed start puts its request back on the row
-// (restorePreWakeState), and that one has had its try. A pending create stays
-// held.
+// (restorePreWakeState), and that one has had its try. A start that failed
+// without counting (startFailureCounts) leaves the request good, bounded by
+// the row's own wake_attempts. Both stamps are to the second, so a request in
+// the failure's own second is held. A pending create stays held.
 func wakeOverridesStartEpisode(info sessionpkg.Info, episode sessionpkg.StartupHealthEpisode) bool {
 	if strings.TrimSpace(info.WakeRequest) != string(sessionpkg.WakeCauseExplicit) ||
 		strings.TrimSpace(info.PendingCreateClaimMetadata) != "" {

@@ -6553,9 +6553,9 @@ func mirrorStartupHealthEpisodeMetadata(sessFront *sessionpkg.Store, id string, 
 
 // clearEndedStartFailures clears a live session's startup-health episode and
 // its mirror when no reconciler start commit will: a person's attach starts a
-// row without one. The session must have stayed clear of a failed start for
-// churnProductivityThreshold, so a runtime that is up but may still die keeps
-// its record. A row with a last_woke_at is left alone: that is the reconciler's
+// row without one. It waits until churnProductivityThreshold after the last
+// failed start, which keeps the record of a runtime left up by a start that
+// just failed; it does not measure how long this runtime has been up. A row with a last_woke_at is left alone: that is the reconciler's
 // own start, whose commit settles the episode either way.
 func clearEndedStartFailures(info sessionpkg.Info, name string, sessFront *sessionpkg.Store, clk clock.Clock, stderr io.Writer) sessionpkg.Info {
 	if sessionpkg.StartFailureCount(info.StartFailures) == 0 || strings.TrimSpace(info.LastWokeAt) != "" {
