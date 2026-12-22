@@ -1951,12 +1951,10 @@ func doRelaunchSession(ctx context.Context, ops startOps, name string, cfg runti
 // capture it).
 var startupDialogWarningOut io.Writer = os.Stderr
 
-// launchResumesSession reports whether a launch command resumes an earlier
+// launchResumesClaude reports whether a launch resumes an earlier Claude
 // conversation by flag. Only such a start can meet Claude's resume menu.
-func launchResumesSession(command string) bool {
-	return slices.ContainsFunc(strings.Fields(command), func(arg string) bool {
-		return arg == "--resume" || strings.HasPrefix(arg, "--resume=")
-	})
+func launchResumesClaude(cfg runtime.Config) bool {
+	return slices.Contains(cfg.ProcessNames, "claude") && strings.Contains(cfg.Command, "--resume")
 }
 
 // launchOrchestration runs the post-agent-launch startup steps against a session
@@ -2014,7 +2012,7 @@ func launchOrchestration(ctx context.Context, ops startOps, name string, cfg run
 		// The same goes for a resume menu it did not recognize exactly
 		// (ga-y0sarb): the seat waits there, visibly, for a person.
 		var opts []runtime.StartupDialogOption
-		if launchResumesSession(cfg.Command) {
+		if launchResumesClaude(cfg) {
 			opts = append(opts, runtime.WithResumeMenuGrace(runtime.ResumeMenuGrace))
 		}
 		if err := ops.acceptStartupDialogs(ctx, name, opts...); errors.Is(err, runtime.ErrWorkspaceTrustUnconfirmed) ||

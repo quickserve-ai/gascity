@@ -199,8 +199,8 @@ func AcceptStartupDialogsFromStream(
 // AcceptStartupDialogsFromStreamWithStatus dismisses known startup dialogs
 // using an event stream of full-screen snapshots instead of repeated peeks
 // and reports whether the stream observed readiness or a known dialog state.
-// It also reports false when a workspace-trust dialog needs its selection
-// moved: the stream cannot re-read the screen to confirm the move, so it
+// It also reports false when Claude's resume menu is up, or when a
+// workspace-trust dialog needs its selection moved: the stream cannot re-read the screen to confirm the move, so it
 // sends nothing and the caller should fall back to AcceptStartupDialogs with
 // synchronous peeks. The stream also ends at the first snapshot of a Codex
 // composer that is still starting: Codex can replace it with a startup dialog
@@ -234,6 +234,9 @@ func AcceptStartupDialogsFromStreamWithStatus(
 		return observed, err
 	}
 	phaseObserved, err = acceptClaudeResumeDialogFromStream(ctx, timeout, stream, trackingSendKeys)
+	if errors.Is(err, errStartupDialogStreamInconclusive) {
+		return false, nil
+	}
 	if err != nil {
 		return observed, fmt.Errorf("claude resume dialog: %w", err)
 	}
@@ -602,7 +605,8 @@ func acceptThemeSelectionDialogFromStream(
 // false-match and eat an Enter.
 func containsThemeSelectionDialog(content string) bool {
 	return strings.Contains(content, "Choose the text style") &&
-		strings.Contains(content, "/theme")
+		strings.Contains(content, "/theme") &&
+		!resemblesClaudeResumeMenu(content)
 }
 
 func containsPostThemeStartupDialog(content string) bool {
@@ -679,11 +683,10 @@ func acceptClaudeResumeDialog(
 		}
 		unanswered = false
 
-		if containsPostClaudeResumeStartupDialog(content) {
-			budget.observe()
-			return nil
-		}
-		if containsPromptIndicator(content) {
+		// On a resumed start this can be the transcript quoting a dialog, so
+		// it waits out the grace like a prompt: handing off at once would let
+		// a later phase send its keys as the resume menu appears.
+		if containsPostClaudeResumeStartupDialog(content) || containsPromptIndicator(content) {
 			now := dialogClock.Now()
 			if readySince.IsZero() {
 				readySince = now
@@ -708,60 +711,69 @@ func acceptClaudeResumeDialog(
 // that many rows, so a menu quoted in the transcript above them is not read.
 const claudeResumeMenuTailRows = 6
 
-// resemblesClaudeResumeMenu reports whether the bottom of the pane carries
-// both resume choices as menu rows. It is deliberately looser than
-// claudeResumeMenuOnSummary: it only ever withholds keys and reports.
+// claudeResumeMenuNoticeRows bounds the wrapped rows of the usage notice
+// between the menu's heading and its first option on a narrow pane.
+const claudeResumeMenuNoticeRows = 5
+
+// resemblesClaudeResumeMenu reports whether the bottom of the pane carries a
+// numbered option that names either resume choice. It is deliberately looser
+// than claudeResumeMenuOnSummary: it only ever withholds keys and reports.
 func resemblesClaudeResumeMenu(content string) bool {
-	summary, full := false, false
 	for _, line := range strings.Split(lastNonBlankLines(content, claudeResumeMenuTailRows), "\n") {
-		_, label := claudeMenuRow(line)
-		summary = summary || strings.HasPrefix(label, "Resume from summary")
-		full = full || strings.HasPrefix(label, "Resume full session as-is")
+		row := strings.TrimSpace(strings.TrimPrefix(claudeMenuRow(line), "❯"))
+		if !isNumberedMenuRow(row) {
+			continue
+		}
+		_, label, _ := strings.Cut(row, ".")
+		label = strings.TrimSpace(label)
+		if strings.HasPrefix(label, "Resume from summary") || strings.HasPrefix(label, "Resume full ") {
+			return true
+		}
 	}
-	return summary && full
+	return false
 }
 
 // claudeResumeMenuOnSummary reports whether the bottom-most block of the pane
 // is exactly Claude's numbered resume menu with the cursor on its first row,
-// "Resume from summary". Rows are compared whole. The accepted variants are
-// ones Claude Code has drawn: 2.1.356 writes "(instant, recommended)", "Don't
-// ask again" and a lower-case footer (captured 2026-12-22, ga-y0sarb), earlier
-// versions "(recommended)", "Don't ask me again" and "Enter to confirm".
+// "Resume from summary", under its "This session is ... old and ... tokens."
+// heading. Rows are compared whole. The accepted variants are ones Claude Code
+// has drawn: 2.1.356 writes "(instant, recommended)", "Don't ask again" and a
+// lower-case footer (captured 2026-12-22, ga-y0sarb), earlier versions
+// "(recommended)", "Don't ask me again" and "Enter to confirm".
 func claudeResumeMenuOnSummary(content string) bool {
-	rows := strings.Split(lastNonBlankLines(content, 4), "\n")
-	if len(rows) != 4 {
-		return false
-	}
-	for i, want := range [][]string{
-		{"1. Resume from summary (instant, recommended)", "1. Resume from summary (recommended)", "1. Resume from summary"},
+	options := [][]string{
+		{"❯ 1. Resume from summary (instant, recommended)", "❯ 1. Resume from summary (recommended)", "❯ 1. Resume from summary"},
 		{"2. Resume full session as-is"},
 		{"3. Don't ask again", "3. Don't ask me again"},
 		{"enter to confirm · esc to cancel", "Enter to confirm · Esc to cancel"},
-	} {
-		row := strings.TrimSpace(strings.ReplaceAll(rows[i], "\u00a0", " "))
-		if i == 0 {
-			var onCursor bool
-			if row, onCursor = strings.CutPrefix(row, "❯ "); !onCursor {
-				return false
-			}
-		}
-		if !slices.Contains(want, row) {
+	}
+	rows := strings.Split(lastNonBlankLines(content, 1+claudeResumeMenuNoticeRows+len(options)), "\n")
+	if len(rows) <= len(options) {
+		return false
+	}
+	above, menu := rows[:len(rows)-len(options)], rows[len(rows)-len(options):]
+	for i, want := range options {
+		if !slices.Contains(want, claudeMenuRow(menu[i])) {
 			return false
 		}
 	}
-	return true
+	// Up from the first option: notice rows, then the heading. An option row
+	// in between is a menu this code does not know.
+	for i := len(above) - 1; i >= 0; i-- {
+		row := claudeMenuRow(above[i])
+		if strings.HasPrefix(row, "This session is ") && strings.HasSuffix(row, " tokens.") {
+			return true
+		}
+		if isNumberedMenuRow(row) || strings.HasPrefix(row, "❯") {
+			return false
+		}
+	}
+	return false
 }
 
-// claudeMenuRow splits a menu row into whether the cursor is on it and its
-// label, without the cursor glyph and the option number.
-func claudeMenuRow(line string) (bool, string) {
-	row := strings.TrimSpace(strings.ReplaceAll(line, "\u00a0", " "))
-	row, onCursor := strings.CutPrefix(row, "❯")
-	row = strings.TrimSpace(row)
-	if isNumberedMenuRow(row) {
-		_, row, _ = strings.Cut(row, ".")
-	}
-	return onCursor, strings.TrimSpace(row)
+// claudeMenuRow normalizes a captured menu row for whole-row comparison.
+func claudeMenuRow(line string) string {
+	return strings.TrimSpace(strings.ReplaceAll(line, "\u00a0", " "))
 }
 
 func containsClaudeResumeDialog(content string) bool {
@@ -777,11 +789,17 @@ func acceptClaudeResumeDialogFromStream(
 	sendKeys func(keys ...string) error,
 ) (bool, error) {
 	return acceptDialogFromStream(ctx, timeout, snapshots, sendKeys, streamDialogSpec{
-		match:       claudeResumeMenuOnSummary,
-		matchKeys:   []string{"Enter"},
-		matchDelay:  startupDialogAcceptDelay,
-		ready:       containsPromptIndicator,
-		readyOrNext: containsPostClaudeResumeStartupDialog,
+		// A stream frame can be older than the screen, and Enter answers
+		// whatever row the cursor is on now, so the menu is never answered
+		// from a frame: the caller falls back to AcceptStartupDialogs, which
+		// reads the pane before each key.
+		match: resemblesClaudeResumeMenu,
+		matchKeysFor: func(string) ([]string, bool) {
+			return []string{"Enter"}, true
+		},
+		deferToPeeks: true,
+		ready:        containsPromptIndicator,
+		readyOrNext:  containsPostClaudeResumeStartupDialog,
 	})
 }
 
@@ -1748,6 +1766,10 @@ type streamDialogSpec struct {
 	// readiness checks like any unmatched snapshot.
 	matchKeysFor func(string) ([]string, bool)
 	matchDelay   time.Duration
+	// deferToPeeks sends nothing for any match and returns
+	// errStartupDialogStreamInconclusive, so the caller answers it with
+	// synchronous peeks.
+	deferToPeeks bool
 	// confirmOnlyFromSelectedFrame limits the stream to single-key matches:
 	// a match that needs the selection moved first sends nothing and
 	// returns errStartupDialogStreamInconclusive so the caller answers it
@@ -1910,7 +1932,7 @@ func acceptDialogFromStream(
 					if spec.matchKeysFor != nil {
 						keys, ok = spec.matchKeysFor(content)
 					}
-					if ok && spec.confirmOnlyFromSelectedFrame && len(keys) > 1 {
+					if ok && (spec.deferToPeeks || spec.confirmOnlyFromSelectedFrame && len(keys) > 1) {
 						return true, errStartupDialogStreamInconclusive
 					}
 					if ok {

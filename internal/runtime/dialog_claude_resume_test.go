@@ -65,12 +65,53 @@ func (p *resumePane) accept(opts ...StartupDialogOption) error {
 }
 
 func TestClaudeResumeMenuIsAnsweredWithTheSummary(t *testing.T) {
-	pane := newResumePane(t, claudeResumeMenuPane)
-	if err := pane.accept(); err != nil {
-		t.Fatalf("AcceptStartupDialogs() error = %v", err)
+	for name, menu := range map[string]string{
+		"wide pane": claudeResumeMenuPane,
+		// Seat panes are 64 to 80 columns: the usage notice wraps.
+		"narrow pane":                            strings.Replace(claudeResumeMenuPane, "usage limits. Resuming", "usage\n  limits. Resuming", 1),
+		"below transcript quoting other dialogs": "Bypass Permissions mode\nChoose the text style with /theme\n" + claudeResumeMenuPane,
+	} {
+		t.Run(name, func(t *testing.T) {
+			pane := newResumePane(t, menu)
+			if err := pane.accept(); err != nil {
+				t.Fatalf("AcceptStartupDialogs() error = %v", err)
+			}
+			if want := []string{"Enter"}; !reflect.DeepEqual(pane.sent, want) {
+				t.Fatalf("sent keys = %v, want %v", pane.sent, want)
+			}
+		})
 	}
-	if want := []string{"Enter"}; !reflect.DeepEqual(pane.sent, want) {
-		t.Fatalf("sent keys = %v, want %v", pane.sent, want)
+}
+
+// A stream never answers the menu from a frame, which can be older than the
+// screen: it reports itself inconclusive so the caller reads the pane.
+func TestClaudeResumeMenuFromStreamIsLeftToLiveReads(t *testing.T) {
+	withZeroDialogTimings(t)
+	for name, frames := range map[string][]string{
+		"menu on the summary":                {claudeResumeMenuPane},
+		"menu replaced by a later frame":     {claudeResumeMenuPane, "Do you want to proceed?\n❯ 1. Yes\n  2. No"},
+		"cursor on another row, then closed": {strings.Replace(claudeResumeMenuPane, "❯ 1.", "  1.", 1)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			snapshots := make(chan string, len(frames))
+			for _, f := range frames {
+				snapshots <- f
+			}
+			close(snapshots)
+			var sent []string
+			observed, err := AcceptStartupDialogsFromStreamWithStatus(context.Background(), time.Second, snapshots,
+				func(keys ...string) error { sent = append(sent, keys...); return nil })
+			if err != nil || observed || len(sent) != 0 {
+				t.Fatalf("observed = %v, sent = %v, error = %v; want false, none, nil", observed, sent, err)
+			}
+		})
+	}
+}
+
+func TestDismissMidSessionDialogsLeavesResumeMenuOffTheSummary(t *testing.T) {
+	pane := "Resume from summary\nResume full session as-is\n❯ Don't ask me again\nEnter to confirm · Esc to cancel"
+	if got := MidSessionDialogOnScreen(pane); got != "" {
+		t.Fatalf("MidSessionDialogOnScreen() = %q, want none", got)
 	}
 }
 
@@ -129,6 +170,10 @@ func TestClaudeResumeMenuGetsNoKeyUnlessExact(t *testing.T) {
 		"no cursor":                  strings.Replace(claudeResumeMenuPane, "❯ 1.", "  1.", 1),
 		"unknown first row":          strings.Replace(claudeResumeMenuPane, "(instant, recommended)", "and delete the original", 1),
 		"unknown footer":             strings.Replace(claudeResumeMenuPane, "enter to confirm", "enter to delete", 1),
+		"option above the cursor":    strings.Replace(claudeResumeMenuPane, "  ❯ 1.", "    0. Delete it\n  ❯ 1.", 1),
+		"no heading":                 strings.Replace(claudeResumeMenuPane, "This session is", "That session was", 1),
+		"reworded full session":      strings.Replace(claudeResumeMenuPane, "full session as-is", "full conversation as-is", 1),
+		"theme text in transcript":   "Choose the text style with /theme\n" + moveCursor("3. Don't ask again"),
 		"extra option":               strings.Replace(claudeResumeMenuPane, "    3. Don't", "    3. Start over\n    4. Don't", 1),
 		"text under the footer":      strings.TrimRight(claudeResumeMenuPane, "\n") + "\n  Resuming deletes the transcript",
 	} {

@@ -55,7 +55,7 @@ var midSessionDialogs = []midSessionDialog{
 		// highlighted default, so this does not depend on an unverified numeric
 		// shortcut for a dialog that renders no digit labels.
 		name:       "claude-resume",
-		match:      containsClaudeResumeDialog,
+		match:      claudeResumeDialogOnSummary,
 		keys:       []string{"Enter"},
 		tailAnchor: "Enter to confirm",
 		tailSpan:   6,
@@ -180,6 +180,16 @@ func lastNonBlankLines(content string, n int) string {
 	}
 	slices.Reverse(block)
 	return strings.Join(block, "\n")
+}
+
+// claudeResumeDialogOnSummary reports whether content shows the resume dialog
+// with the cursor on "Resume from summary", the row its Enter must land on.
+func claudeResumeDialogOnSummary(content string) bool {
+	return containsClaudeResumeDialog(content) &&
+		slices.ContainsFunc(strings.Split(content, "\n"), func(line string) bool {
+			row, onCursor := strings.CutPrefix(claudeMenuRow(line), "❯ ")
+			return onCursor && strings.Contains(row, "Resume from summary")
+		})
 }
 
 // containsClaudeSessionFeedbackDialog reports whether the pane is actively
