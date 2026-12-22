@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/config"
+	"github.com/gastownhall/gascity/internal/runtime"
 	sessionpkg "github.com/gastownhall/gascity/internal/session"
 )
 
@@ -83,8 +85,8 @@ func TestReconcileSessionBeads_ExistingRowStartFailuresRecordTheirCause(t *testi
 	if err != nil {
 		t.Fatalf("LoadStartupHealthEpisode: %v", err)
 	}
-	if episode.ConsecutiveCount != seen || seen < defaultMaxWakeAttempts {
-		t.Errorf("episode ConsecutiveCount = %d after %d failed starts, want them equal and at least %d", episode.ConsecutiveCount, seen, defaultMaxWakeAttempts)
+	if episode.ConsecutiveCount != seen || seen < defaultMaxWakeAttempts+3 {
+		t.Errorf("episode ConsecutiveCount = %d after %d failed starts, want them equal and at least %d (retries go on, one per quarantine)", episode.ConsecutiveCount, seen, defaultMaxWakeAttempts+3)
 	}
 	if !strings.Contains(episode.LastDetail, cause) {
 		t.Errorf("episode LastDetail = %q, want the start error %q", episode.LastDetail, cause)
@@ -94,6 +96,22 @@ func TestReconcileSessionBeads_ExistingRowStartFailuresRecordTheirCause(t *testi
 	}
 	if got, want := reason(), fmt.Sprintf("start-failed(%d)", seen); got != want {
 		t.Errorf("session list reason = %q, want %q", got, want)
+	}
+
+	// An operator's wake buys one start inside the quarantine, no more.
+	before := seen
+	last = time.Time{} // the spacing check does not bind the requested start
+	if _, err := sessionFrontDoor(env.store).WakeSession(session.ID, env.clk.Now(), sessionpkg.WakeOpts{}); err != nil {
+		t.Fatalf("WakeSession: %v", err)
+	}
+	if current, err = env.store.Get(session.ID); err != nil {
+		t.Fatalf("Get(%s): %v", session.ID, err)
+	}
+	for i := 0; i < 4; i++ {
+		tick()
+	}
+	if seen != before+1 {
+		t.Errorf("starts after an explicit wake = %d, want 1", seen-before)
 	}
 
 	delete(env.sp.StartErrors, name)
@@ -162,5 +180,39 @@ func TestReconcileSessionBeads_LiveRowClearsStartFailuresOnlyWhenStartedByHand(t
 				t.Errorf("row count = %d, want %d", got, c.count)
 			}
 		})
+	}
+}
+
+func TestStartFailureCounts(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want bool
+	}{
+		{nil, false},
+		{errors.New("died"), true},
+		{fmt.Errorf("start: %w", context.DeadlineExceeded), true},
+		{fmt.Errorf("start: %w", context.Canceled), false},
+		{fmt.Errorf("start: %w", runtime.ErrSessionExists), false},
+	} {
+		if got := startFailureCounts(c.err); got != c.want {
+			t.Errorf("startFailureCounts(%v) = %v, want %v", c.err, got, c.want)
+		}
+	}
+}
+
+func TestWakeOverridesStartEpisode(t *testing.T) {
+	explicit := string(sessionpkg.WakeCauseExplicit)
+	for _, c := range []struct {
+		name string
+		info sessionpkg.Info
+		want bool
+	}{
+		{"no request", sessionpkg.Info{}, false},
+		{"explicit wake of an existing row", sessionpkg.Info{WakeRequest: explicit}, true},
+		{"explicit wake of a pending create", sessionpkg.Info{WakeRequest: explicit, PendingCreateClaimMetadata: "true"}, false},
+	} {
+		if got := wakeOverridesStartEpisode(c.info); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
 	}
 }

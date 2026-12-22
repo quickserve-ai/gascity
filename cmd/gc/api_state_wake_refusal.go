@@ -62,7 +62,7 @@ func wakeWillNotStart(info sessionpkg.Info, d wakeVerdictDeps, now time.Time) (w
 	case info.SessionCircuitState == sessionpkg.SessionCircuitStateOpen:
 		return fmt.Sprintf("its respawn circuit breaker is open; `gc session reset %s` clears it", info.ID), true
 	}
-	if name := info.SessionNameMetadata; name != "" && d.sessFront != nil {
+	if name := info.SessionNameMetadata; name != "" && d.sessFront != nil && !wakeOverridesStartEpisode(info) {
 		if ep, err := d.sessFront.LoadStartupHealthEpisode(startupHealthEpisodeKey(info, name)); err == nil && ep.QuarantinedUntil.After(now) {
 			return "its startup-health quarantine holds it until " + ep.QuarantinedUntil.UTC().Format(time.RFC3339), true
 		}

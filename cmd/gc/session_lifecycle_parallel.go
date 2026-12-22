@@ -3545,9 +3545,11 @@ func commitStartFailure(result startResult, sessFront *sessionpkg.Store, clk clo
 	// succeeds, so it records an existing row's failed start too (ga-plp2mk).
 	// The count goes on the row at once, so the session list names the failed
 	// starts instead of a bare quarantine.
-	if episode, ok := recordStartupHealthFailure(info, name, result.err, sessFront, clk, stderr); ok {
-		if err := mirrorStartupHealthEpisodeMetadata(sessFront, info.ID, episode); err != nil {
-			fmt.Fprintf(stderr, "session reconciler: mirroring startup-health episode for %s: %v\n", name, err) //nolint:errcheck
+	if startFailureCounts(result.err) {
+		if episode, ok := recordStartupHealthFailure(info, name, result.err, sessFront, clk, stderr); ok {
+			if err := mirrorStartupHealthEpisodeMetadata(sessFront, info.ID, episode); err != nil {
+				fmt.Fprintf(stderr, "session reconciler: mirroring startup-health episode for %s: %v\n", name, err) //nolint:errcheck
+			}
 		}
 	}
 	rf := startResumeFailure(result.prepared.resumed, result.diedDuringStartup, result.prepared.candidate.info.SessionKey, result.err, result.diedPane)
@@ -4084,6 +4086,21 @@ func startupHealthEpisodeKey(info sessionpkg.Info, name string) string {
 		return name
 	}
 	return boundSessionNameLength(poolIdentitySessionName(agentName, info.Template) + poolRuntimeNameSuffix)
+}
+
+// wakeOverridesStartEpisode reports whether an explicit wake request releases
+// info's start from its startup-health quarantine. For an existing row it does,
+// as it clears the row's own quarantine: PreWake consumes the request, so each
+// one buys a single start. A pending create stays held.
+func wakeOverridesStartEpisode(info sessionpkg.Info) bool {
+	return strings.TrimSpace(info.WakeRequest) == string(sessionpkg.WakeCauseExplicit) &&
+		strings.TrimSpace(info.PendingCreateClaimMetadata) == ""
+}
+
+// startFailureCounts reports whether err shows the session failed to start. A
+// name already in use and a canceled attempt show nothing about it.
+func startFailureCounts(err error) bool {
+	return err != nil && !errors.Is(err, runtime.ErrSessionExists) && !errors.Is(err, context.Canceled)
 }
 
 // legacyPoolStartupHealthEpisodeKey is the key a bead-scoped pool row's

@@ -5202,8 +5202,8 @@ func reconcileSessionBeadsTracedWithNamedDemand(
 				if mirrorErr := mirrorStartupHealthEpisodeMetadata(sessFront, target.info.ID, episode); mirrorErr != nil {
 					fmt.Fprintf(stderr, "session reconciler: mirroring startup-health episode for %s: %v\n", name, mirrorErr) //nolint:errcheck
 				}
-				if clk.Now().Before(episode.QuarantinedUntil) {
-					continue // startup-health crash-loop protection (pending-create failures)
+				if clk.Now().Before(episode.QuarantinedUntil) && !wakeOverridesStartEpisode(info) {
+					continue // startup-health crash-loop protection
 				}
 			}
 			// A start is in flight only while its holder lives: one a crashed

@@ -413,7 +413,7 @@ func lifecycleDisplayReasonFromView(view LifecycleView, metadata map[string]stri
 			return raw
 		}
 	}
-	if startFailed != "" {
+	if startFailed != "" && strings.TrimSpace(metadata["wait_hold"]) == "" && !view.HasBlocker(BlockerHeld) {
 		return startFailed
 	}
 	if view.HasBlocker(BlockerQuarantined) {
@@ -456,7 +456,7 @@ func lifecycleDisplayReasonFromViewInfo(view LifecycleView, info Info) string {
 			return raw
 		}
 	}
-	if startFailed != "" {
+	if startFailed != "" && strings.TrimSpace(info.WaitHold) == "" && !view.HasBlocker(BlockerHeld) {
 		return startFailed
 	}
 	if view.HasBlocker(BlockerQuarantined) {
