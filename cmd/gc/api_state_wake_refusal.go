@@ -60,7 +60,7 @@ func wakeWillNotStart(info sessionpkg.Info, d wakeVerdictDeps, now time.Time) (w
 		return why, true
 	}
 	if name := info.SessionNameMetadata; name != "" && d.sessFront != nil {
-		if ep, err := d.sessFront.LoadStartupHealthEpisode(startupHealthEpisodeKey(info, name)); err == nil && ep.QuarantinedUntil.After(now) {
+		if ep, err := d.sessFront.LoadStartupHealthEpisode(startupHealthEpisodeKey(info, name)); err == nil && ep.QuarantinedUntil.After(now) && !wakeOverridesStartEpisode(info, ep) {
 			return "its startup-health quarantine holds it until " + ep.QuarantinedUntil.UTC().Format(time.RFC3339), true
 		}
 	}

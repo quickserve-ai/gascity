@@ -237,9 +237,10 @@ func (r *rowFacts) startIntent(reason string) (intent, bool) {
 		return intent{Reason: decideStartQuarantine}, true
 	}
 	name := strings.TrimSpace(info.SessionName)
+	ep := r.w.Episodes[startupHealthEpisodeKey(info, name)]
 	// StartHoldUntil is the later of the threshold quarantine and the
 	// per-failure retry backoff (sr-xf2xj), as legacy's start gate reads it.
-	if until := r.w.Episodes[startupHealthEpisodeKey(info, name)].StartHoldUntil(); now.Before(until) {
+	if until := ep.StartHoldUntil(); now.Before(until) && !wakeOverridesStartEpisode(info, ep) {
 		r.after(requeueUntil(now, until))
 		return intent{Reason: decideStartEpisode}, true
 	}
