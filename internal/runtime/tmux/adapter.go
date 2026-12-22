@@ -1954,7 +1954,11 @@ var startupDialogWarningOut io.Writer = os.Stderr
 // launchResumesClaude reports whether a launch resumes an earlier Claude
 // conversation by flag. Only such a start can meet Claude's resume menu.
 func launchResumesClaude(cfg runtime.Config) bool {
-	return slices.Contains(cfg.ProcessNames, "claude") && strings.Contains(cfg.Command, "--resume")
+	return slices.Contains(cfg.ProcessNames, "claude") &&
+		slices.ContainsFunc(strings.Fields(cfg.Command), func(arg string) bool {
+			flag, _, _ := strings.Cut(strings.Trim(arg, `'"`), "=")
+			return slices.Contains([]string{"--resume", "-r", "--continue", "-c"}, flag)
+		})
 }
 
 // launchOrchestration runs the post-agent-launch startup steps against a session

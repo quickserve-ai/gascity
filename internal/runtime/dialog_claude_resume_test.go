@@ -115,23 +115,16 @@ func TestDismissMidSessionDialogsLeavesResumeMenuOffTheSummary(t *testing.T) {
 	}
 }
 
-func TestClaudeResumeMenuEnterIsRepeatedOnlyWhileTheMenuStays(t *testing.T) {
-	pane := newResumePane(t, claudeResumeMenuPane)
-	pane.enters = 2 // the first Enter is dropped
-	if err := pane.accept(); err != nil {
-		t.Fatalf("AcceptStartupDialogs() error = %v", err)
-	}
-	if want := []string{"Enter", "Enter"}; !reflect.DeepEqual(pane.sent, want) {
-		t.Fatalf("sent keys = %v, want %v", pane.sent, want)
-	}
-
+// A slow Claude can still show the menu while the Enter is queued; a second
+// one would answer the next screen.
+func TestClaudeResumeMenuGetsOneEnter(t *testing.T) {
 	stuck := newResumePane(t, claudeResumeMenuPane)
 	stuck.enters = 100
 	if err := stuck.accept(); !errors.Is(err, ErrClaudeResumeUnanswered) {
 		t.Fatalf("AcceptStartupDialogs() error = %v, want ErrClaudeResumeUnanswered", err)
 	}
-	if len(stuck.sent) != maxClaudeResumeConfirmAttempts {
-		t.Fatalf("sent keys = %v, want %d Enters", stuck.sent, maxClaudeResumeConfirmAttempts)
+	if want := []string{"Enter"}; !reflect.DeepEqual(stuck.sent, want) {
+		t.Fatalf("sent keys = %v, want %v", stuck.sent, want)
 	}
 }
 
@@ -171,11 +164,15 @@ func TestClaudeResumeMenuGetsNoKeyUnlessExact(t *testing.T) {
 		"unknown first row":          strings.Replace(claudeResumeMenuPane, "(instant, recommended)", "and delete the original", 1),
 		"unknown footer":             strings.Replace(claudeResumeMenuPane, "enter to confirm", "enter to delete", 1),
 		"option above the cursor":    strings.Replace(claudeResumeMenuPane, "  ❯ 1.", "    0. Delete it\n  ❯ 1.", 1),
-		"no heading":                 strings.Replace(claudeResumeMenuPane, "This session is", "That session was", 1),
-		"reworded full session":      strings.Replace(claudeResumeMenuPane, "full session as-is", "full conversation as-is", 1),
-		"theme text in transcript":   "Choose the text style with /theme\n" + moveCursor("3. Don't ask again"),
-		"extra option":               strings.Replace(claudeResumeMenuPane, "    3. Don't", "    3. Start over\n    4. Don't", 1),
-		"text under the footer":      strings.TrimRight(claudeResumeMenuPane, "\n") + "\n  Resuming deletes the transcript",
+		"reworded choices": strings.NewReplacer("Resume from summary", "Continue from summary",
+			"Resume full session", "Continue full session").Replace(claudeResumeMenuPane),
+		"changed notice": strings.Replace(claudeResumeMenuPane, "Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.",
+			"Do you want to allow this action?", 1),
+		"no heading":               strings.Replace(claudeResumeMenuPane, "This session is", "That session was", 1),
+		"reworded full session":    strings.Replace(claudeResumeMenuPane, "full session as-is", "full conversation as-is", 1),
+		"theme text in transcript": "Choose the text style with /theme\n" + moveCursor("3. Don't ask again"),
+		"extra option":             strings.Replace(claudeResumeMenuPane, "    3. Don't", "    3. Start over\n    4. Don't", 1),
+		"text under the footer":    strings.TrimRight(claudeResumeMenuPane, "\n") + "\n  Resuming deletes the transcript",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if menu == claudeResumeMenuPane {
@@ -199,6 +196,7 @@ func TestClaudeResumeMenuLookalikesGetNoKey(t *testing.T) {
 		"permission prompt": "Bash command\n\n  rm -rf build\n\nDo you want to proceed?\n❯ 1. Yes\n  2. Yes, and don't ask again for rm commands\n  3. No\n\nEsc to cancel · Tab to amend",
 		"menu quoted above a live composer": strings.TrimRight(claudeResumeMenuPane, "\n") +
 			"\n────────────\n❯ \n────────────\n  user@mac ~/repo (main)\n  [seat] Opus 5.6\n  -- INSERT -- ⏵⏵ bypass permissions on",
+		"one quoted option above a composer": "  1. Resume from summary\n────────────\n❯ \n────────────\n  status",
 	} {
 		t.Run(name, func(t *testing.T) {
 			pane := newResumePane(t, content)
@@ -210,5 +208,15 @@ func TestClaudeResumeMenuLookalikesGetNoKey(t *testing.T) {
 				t.Errorf("sent keys = %v, want none", pane.sent)
 			}
 		})
+	}
+}
+
+// A transcript line that quotes one resume option must not keep the trust
+// dialog below it from being answered.
+func TestQuotedResumeOptionDoesNotBlockTheTrustDialog(t *testing.T) {
+	trust := "  1. Resume from summary\n\nQuick safety check: Is this a project you created or one you trust?\n\n" +
+		"❯ 1. Yes, I trust this folder\n  2. No, exit\n\nEnter to confirm · Esc to cancel"
+	if resemblesClaudeResumeMenu(trust) {
+		t.Fatal("resemblesClaudeResumeMenu() = true for the trust dialog")
 	}
 }

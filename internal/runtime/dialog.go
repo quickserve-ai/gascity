@@ -614,16 +614,10 @@ func containsPostThemeStartupDialog(content string) bool {
 		containsPostClaudeResumeStartupDialog(content)
 }
 
-// maxClaudeResumeConfirmAttempts bounds how many times the resume handler
-// presses Enter on the summary row. Claude can drop a key sent just after a
-// menu first paints; each attempt re-reads the pane, so Enter is only repeated
-// while the same menu is still on screen with the cursor on that row.
-const maxClaudeResumeConfirmAttempts = 3
-
 // ErrClaudeResumeUnanswered reports that Claude's resume menu, or a screen
 // that resembles it, was left on screen: its rows did not match the known menu
 // exactly, the cursor was not on "Resume from summary", or the menu outlived
-// maxClaudeResumeConfirmAttempts. The handler sends no key it is not sure of.
+// the one Enter. The handler sends no key it is not sure of.
 var ErrClaudeResumeUnanswered = errors.New("claude resume menu left unanswered")
 
 // acceptClaudeResumeDialog answers Claude's old-session resume menu with its
@@ -632,7 +626,10 @@ var ErrClaudeResumeUnanswered = errors.New("claude resume menu left unanswered")
 // cursor uses the same ❯ prefix as the normal input prompt, so this must run
 // before generic prompt detection.
 //
-// Enter is the only key it sends, and only for claudeResumeMenuOnSummary.
+// Enter is the only key it sends, once, and only for
+// claudeResumeMenuOnSummary. It is never repeated here: a slow Claude can still
+// show the menu while the first Enter is queued, and a second one would answer
+// whatever screen comes next.
 // "Don't ask again" is a row of the same menu and changes the account's
 // settings, so a cursor anywhere else is left alone and reported.
 //
@@ -647,7 +644,7 @@ func acceptClaudeResumeDialog(
 	lateGrace time.Duration,
 ) error {
 	var (
-		attempts   int
+		answered   bool
 		unanswered bool
 		readySince time.Time
 	)
@@ -663,11 +660,8 @@ func acceptClaudeResumeDialog(
 
 		if resemblesClaudeResumeMenu(content) {
 			unanswered = true
-			if claudeResumeMenuOnSummary(content) {
-				if attempts == maxClaudeResumeConfirmAttempts {
-					break
-				}
-				attempts++
+			if !answered && claudeResumeMenuOnSummary(content) {
+				answered = true
 				budget.observe()
 				if err := sendKeys("Enter"); err != nil {
 					return err
@@ -676,7 +670,7 @@ func acceptClaudeResumeDialog(
 			sleep(ctx, dialogPollInterval)
 			continue
 		}
-		if unanswered && attempts > 0 {
+		if answered {
 			// The menu is gone after our Enter.
 			budget.observe()
 			return nil
@@ -705,41 +699,49 @@ func acceptClaudeResumeDialog(
 	return nil
 }
 
-// claudeResumeMenuTailRows is how many trailing non-blank rows
-// resemblesClaudeResumeMenu reads: three options, the footer, and two rows a
-// changed menu might add. A live composer and its status lines are at least
-// that many rows, so a menu quoted in the transcript above them is not read.
-const claudeResumeMenuTailRows = 6
+// claudeResumeMenuTailRows is how many trailing non-blank rows the resume-menu
+// readers look at: the heading, up to five wrapped rows of the usage notice,
+// the options and the footer, with room for two more.
+const claudeResumeMenuTailRows = 12
 
-// claudeResumeMenuNoticeRows bounds the wrapped rows of the usage notice
-// between the menu's heading and its first option on a narrow pane.
-const claudeResumeMenuNoticeRows = 5
+// claudeResumeMenuNotice is the text between the menu's heading and its first
+// option, unwrapped (Claude Code 2.1.356, captured 2026-12-22, ga-y0sarb).
+const claudeResumeMenuNotice = "Resuming the full session uses a lot of your usage limits. " +
+	"Resuming from a summary uses less."
 
-// resemblesClaudeResumeMenu reports whether the bottom of the pane carries a
-// numbered option that names either resume choice. It is deliberately looser
+// resemblesClaudeResumeMenu reports whether the bottom-most option list on the
+// pane, two or more numbered rows in a run, is a resume menu: one of its rows
+// names a resume choice, or the menu's heading stands above it. A list with an
+// input prompt under it is transcript, not a menu. It is deliberately looser
 // than claudeResumeMenuOnSummary: it only ever withholds keys and reports.
 func resemblesClaudeResumeMenu(content string) bool {
-	for _, line := range strings.Split(lastNonBlankLines(content, claudeResumeMenuTailRows), "\n") {
-		row := strings.TrimSpace(strings.TrimPrefix(claudeMenuRow(line), "❯"))
-		if !isNumberedMenuRow(row) {
-			continue
+	rows := claudeResumeMenuRows(content)
+	end := len(rows)
+	for end > 0 && !isClaudeMenuOption(rows[end-1]) {
+		if strings.HasPrefix(rows[end-1], "❯") {
+			return false
 		}
-		_, label, _ := strings.Cut(row, ".")
-		label = strings.TrimSpace(label)
-		if strings.HasPrefix(label, "Resume from summary") || strings.HasPrefix(label, "Resume full ") {
-			return true
-		}
+		end--
 	}
-	return false
+	start := end
+	for start > 0 && isClaudeMenuOption(rows[start-1]) {
+		start--
+	}
+	if end-start < 2 {
+		return false
+	}
+	return slices.ContainsFunc(rows[start:end], func(row string) bool {
+		return strings.Contains(row, "Resume from summary") || strings.Contains(row, "Resume full ")
+	}) || slices.ContainsFunc(rows[:start], isClaudeResumeMenuHeading)
 }
 
 // claudeResumeMenuOnSummary reports whether the bottom-most block of the pane
 // is exactly Claude's numbered resume menu with the cursor on its first row,
-// "Resume from summary", under its "This session is ... old and ... tokens."
-// heading. Rows are compared whole. The accepted variants are ones Claude Code
-// has drawn: 2.1.356 writes "(instant, recommended)", "Don't ask again" and a
-// lower-case footer (captured 2026-12-22, ga-y0sarb), earlier versions
-// "(recommended)", "Don't ask me again" and "Enter to confirm".
+// "Resume from summary". Every row is compared whole, from the heading to the
+// footer. The option and footer variants are ones Claude Code has drawn:
+// 2.1.356 writes "(instant, recommended)", "Don't ask again" and a lower-case
+// footer, earlier versions "(recommended)", "Don't ask me again" and "Enter to
+// confirm".
 func claudeResumeMenuOnSummary(content string) bool {
 	options := [][]string{
 		{"❯ 1. Resume from summary (instant, recommended)", "❯ 1. Resume from summary (recommended)", "❯ 1. Resume from summary"},
@@ -747,28 +749,40 @@ func claudeResumeMenuOnSummary(content string) bool {
 		{"3. Don't ask again", "3. Don't ask me again"},
 		{"enter to confirm · esc to cancel", "Enter to confirm · Esc to cancel"},
 	}
-	rows := strings.Split(lastNonBlankLines(content, 1+claudeResumeMenuNoticeRows+len(options)), "\n")
+	rows := claudeResumeMenuRows(content)
 	if len(rows) <= len(options) {
 		return false
 	}
 	above, menu := rows[:len(rows)-len(options)], rows[len(rows)-len(options):]
 	for i, want := range options {
-		if !slices.Contains(want, claudeMenuRow(menu[i])) {
+		if !slices.Contains(want, menu[i]) {
 			return false
 		}
 	}
-	// Up from the first option: notice rows, then the heading. An option row
-	// in between is a menu this code does not know.
 	for i := len(above) - 1; i >= 0; i-- {
-		row := claudeMenuRow(above[i])
-		if strings.HasPrefix(row, "This session is ") && strings.HasSuffix(row, " tokens.") {
-			return true
-		}
-		if isNumberedMenuRow(row) || strings.HasPrefix(row, "❯") {
-			return false
+		if isClaudeResumeMenuHeading(above[i]) {
+			return strings.Join(above[i+1:], " ") == claudeResumeMenuNotice
 		}
 	}
 	return false
+}
+
+func isClaudeResumeMenuHeading(row string) bool {
+	return strings.HasPrefix(row, "This session is ") &&
+		strings.Contains(row, " old and ") && strings.HasSuffix(row, " tokens.")
+}
+
+func isClaudeMenuOption(row string) bool {
+	return isNumberedMenuRow(strings.TrimSpace(strings.TrimPrefix(row, "❯")))
+}
+
+// claudeResumeMenuRows returns the trailing non-blank rows, normalized.
+func claudeResumeMenuRows(content string) []string {
+	rows := strings.Split(lastNonBlankLines(content, claudeResumeMenuTailRows), "\n")
+	for i := range rows {
+		rows[i] = claudeMenuRow(rows[i])
+	}
+	return rows
 }
 
 // claudeMenuRow normalizes a captured menu row for whole-row comparison.

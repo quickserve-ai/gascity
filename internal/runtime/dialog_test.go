@@ -197,15 +197,7 @@ func TestAcceptStartupDialogsResumesClaudeFromSummary(t *testing.T) {
 		context.Background(),
 		func(_ int) (string, error) {
 			if len(sent) == 0 {
-				return strings.Join([]string{
-					"This session is 1h 55m old and 212.7k tokens.",
-					"",
-					"❯ 1. Resume from summary (recommended)",
-					"  2. Resume full session as-is",
-					"  3. Don't ask me again",
-					"",
-					"Enter to confirm · Esc to cancel",
-				}, "\n"), nil
+				return claudeResumeMenuPane, nil
 			}
 			return "❯ ", nil
 		},
