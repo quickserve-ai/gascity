@@ -587,7 +587,7 @@ func TestBackupOrderUnreachableScopeIsFailedAndDeclared(t *testing.T) {
 		"FAKE_UNREACHABLE_SCOPES=rig:api",
 		"GC_ORDER_OUTCOME_FILE="+outcomeFile,
 	)
-	if !strings.Contains(out, "synced: 1/2") {
+	if !strings.Contains(out, "synced: 1/2") || !strings.Contains(out, "not copied: rig:api(unreachable)") {
 		t.Fatalf("unexpected backup summary:\n%s", out)
 	}
 	if !strings.Contains(gc.log(t), "rig:api(unreachable)") {
@@ -660,7 +660,7 @@ func TestBackupOrderStaysQuietForUnselectedSuspendedRig(t *testing.T) {
 		`FAKE_RIG_LIST_JSON={"rigs":[{"name":"astro","prefix":"as","hq":false,"suspended":true}]}`,
 		"FAKE_SCOPE_DBS=city=hq rig:astro=as",
 		"FAKE_CONFIGURED_DBS=hq as",
-		"GC_BACKUP_DATABASES=hq,pl",
+		"GC_BACKUP_DATABASES=hq",
 		"GC_ORDER_OUTCOME_FILE="+outcomeFile,
 	)
 	if !strings.Contains(out, "synced: 1/1") || strings.Contains(out, "suspended:") {
@@ -802,11 +802,9 @@ func TestBackupOrderFailsWhenAnotherBackupHoldsTheLock(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 
-	outcomeFile := filepath.Join(t.TempDir(), "outcome.json")
 	secondOut, secondErr := runBackupOrder(t, binDir, cityPath,
 		"FAKE_CONFIGURED_DBS=prod",
 		"GC_DOLT_BACKUP_LOCK_WAIT_SECONDS=0",
-		"GC_ORDER_OUTCOME_FILE="+outcomeFile,
 	)
 	if err := os.WriteFile(releaseFile, []byte("ok\n"), 0o644); err != nil {
 		t.Fatalf("release first backup run: %v", err)
@@ -831,19 +829,64 @@ func TestBackupOrderFailsWhenAnotherBackupHoldsTheLock(t *testing.T) {
 	}
 }
 
-// The rig list decides which databases the run covers. Without it the run backs
-// up the city alone and cannot know what it left out, so it is not a success.
+// The rig list decides which databases an unfiltered run covers. Without a
+// readable one the run backs up the city alone and cannot know what it left out.
 func TestBackupOrderFailsWhenTheRigListIsUnreadable(t *testing.T) {
-	cityPath := resolvedTempDir(t)
-	binDir := t.TempDir()
-	_ = writeBackupFakeGC(t, binDir)
+	for name, rigList := range map[string]string{
+		"command fails":  "FAKE_RIG_LIST_FAIL=1",
+		"truncated JSON": `FAKE_RIG_LIST_JSON={"rigs":[{"name":"api"`,
+		"no rigs key":    "FAKE_RIG_LIST_JSON={}",
+		"blank":          "FAKE_RIG_LIST_JSON= ",
+	} {
+		t.Run(name, func(t *testing.T) {
+			binDir := t.TempDir()
+			_ = writeBackupFakeGC(t, binDir)
+			out := mustFailBackupOrder(t, binDir, resolvedTempDir(t), "FAKE_CONFIGURED_DBS=prod", rigList)
+			if !strings.Contains(out, "synced: 1/1") || !strings.Contains(out, "not copied: rigs(list unreadable)") {
+				t.Fatalf("run without a rig list should still back up the city and name the gap:\n%s", out)
+			}
+		})
+	}
+}
 
-	out := mustFailBackupOrder(t, binDir, cityPath,
-		"FAKE_CONFIGURED_DBS=prod",
-		"FAKE_RIG_LIST_FAIL=1",
-	)
-	if !strings.Contains(out, "gc rig list failed") || !strings.Contains(out, "synced: 1/1") {
-		t.Fatalf("run without a rig list should still back up the city and name the gap:\n%s", out)
+// With GC_BACKUP_DATABASES set, the run answers for the databases it names and
+// for no other store.
+func TestBackupOrderAnswersForTheDatabasesItNames(t *testing.T) {
+	rigs := `FAKE_RIG_LIST_JSON={"rigs":[{"name":"api","hq":false}]}`
+	for name, tc := range map[string]struct {
+		env       []string
+		notCopied string
+	}{
+		"unnamed store unreachable": {env: []string{rigs, "GC_BACKUP_DATABASES=prod", "FAKE_UNREACHABLE_SCOPES=rig:api"}},
+		"named store unreachable": {
+			env:       []string{rigs, "GC_BACKUP_DATABASES=prod,apidb", "FAKE_UNREACHABLE_SCOPES=rig:api"},
+			notCopied: "failed: rig:api(unreachable)\nbackup: not copied: apidb\n",
+		},
+		"no store has the name": {
+			env:       []string{rigs, "GC_BACKUP_DATABASES=prod,typo"},
+			notCopied: "not copied: typo\n",
+		},
+		"rig list unreadable hides a named store": {
+			env:       []string{"FAKE_RIG_LIST_JSON={}", "GC_BACKUP_DATABASES=prod,apidb"},
+			notCopied: "not copied: apidb\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			binDir := t.TempDir()
+			_ = writeBackupFakeGC(t, binDir)
+			env := append([]string{"FAKE_SCOPE_DBS=city=prod rig:api=apidb", "FAKE_CONFIGURED_DBS=prod apidb"}, tc.env...)
+			run := mustRunBackupOrder
+			if tc.notCopied != "" {
+				run = mustFailBackupOrder
+			}
+			out := run(t, binDir, resolvedTempDir(t), env...)
+			if !strings.Contains(out, tc.notCopied) || (tc.notCopied == "") == strings.Contains(out, "not copied") {
+				t.Fatalf("want %q in the output:\n%s", tc.notCopied, out)
+			}
+			if got := syncAttempts(t, binDir, "prod"); got != 1 {
+				t.Fatalf("prod synced %d times, want 1", got)
+			}
+		})
 	}
 }
 

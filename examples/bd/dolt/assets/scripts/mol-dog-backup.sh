@@ -324,7 +324,10 @@ database_selected() {
 SCOPE_SPECS="city"
 SUSPENDED=0
 RIGS_UNREAD=0
-if RIG_LIST=$(cd "$CITY_ABS" && run_bounded "$BACKUP_BD_TIMEOUT_SECS" gc rig list --json 2>/dev/null); then
+# Databases this run copied, or declared it leaves alone (suspended, unsupported).
+SETTLED_DBS=""
+if RIG_LIST=$(cd "$CITY_ABS" && run_bounded "$BACKUP_BD_TIMEOUT_SECS" gc rig list --json 2>/dev/null) &&
+    printf '%s' "$RIG_LIST" | jq -e '(.rigs | type) == "array"' >/dev/null 2>&1; then
     while IFS= read -r rig_name; do
         [ -n "$rig_name" ] || continue
         SCOPE_SPECS="$SCOPE_SPECS
@@ -345,12 +348,14 @@ rig $rig_name"
             continue
         fi
         SUSPENDED=$((SUSPENDED + 1))
+        SETTLED_DBS="${SETTLED_DBS}${rig_prefix}
+"
         echo "backup: rig:$rig_name is suspended; its store${rig_prefix:+ ($rig_prefix)} is not backed up until it resumes" >&2
         outcome_scope_skipped "rig:$rig_name" "rig suspended"
     done < <(printf '%s\n' "$RIG_LIST" | jq -r '.rigs[]? | select((.hq // false) == false and (.suspended // false) == true) | [(.name // ""), (.prefix // "")] | @tsv' 2>/dev/null)
 else
     RIGS_UNREAD=1
-    echo "backup: gc rig list failed; backing up the city scope only" >&2
+    echo "backup: gc rig list gave no readable list; backing up the city scope only" >&2
     outcome_scope_skipped "rigs" "rig list unavailable"
 fi
 
@@ -403,6 +408,8 @@ $db
     dest_detail=$(ensure_backup_destination "$db") || dest_rc=$?
     if [ "$dest_rc" -eq 2 ]; then
         UNSUPPORTED=$((UNSUPPORTED + 1))
+        SETTLED_DBS="${SETTLED_DBS}${db}
+"
         echo "backup: $SCOPE_LABEL ($db): bd does not support backup for this scope's transport; skipped" >&2
         outcome_scope_skipped "$SCOPE_LABEL" "bd-backup-unsupported"
         continue
@@ -416,6 +423,8 @@ $db
     sync_failure_detail=""
     if sync_failure_detail=$(sync_scope); then
         SYNCED=$((SYNCED + 1))
+        SETTLED_DBS="${SETTLED_DBS}${db}
+"
         # Stamp ONLY on exit 0 (ga-g3p5rm). The doctor dog dates each database's
         # local backup from this stamp and never from an artifact mtime, because
         # a killed sync writes chunk files on the failure path too. The stamp
@@ -436,6 +445,21 @@ $SCOPE_SPECS
 EOF
 
 FAILED_COUNT=$FAILED
+
+# What this run was asked to copy and did not. With GC_BACKUP_DATABASES set, that
+# is each named database not settled above, whatever hid it; a store outside the
+# list does not count. Without it, every store counts.
+NOT_COPIED=""
+if [ -n "$DATABASE_FILTER" ]; then
+    while IFS= read -r db; do
+        grep -qxF -- "$db" <<<"$SETTLED_DBS" || NOT_COPIED="$NOT_COPIED $db"
+    done <<EOF
+$DATABASE_FILTER
+EOF
+else
+    NOT_COPIED="${FAILED_DBS:+ $FAILED_DBS}"
+    [ "$RIGS_UNREAD" -eq 0 ] || NOT_COPIED="$NOT_COPIED rigs(list unreadable)"
+fi
 OFFSITE_STATUS="skipped"
 
 # Offsite publication. Bound by GC_BACKUP_OFFSITE_TIMEOUT (default 300s) so a
@@ -469,7 +493,7 @@ Each backup sync was attempted up to $BACKUP_SYNC_ATTEMPTS times with a ${BACKUP
 A scope listed here has no backup newer than its last successful sync, so the recoverable copy is as old as that run. Check freshness per scope with gc bd backup status." \
         "dolt-backup:required-sync" "$FAILED_DBS|$FAILED_DETAILS" \
         2>/dev/null || true
-else
+elif [ -z "$NOT_COPIED" ]; then
     dolt_resolve_incident "dolt-backup:required-sync" || true
 fi
 
@@ -501,9 +525,10 @@ fi
 dolt_notify_done "$SUMMARY"
 echo "backup: $SUMMARY"
 
-# A store that should have been copied and was not fails the run, so gc records
-# order.failed with this output. A suspended rig, or a store bd cannot back up,
-# is declared above and does not.
-if [ "$FAILED_COUNT" -gt 0 ] || [ "$RIGS_UNREAD" -eq 1 ]; then
+# gc records a non-zero exit as order.failed with this output, and an exit 0 as a
+# success. So a run that left out a database it was asked for must exit 1.
+if [ -n "$NOT_COPIED" ]; then
+    [ -z "$FAILED_DBS" ] || echo "backup: failed: $FAILED_DBS" >&2
+    echo "backup: not copied:$NOT_COPIED" >&2
     exit 1
 fi
