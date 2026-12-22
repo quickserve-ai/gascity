@@ -401,6 +401,7 @@ func lifecycleDisplayReasonFromView(view LifecycleView, metadata map[string]stri
 		return LifecycleReasonCircuitOpen
 	}
 	startFailed := startFailureReason(metadata["startup_health_active_count"])
+	waiting := strings.TrimSpace(metadata["wait_hold"]) != ""
 	if raw := strings.TrimSpace(metadata["sleep_reason"]); raw != "" {
 		reason := SleepReason(raw)
 		staleTimedQuarantine := (reason == SleepReasonQuarantine || reason == SleepReasonContextChurn || reason == SleepReasonRateLimit) &&
@@ -413,13 +414,13 @@ func lifecycleDisplayReasonFromView(view LifecycleView, metadata map[string]stri
 			return raw
 		}
 	}
-	if startFailed != "" && strings.TrimSpace(metadata["wait_hold"]) == "" && !view.HasBlocker(BlockerHeld) {
+	if startFailed != "" && !waiting && !view.HasBlocker(BlockerHeld) {
 		return startFailed
 	}
 	if view.HasBlocker(BlockerQuarantined) {
 		return string(SleepReasonQuarantine)
 	}
-	if strings.TrimSpace(metadata["wait_hold"]) != "" {
+	if waiting {
 		return string(SleepReasonWaitHold)
 	}
 	if view.HasBlocker(BlockerHeld) {
@@ -444,6 +445,7 @@ func lifecycleDisplayReasonFromViewInfo(view LifecycleView, info Info) string {
 		return LifecycleReasonCircuitOpen
 	}
 	startFailed := startFailureReason(info.StartFailures)
+	waiting := strings.TrimSpace(info.WaitHold) != ""
 	if raw := strings.TrimSpace(info.SleepReason); raw != "" {
 		reason := SleepReason(raw)
 		staleTimedQuarantine := (reason == SleepReasonQuarantine || reason == SleepReasonContextChurn || reason == SleepReasonRateLimit) &&
@@ -456,13 +458,13 @@ func lifecycleDisplayReasonFromViewInfo(view LifecycleView, info Info) string {
 			return raw
 		}
 	}
-	if startFailed != "" && strings.TrimSpace(info.WaitHold) == "" && !view.HasBlocker(BlockerHeld) {
+	if startFailed != "" && !waiting && !view.HasBlocker(BlockerHeld) {
 		return startFailed
 	}
 	if view.HasBlocker(BlockerQuarantined) {
 		return string(SleepReasonQuarantine)
 	}
-	if strings.TrimSpace(info.WaitHold) != "" {
+	if waiting {
 		return string(SleepReasonWaitHold)
 	}
 	if view.HasBlocker(BlockerHeld) {
