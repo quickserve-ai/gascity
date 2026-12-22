@@ -1613,6 +1613,12 @@ func (t *Tmux) listSessionNames() ([]string, error) {
 // restart marker's option mirror (empty when unset).
 const runtimeInventoryFormat = "#{session_name}\t#{session_id}\t#{session_created}\t#{session_attached}\t#{window_index}.#{pane_index}\t#{pane_dead}\t#{pane_pid}\t#{window_activity}\t#{" + restartRequestedOption + "}"
 
+// runtimeInventoryEnd is a verbatim last field for a tab-separated format, so
+// the executor's trim cannot drop an empty field before it and a row cut short
+// is visibly malformed. Upstream introduced it with #8073, which this branch
+// does not carry; here only agentInputTarget uses it.
+const runtimeInventoryEnd = "gc-eol"
+
 // listRuntimeInventory reads every pane on the server with one untargeted
 // list-panes -a and folds the panes into one entry per session. A live server
 // holding no sessions answers "no current target", which is an empty
@@ -4417,7 +4423,9 @@ func (t *Tmux) GetPaneCommand(session string) (string, error) {
 // IsRuntimeRunning) for agents started via shell wrappers, then the first
 // pane. One list-panes call, plus a show-environment for process names in
 // unmarked multi-pane sessions only. Pane ids and explicit targets pass
-// through.
+// through. Every row ends in runtimeInventoryEnd so the executor's trim cannot
+// eat the empty #{pane_pid} that tmux 3.8 prints for a dead pane kept by
+// remain-on-exit; a row without the terminator is truncated and rejected.
 func (t *Tmux) agentInputTarget(session string) (string, error) {
 	if !validSessionNameRe.MatchString(session) {
 		return session, nil
@@ -4425,7 +4433,7 @@ func (t *Tmux) agentInputTarget(session string) (string, error) {
 	// List all panes across all windows (-s). Without -s, list-panes only
 	// shows the active window's panes, missing agent panes in other windows.
 	out, err := t.run("list-panes", "-s", "-t", paneTarget(session), "-F",
-		agentPaneMarkerFormat+"\t#{window_id}.#{pane_id}\t#{pane_current_command}\t#{pane_pid}")
+		agentPaneMarkerFormat+"\t#{window_id}.#{pane_id}\t#{pane_current_command}\t#{pane_pid}\t"+runtimeInventoryEnd)
 	if err != nil {
 		return "", err
 	}
@@ -4435,8 +4443,9 @@ func (t *Tmux) agentInputTarget(session string) (string, error) {
 	}
 	type row struct{ target, cmd, pid string }
 	parse := func(fields string) (row, bool) {
-		parts := strings.SplitN(fields, "\t", 3)
-		if len(parts) < 3 || !strings.HasPrefix(parts[0], "@") || !strings.Contains(parts[0], ".%") {
+		parts := strings.SplitN(fields, "\t", 4)
+		if len(parts) < 4 || parts[3] != runtimeInventoryEnd ||
+			!strings.HasPrefix(parts[0], "@") || !strings.Contains(parts[0], ".%") {
 			return row{}, false
 		}
 		return row{target: paneTarget(session) + parts[0], cmd: parts[1], pid: parts[2]}, true
@@ -4642,6 +4651,12 @@ func parsePaneProcessState(output, target string) (paneProcessState, error) {
 		return paneProcessState{}, fmt.Errorf("%w for target %s", errEmptyPaneProcessState, target)
 	}
 	fields := strings.Fields(output)
+	// tmux 3.8 prints an empty #{pane_pid} for a dead pane, so the observation
+	// is "\t1" (session targets, after the marker column is cut) or "1" (pane
+	// targets, trimmed by the executor): a lone "1" is a dead pane with no PID.
+	if len(fields) == 1 && fields[0] == "1" {
+		return paneProcessState{Dead: true}, nil
+	}
 	if len(fields) != 2 {
 		return paneProcessState{}, fmt.Errorf("unexpected pane process state %q for target %s", output, target)
 	}
