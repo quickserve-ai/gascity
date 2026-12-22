@@ -188,7 +188,7 @@ func TestAcceptStartupDialogsAcceptsPiTrustDialog(t *testing.T) {
 	}
 }
 
-func TestAcceptStartupDialogsSelectsClaudeResumeAsIs(t *testing.T) {
+func TestAcceptStartupDialogsResumesClaudeFromSummary(t *testing.T) {
 	withZeroDialogTimings(t)
 	dialogPollTimeout = time.Second
 
@@ -217,12 +217,12 @@ func TestAcceptStartupDialogsSelectsClaudeResumeAsIs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AcceptStartupDialogs() error = %v", err)
 	}
-	if !reflect.DeepEqual(sent, []string{"Down", "Enter"}) {
-		t.Fatalf("sent keys = %v, want [Down Enter]", sent)
+	if !reflect.DeepEqual(sent, []string{"Enter"}) {
+		t.Fatalf("sent keys = %v, want [Enter]", sent)
 	}
 }
 
-func TestAcceptStartupDialogsFromStreamSelectsClaudeResumeAsIs(t *testing.T) {
+func TestAcceptStartupDialogsFromStreamResumesClaudeFromSummary(t *testing.T) {
 	withZeroDialogTimings(t)
 
 	snapshots := make(chan string, 2)
@@ -251,8 +251,8 @@ func TestAcceptStartupDialogsFromStreamSelectsClaudeResumeAsIs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AcceptStartupDialogsFromStream() error = %v", err)
 	}
-	if !reflect.DeepEqual(sent, []string{"Down", "Enter"}) {
-		t.Fatalf("sent keys = %v, want [Down Enter]", sent)
+	if !reflect.DeepEqual(sent, []string{"Enter"}) {
+		t.Fatalf("sent keys = %v, want [Enter]", sent)
 	}
 }
 
@@ -1552,8 +1552,8 @@ func TestAcceptStartupDialogsFromStreamAcceptsClaudeThemePicker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AcceptStartupDialogsFromStream() error = %v", err)
 	}
-	if !reflect.DeepEqual(sent, []string{"Enter", "Down", "Enter"}) {
-		t.Fatalf("sent keys = %v, want [Enter Down Enter] (accept theme, then advance the resume dialog)", sent)
+	if !reflect.DeepEqual(sent, []string{"Enter", "Enter"}) {
+		t.Fatalf("sent keys = %v, want [Enter Enter] (accept theme, then resume from the summary)", sent)
 	}
 }
 

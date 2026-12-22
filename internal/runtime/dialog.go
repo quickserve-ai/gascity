@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -113,6 +114,22 @@ type startupDialogConfig struct {
 	// workspace tree are accepted automatically; when empty the modal is left
 	// for a human. See externalImportsTrusted.
 	trustedImportRoot string
+	// resumeMenuGrace keeps the resume-menu phase looking after the pane
+	// first looks ready. See WithResumeMenuGrace.
+	resumeMenuGrace time.Duration
+}
+
+// ResumeMenuGrace is the WithResumeMenuGrace a provider passes when it starts
+// a session by resuming one. The menu was measured about 0.4 s behind the
+// first prompt-like frame (ga-y0sarb); the rest is margin for a loaded host.
+const ResumeMenuGrace = 3 * time.Second
+
+// WithResumeMenuGrace keeps watching for Claude's resume menu for d after the
+// pane first looks ready, because a resumed session can paint its transcript
+// and prompt before the menu replaces them. Leave it unset for a fresh start,
+// which has no menu to wait for.
+func WithResumeMenuGrace(d time.Duration) StartupDialogOption {
+	return func(c *startupDialogConfig) { c.resumeMenuGrace = d }
 }
 
 // WithTrustedImportRoot restricts external-CLAUDE.md-import auto-acceptance to
@@ -138,7 +155,7 @@ func newStartupDialogConfig(opts []StartupDialogOption) startupDialogConfig {
 // AcceptStartupDialogs dismisses startup dialogs that can block automated
 // sessions. Handles (in order):
 //  0. Claude first-run theme picker ("Choose the text style…") — requires Enter
-//  1. Claude resume selector — requires Down+Enter to resume the full session
+//  1. Claude resume menu — requires Enter to resume from the summary (option 1 pre-selected)
 //  2. Codex update dialog ("Update available") — requires Down+Enter to skip
 //  3. Workspace trust dialog (Claude "Quick safety check", older Codex
 //     "Do you trust the contents of this directory?", Codex 0.156
@@ -468,7 +485,7 @@ func acceptStartupDialogsOnce(
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := acceptClaudeResumeDialog(ctx, budget, peek, sendKeys); err != nil {
+	if err := acceptClaudeResumeDialog(ctx, budget, peek, sendKeys, cfg.resumeMenuGrace); err != nil {
 		return fmt.Errorf("claude resume dialog: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
@@ -589,20 +606,47 @@ func containsThemeSelectionDialog(content string) bool {
 }
 
 func containsPostThemeStartupDialog(content string) bool {
-	return containsClaudeResumeDialog(content) ||
+	return resemblesClaudeResumeMenu(content) ||
 		containsPostClaudeResumeStartupDialog(content)
 }
 
-// acceptClaudeResumeDialog dismisses Claude's high-token/old-session resume
-// selector. The menu cursor uses the same ❯ prefix as the normal input prompt,
-// so this must run before generic prompt detection. Choose "Resume full session
-// as-is" to preserve the in-flight workflow context instead of summarizing it.
+// maxClaudeResumeConfirmAttempts bounds how many times the resume handler
+// presses Enter on the summary row. Claude can drop a key sent just after a
+// menu first paints; each attempt re-reads the pane, so Enter is only repeated
+// while the same menu is still on screen with the cursor on that row.
+const maxClaudeResumeConfirmAttempts = 3
+
+// ErrClaudeResumeUnanswered reports that Claude's resume menu, or a screen
+// that resembles it, was left on screen: its rows did not match the known menu
+// exactly, the cursor was not on "Resume from summary", or the menu outlived
+// maxClaudeResumeConfirmAttempts. The handler sends no key it is not sure of.
+var ErrClaudeResumeUnanswered = errors.New("claude resume menu left unanswered")
+
+// acceptClaudeResumeDialog answers Claude's old-session resume menu with its
+// "Resume from summary" row (ga-y0sarb). Resuming the full session instead
+// re-reads the whole context against the account's usage limits. The menu
+// cursor uses the same ❯ prefix as the normal input prompt, so this must run
+// before generic prompt detection.
+//
+// Enter is the only key it sends, and only for claudeResumeMenuOnSummary.
+// "Don't ask again" is a row of the same menu and changes the account's
+// settings, so a cursor anywhere else is left alone and reported.
+//
+// lateGrace is how long to keep looking after the pane first looks ready: a
+// resumed session can paint its transcript and prompt a moment before the
+// menu replaces them. Zero returns on the first ready frame.
 func acceptClaudeResumeDialog(
 	ctx context.Context,
 	budget *startupDialogBudget,
 	peek func(lines int) (string, error),
 	sendKeys func(keys ...string) error,
+	lateGrace time.Duration,
 ) error {
+	var (
+		attempts   int
+		unanswered bool
+		readySince time.Time
+	)
 	for budget.live() {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -613,31 +657,111 @@ func acceptClaudeResumeDialog(
 			return err
 		}
 
-		if containsClaudeResumeDialog(content) {
-			budget.observe()
-			if err := sendKeys("Down"); err != nil {
-				return err
+		if resemblesClaudeResumeMenu(content) {
+			unanswered = true
+			if claudeResumeMenuOnSummary(content) {
+				if attempts == maxClaudeResumeConfirmAttempts {
+					break
+				}
+				attempts++
+				budget.observe()
+				if err := sendKeys("Enter"); err != nil {
+					return err
+				}
 			}
-			sleep(ctx, bypassDialogConfirmDelay)
-			return sendKeys("Enter")
+			sleep(ctx, dialogPollInterval)
+			continue
 		}
-
-		if containsPromptIndicator(content) ||
-			containsCodexUpdateDialog(content) ||
-			containsWorkspaceTrustDialog(content) ||
-			containsExternalImportsDialog(content) ||
-			containsMCPTrustDialog(content) ||
-			containsCodexHookReviewDialog(content) ||
-			strings.Contains(content, "Bypass Permissions mode") ||
-			containsCustomAPIKeyDialog(content) ||
-			ContainsRateLimitDialog(content) {
+		if unanswered && attempts > 0 {
+			// The menu is gone after our Enter.
 			budget.observe()
 			return nil
+		}
+		unanswered = false
+
+		if containsPostClaudeResumeStartupDialog(content) {
+			budget.observe()
+			return nil
+		}
+		if containsPromptIndicator(content) {
+			now := dialogClock.Now()
+			if readySince.IsZero() {
+				readySince = now
+				budget.observe()
+			}
+			if now.Sub(readySince) >= lateGrace {
+				return nil
+			}
 		}
 
 		sleep(ctx, dialogPollInterval)
 	}
+	if unanswered {
+		return ErrClaudeResumeUnanswered
+	}
 	return nil
+}
+
+// claudeResumeMenuTailRows is how many trailing non-blank rows
+// resemblesClaudeResumeMenu reads: three options, the footer, and two rows a
+// changed menu might add. A live composer and its status lines are at least
+// that many rows, so a menu quoted in the transcript above them is not read.
+const claudeResumeMenuTailRows = 6
+
+// resemblesClaudeResumeMenu reports whether the bottom of the pane carries
+// both resume choices as menu rows. It is deliberately looser than
+// claudeResumeMenuOnSummary: it only ever withholds keys and reports.
+func resemblesClaudeResumeMenu(content string) bool {
+	summary, full := false, false
+	for _, line := range strings.Split(lastNonBlankLines(content, claudeResumeMenuTailRows), "\n") {
+		_, label := claudeMenuRow(line)
+		summary = summary || strings.HasPrefix(label, "Resume from summary")
+		full = full || strings.HasPrefix(label, "Resume full session as-is")
+	}
+	return summary && full
+}
+
+// claudeResumeMenuOnSummary reports whether the bottom-most block of the pane
+// is exactly Claude's numbered resume menu with the cursor on its first row,
+// "Resume from summary". Rows are compared whole. The accepted variants are
+// ones Claude Code has drawn: 2.1.356 writes "(instant, recommended)", "Don't
+// ask again" and a lower-case footer (captured 2026-12-22, ga-y0sarb), earlier
+// versions "(recommended)", "Don't ask me again" and "Enter to confirm".
+func claudeResumeMenuOnSummary(content string) bool {
+	rows := strings.Split(lastNonBlankLines(content, 4), "\n")
+	if len(rows) != 4 {
+		return false
+	}
+	for i, want := range [][]string{
+		{"1. Resume from summary (instant, recommended)", "1. Resume from summary (recommended)", "1. Resume from summary"},
+		{"2. Resume full session as-is"},
+		{"3. Don't ask again", "3. Don't ask me again"},
+		{"enter to confirm · esc to cancel", "Enter to confirm · Esc to cancel"},
+	} {
+		row := strings.TrimSpace(strings.ReplaceAll(rows[i], "\u00a0", " "))
+		if i == 0 {
+			var onCursor bool
+			if row, onCursor = strings.CutPrefix(row, "❯ "); !onCursor {
+				return false
+			}
+		}
+		if !slices.Contains(want, row) {
+			return false
+		}
+	}
+	return true
+}
+
+// claudeMenuRow splits a menu row into whether the cursor is on it and its
+// label, without the cursor glyph and the option number.
+func claudeMenuRow(line string) (bool, string) {
+	row := strings.TrimSpace(strings.ReplaceAll(line, "\u00a0", " "))
+	row, onCursor := strings.CutPrefix(row, "❯")
+	row = strings.TrimSpace(row)
+	if isNumberedMenuRow(row) {
+		_, row, _ = strings.Cut(row, ".")
+	}
+	return onCursor, strings.TrimSpace(row)
 }
 
 func containsClaudeResumeDialog(content string) bool {
@@ -653,9 +777,9 @@ func acceptClaudeResumeDialogFromStream(
 	sendKeys func(keys ...string) error,
 ) (bool, error) {
 	return acceptDialogFromStream(ctx, timeout, snapshots, sendKeys, streamDialogSpec{
-		match:       containsClaudeResumeDialog,
-		matchKeys:   []string{"Down", "Enter"},
-		matchDelay:  bypassDialogConfirmDelay,
+		match:       claudeResumeMenuOnSummary,
+		matchKeys:   []string{"Enter"},
+		matchDelay:  startupDialogAcceptDelay,
 		ready:       containsPromptIndicator,
 		readyOrNext: containsPostClaudeResumeStartupDialog,
 	})

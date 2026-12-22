@@ -1,0 +1,169 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+// claudeResumeMenuPane is the bottom of a real pane: Claude Code 2.1.356
+// resuming a day-old session that has a saved summary (captured 2026-12-22,
+// ga-y0sarb).
+const claudeResumeMenuPane = `✻ Worked for 27m 7s · done Monday 2:29 PM
+
+────────────────────────────────────────────────────────────
+  This session is 1d old and 350.1k tokens.
+
+  Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.
+
+  ❯ 1. Resume from summary (instant, recommended)
+    2. Resume full session as-is
+    3. Don't ask again
+
+  enter to confirm · esc to cancel
+
+`
+
+// claudeResumeTranscriptPane is a frame a resumed session can paint just
+// before the menu: its transcript over an empty composer.
+const claudeResumeTranscriptPane = "✻ Worked for 27m 7s\n────────────\n❯ \n────────────\n  ⏵⏵ bypass permissions on"
+
+// resumePane plays frames against the stepped clock: before menuAt it shows
+// the transcript, then menu until enters Enter keys have arrived.
+type resumePane struct {
+	clock  *steppedDialogClock
+	start  time.Time
+	menuAt time.Duration
+	menu   string
+	enters int
+	sent   []string
+}
+
+func (p *resumePane) peek(int) (string, error) {
+	if p.clock.Now().Sub(p.start) < p.menuAt || (p.enters > 0 && len(p.sent) >= p.enters) {
+		return claudeResumeTranscriptPane, nil
+	}
+	return p.menu, nil
+}
+
+func (p *resumePane) sendKeys(keys ...string) error {
+	p.sent = append(p.sent, keys...)
+	return nil
+}
+
+func newResumePane(t *testing.T, menu string) *resumePane {
+	t.Helper()
+	clock := useSteppedDialogClock(t)
+	return &resumePane{clock: clock, start: clock.Now(), menu: menu, enters: 1}
+}
+
+func (p *resumePane) accept(opts ...StartupDialogOption) error {
+	return AcceptStartupDialogs(context.Background(), p.peek, p.sendKeys, opts...)
+}
+
+func TestClaudeResumeMenuIsAnsweredWithTheSummary(t *testing.T) {
+	pane := newResumePane(t, claudeResumeMenuPane)
+	if err := pane.accept(); err != nil {
+		t.Fatalf("AcceptStartupDialogs() error = %v", err)
+	}
+	if want := []string{"Enter"}; !reflect.DeepEqual(pane.sent, want) {
+		t.Fatalf("sent keys = %v, want %v", pane.sent, want)
+	}
+}
+
+func TestClaudeResumeMenuEnterIsRepeatedOnlyWhileTheMenuStays(t *testing.T) {
+	pane := newResumePane(t, claudeResumeMenuPane)
+	pane.enters = 2 // the first Enter is dropped
+	if err := pane.accept(); err != nil {
+		t.Fatalf("AcceptStartupDialogs() error = %v", err)
+	}
+	if want := []string{"Enter", "Enter"}; !reflect.DeepEqual(pane.sent, want) {
+		t.Fatalf("sent keys = %v, want %v", pane.sent, want)
+	}
+
+	stuck := newResumePane(t, claudeResumeMenuPane)
+	stuck.enters = 100
+	if err := stuck.accept(); !errors.Is(err, ErrClaudeResumeUnanswered) {
+		t.Fatalf("AcceptStartupDialogs() error = %v, want ErrClaudeResumeUnanswered", err)
+	}
+	if len(stuck.sent) != maxClaudeResumeConfirmAttempts {
+		t.Fatalf("sent keys = %v, want %d Enters", stuck.sent, maxClaudeResumeConfirmAttempts)
+	}
+}
+
+// A resumed start keeps looking after the first prompt-like frame; a start
+// without the grace returns there, and misses the menu.
+func TestClaudeResumeMenuDrawnAfterThePromptIsAnswered(t *testing.T) {
+	late := newResumePane(t, claudeResumeMenuPane)
+	late.menuAt = 900 * time.Millisecond
+	if err := late.accept(WithResumeMenuGrace(ResumeMenuGrace)); err != nil {
+		t.Fatalf("AcceptStartupDialogs() error = %v", err)
+	}
+	if want := []string{"Enter"}; !reflect.DeepEqual(late.sent, want) {
+		t.Fatalf("sent keys = %v, want %v", late.sent, want)
+	}
+
+	fresh := newResumePane(t, claudeResumeMenuPane)
+	fresh.menuAt = 900 * time.Millisecond
+	if err := fresh.accept(); err != nil {
+		t.Fatalf("AcceptStartupDialogs() error = %v", err)
+	}
+	if len(fresh.sent) != 0 {
+		t.Fatalf("sent keys = %v, want none", fresh.sent)
+	}
+}
+
+// No key goes to a menu that is not exactly the known one with the cursor on
+// "Resume from summary", and the start reports it.
+func TestClaudeResumeMenuGetsNoKeyUnlessExact(t *testing.T) {
+	moveCursor := func(row string) string {
+		s := strings.Replace(claudeResumeMenuPane, "❯ 1.", "  1.", 1)
+		return strings.Replace(s, "  "+row, "❯ "+row, 1)
+	}
+	for name, menu := range map[string]string{
+		"cursor on don't ask again":  moveCursor("3. Don't ask again"),
+		"cursor on the full session": moveCursor("2. Resume full session as-is"),
+		"no cursor":                  strings.Replace(claudeResumeMenuPane, "❯ 1.", "  1.", 1),
+		"unknown first row":          strings.Replace(claudeResumeMenuPane, "(instant, recommended)", "and delete the original", 1),
+		"unknown footer":             strings.Replace(claudeResumeMenuPane, "enter to confirm", "enter to delete", 1),
+		"extra option":               strings.Replace(claudeResumeMenuPane, "    3. Don't", "    3. Start over\n    4. Don't", 1),
+		"text under the footer":      strings.TrimRight(claudeResumeMenuPane, "\n") + "\n  Resuming deletes the transcript",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if menu == claudeResumeMenuPane {
+				t.Fatal("the case does not change the menu")
+			}
+			pane := newResumePane(t, menu)
+			pane.enters = 100
+			if err := pane.accept(); !errors.Is(err, ErrClaudeResumeUnanswered) {
+				t.Errorf("AcceptStartupDialogs() error = %v, want ErrClaudeResumeUnanswered", err)
+			}
+			if len(pane.sent) != 0 {
+				t.Errorf("sent keys = %v, want none", pane.sent)
+			}
+		})
+	}
+}
+
+// Screens that are not the resume menu get no key and no report.
+func TestClaudeResumeMenuLookalikesGetNoKey(t *testing.T) {
+	for name, content := range map[string]string{
+		"permission prompt": "Bash command\n\n  rm -rf build\n\nDo you want to proceed?\n❯ 1. Yes\n  2. Yes, and don't ask again for rm commands\n  3. No\n\nEsc to cancel · Tab to amend",
+		"menu quoted above a live composer": strings.TrimRight(claudeResumeMenuPane, "\n") +
+			"\n────────────\n❯ \n────────────\n  user@mac ~/repo (main)\n  [seat] Opus 5.6\n  -- INSERT -- ⏵⏵ bypass permissions on",
+	} {
+		t.Run(name, func(t *testing.T) {
+			pane := newResumePane(t, content)
+			pane.enters = 100
+			if err := pane.accept(WithResumeMenuGrace(ResumeMenuGrace)); err != nil {
+				t.Errorf("AcceptStartupDialogs() error = %v", err)
+			}
+			if len(pane.sent) != 0 {
+				t.Errorf("sent keys = %v, want none", pane.sent)
+			}
+		})
+	}
+}
