@@ -2246,7 +2246,7 @@ func startIsolatedSupervisor(t *testing.T, env []string, gcHome string) {
 		select {
 		case err := <-done:
 			_ = logFile.Close()
-			logData, _ := os.ReadFile(logPath)
+			logData, _ := readFileTail(logPath, 16<<10)
 			if err == nil {
 				t.Fatalf("isolated supervisor exited early:\n%s", string(logData))
 			}
@@ -2259,7 +2259,7 @@ func startIsolatedSupervisor(t *testing.T, env []string, gcHome string) {
 	cancel()
 	waitForIntegrationSupervisorDone(cmd, done, integrationSupervisorWaitDelay)
 	_ = logFile.Close()
-	logData, _ := os.ReadFile(logPath)
+	logData, _ := readFileTail(logPath, 16<<10)
 	t.Fatalf("isolated supervisor did not become ready:\n%s", string(logData))
 }
 
