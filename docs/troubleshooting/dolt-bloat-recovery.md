@@ -372,12 +372,11 @@ compact: db=<database> REFUSING flatten: gc-compact-base=<hash> is not an ancest
   run `touch <cityPath>/.beads/dolt/<database>/.compact-full-history` before
   deleting the tag. The next run then sets the tag at root.
 
-A database adopted from **another** Gas City city whose compactor already
-flattened it has a flatten commit right after root. Compact treats that
-history as its own and squashes it on the next flatten. That history is
-limited to what the source city's compactor would have squashed anyway. To
-keep it, create the tag at HEAD before the first compact run:
-`CALL DOLT_TAG('gc-compact-base', 'HEAD')`.
+A database adopted from **another** Gas City city is treated the same way. If
+it arrives with that city's `gc-compact-base` tag, as a copy made with
+`dolt backup` does, compact keeps using the tag. If it arrives without the
+tag, compact sets it at HEAD and keeps the history as it came, even when that
+city's compactor had flattened it before.
 
 ## Expected Outcome
 

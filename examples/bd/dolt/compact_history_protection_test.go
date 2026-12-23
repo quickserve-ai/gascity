@@ -215,7 +215,7 @@ func TestCompactScriptWatermarkUsesRefHeadNotDateOrder(t *testing.T) {
 
 // Several parentless commits reachable from HEAD (unrelated histories merged)
 // mean no single root can be trusted: first sight stamps HEAD even when the
-// flatten fingerprint or the .compact-full-history marker would pick root.
+// .compact-full-history marker would pick root.
 func TestCompactScriptWatermarkMultipleRootsStampsHead(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
 	setCompactWatermark(t, fixture, "")

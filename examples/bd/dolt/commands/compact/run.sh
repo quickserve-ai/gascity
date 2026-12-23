@@ -68,10 +68,9 @@
 #     deferred push; a pending-push marker is held for operator review.
 #   * Provenance watermark: the Dolt tag gc-compact-base, stamped the first time
 #     the compactor sees a database (never under --dry-run). It goes on the root
-#     commit when root's child is a "compaction: flatten history" commit (a
-#     database this compactor already manages) or when the operator created
-#     <data_dir>/<db>/.compact-full-history; otherwise on HEAD, so adopted or
-#     pre-existing history is frozen. The flatten soft-resets to the tag, and
+#     commit when the operator created <data_dir>/<db>/.compact-full-history;
+#     otherwise on HEAD, so adopted or pre-existing history is frozen, whatever
+#     its commit messages say. The flatten soft-resets to the tag, and
 #     the threshold counts commits since the tag. A tag that is not an ancestor
 #     of HEAD (rollback/restore to before the watermark) refuses the flatten
 #     until an operator re-stamps or deletes it.
@@ -4271,11 +4270,10 @@ flatten_database() {
   reset_err_tmp=$(mktemp)
   reset_out_tmp=$(mktemp)
   # One run token names both of our commits: K's message is the checkpoint
-  # message, F's is the flatten message with the token in parentheses (the
-  # owned-history probe matches both forms). The sequence proof requires the
-  # reflog entries it takes as K and F to carry exactly these messages, so a
-  # hash from any other statement cannot stand in for either (GPT-6.2 Astra
-  # round 3 on #411).
+  # message, F's is the flatten message with the token in parentheses. The
+  # sequence proof requires the reflog entries it takes as K and F to carry
+  # exactly these messages, so a hash from any other statement cannot stand in
+  # for either (GPT-6.2 Astra round 3 on #411).
   compact_run_token="$db $$.$(date +%s)"
   compact_checkpoint_message="compaction: checkpoint $compact_run_token"
   compact_flatten_run_message="$compact_flatten_message ($compact_run_token)"

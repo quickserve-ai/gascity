@@ -307,29 +307,6 @@ func TestCompactHistoryRealDoltAdoptedNoRemoteSquashesOnlyNewCommits(t *testing.
 	}
 }
 
-// A database this compactor already flattened (root's child is a flatten
-// commit) keeps full flattening after the upgrade.
-func TestCompactHistoryRealDoltPreviouslyCompactedDatabaseStillFullyFlattens(t *testing.T) {
-	c := newHistoryProtectionCity(t)
-	seedTeamHistory(t, c.dolt, c.dbDir(), 0)
-	c.start()
-	root := c.rootCommit()
-	c.addCommits(1, 5)
-	c.sql(fmt.Sprintf("CALL DOLT_RESET('--soft', '%s'); CALL DOLT_COMMIT('-Am', 'compaction: flatten history');", root))
-	c.addCommits(100, historyProtectionThreshold+10)
-
-	out := c.compact()
-	if !strings.Contains(out, "set gc-compact-base="+root+": history already flattened by this compactor") {
-		t.Fatalf("previously compacted database was not stamped at root:\n%s", out)
-	}
-	if got := c.commits(); got != 2 {
-		t.Fatalf("commits = %d, want 2 (root + flatten)", got)
-	}
-	if rows := c.cell("SELECT COUNT(*) FROM beads"); rows != "35" {
-		t.Fatalf("rows = %s, want 35", rows)
-	}
-}
-
 // Operator opt-in: .compact-full-history before first sight stamps root.
 func TestCompactHistoryRealDoltFullHistoryMarkerStampsRoot(t *testing.T) {
 	c := newHistoryProtectionCity(t)
@@ -465,11 +442,15 @@ func TestCompactHistoryRealDoltPastDatedCommitDoesNotHideRoot(t *testing.T) {
 
 // Only the tag proves ownership. A root child whose message is exactly what
 // this compactor writes is anyone's to forge, so without the tag the history
-// is stamped at HEAD and kept, commit for commit.
+// is stamped at HEAD and kept, commit for commit. The near misses were never
+// proof either and must not become one.
 func TestCompactHistoryRealDoltFlattenMessageWithoutTheTagProvesNothing(t *testing.T) {
 	for _, message := range []string{
 		"compaction: flatten history",
 		"compaction: flatten history (beads 4242.1797766764)",
+		"compaction: flatten history (manual import)",
+		"compaction: flatten history (audit_log 4242.1797766764)",
+		"COMPACTION: FLATTEN HISTORY",
 	} {
 		t.Run(message, func(t *testing.T) {
 			c := newHistoryProtectionCity(t)
