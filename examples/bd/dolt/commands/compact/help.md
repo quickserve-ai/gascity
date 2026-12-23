@@ -29,13 +29,12 @@ Compact only rewrites history that this city grew.
 - **The `gc-compact-base` tag marks where compactable history starts.** Compact
   creates this Dolt tag the first time it sees a database, at any commit count.
   `--dry-run` never creates it.
-  - The tag goes on the root commit when the commit after root is a
-    `compaction: flatten history` commit, meaning compact already manages the
-    database. It also goes on root when
+  - The tag goes on the root commit when
     `<data_dir>/<db>/.compact-full-history` exists.
   - Otherwise the tag goes on HEAD. Adopted, imported, or pre-existing history
-    is then kept as it is.
-  - The tag also goes on HEAD, overriding both rules above, when more than one
+    is then kept as it is, also when a commit in it reads
+    `compaction: flatten history`: a message does not prove who wrote it.
+  - The tag also goes on HEAD, overriding the root rule above, when more than one
     parentless commit is reachable from HEAD (unrelated histories merged).
   - A flatten squashes only the commits after the tag, and the threshold
     counts only those commits.
@@ -43,8 +42,7 @@ Compact only rewrites history that this city grew.
     restore to an earlier point), compact refuses the flatten and fails with
     instructions. Delete the tag with `CALL DOLT_TAG('-d', 'gc-compact-base')`
     and the next run sets it again by the same first-sight rule: at HEAD, or
-    at root when the commit after root is a flatten commit or
-    `.compact-full-history` exists. Create that marker before deleting the tag
+    at root when `.compact-full-history` exists. Create that marker before deleting the tag
     only if this city grew the whole history.
 
 ## Flags

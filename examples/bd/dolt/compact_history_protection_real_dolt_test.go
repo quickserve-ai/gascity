@@ -307,29 +307,6 @@ func TestCompactHistoryRealDoltAdoptedNoRemoteSquashesOnlyNewCommits(t *testing.
 	}
 }
 
-// A database this compactor already flattened (root's child is a flatten
-// commit) keeps full flattening after the upgrade.
-func TestCompactHistoryRealDoltPreviouslyCompactedDatabaseStillFullyFlattens(t *testing.T) {
-	c := newHistoryProtectionCity(t)
-	seedTeamHistory(t, c.dolt, c.dbDir(), 0)
-	c.start()
-	root := c.rootCommit()
-	c.addCommits(1, 5)
-	c.sql(fmt.Sprintf("CALL DOLT_RESET('--soft', '%s'); CALL DOLT_COMMIT('-Am', 'compaction: flatten history');", root))
-	c.addCommits(100, historyProtectionThreshold+10)
-
-	out := c.compact()
-	if !strings.Contains(out, "set gc-compact-base="+root+": history already flattened by this compactor") {
-		t.Fatalf("previously compacted database was not stamped at root:\n%s", out)
-	}
-	if got := c.commits(); got != 2 {
-		t.Fatalf("commits = %d, want 2 (root + flatten)", got)
-	}
-	if rows := c.cell("SELECT COUNT(*) FROM beads"); rows != "35" {
-		t.Fatalf("rows = %s, want 35", rows)
-	}
-}
-
 // Operator opt-in: .compact-full-history before first sight stamps root.
 func TestCompactHistoryRealDoltFullHistoryMarkerStampsRoot(t *testing.T) {
 	c := newHistoryProtectionCity(t)
@@ -437,22 +414,23 @@ func TestCompactHistoryRealDoltClockSkewedAdoptedHistoryStampsRealHead(t *testin
 	}
 }
 
-// A past-dated commit after a previous flatten must not be mistaken for root:
-// the compactor-owned fingerprint (root's child is a flatten commit) is found
-// by ancestry, so the database keeps full flattening.
+// A past-dated commit must not be mistaken for root: the root is found by
+// ancestry, so an opted-in database is stamped at the real root.
 func TestCompactHistoryRealDoltPastDatedCommitDoesNotHideRoot(t *testing.T) {
 	c := newHistoryProtectionCity(t)
 	seedTeamHistory(t, c.dolt, c.dbDir(), 0)
 	c.start()
 	root := c.rootCommit()
 	c.addCommits(1, 5)
-	c.sql(fmt.Sprintf("CALL DOLT_RESET('--soft', '%s'); CALL DOLT_COMMIT('-Am', 'compaction: flatten history');", root))
 	c.sql("INSERT INTO beads VALUES (99, 'skewed'); CALL DOLT_COMMIT('-Am', 'skewed city commit', '--date', '1999-01-01T00:00:00');")
 	c.addCommits(100, historyProtectionThreshold+10)
+	if err := os.WriteFile(filepath.Join(c.dbDir(), ".compact-full-history"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	out := c.compact()
-	if !strings.Contains(out, "set gc-compact-base="+root+": history already flattened by this compactor") {
-		t.Fatalf("previously compacted database was not stamped at the real root %s:\n%s", root, out)
+	if !strings.Contains(out, "set gc-compact-base="+root+": operator opt-in") {
+		t.Fatalf("the database was not stamped at the real root %s:\n%s", root, out)
 	}
 	if got := c.commits(); got != 2 {
 		t.Fatalf("commits = %d, want 2 (root + flatten)", got)
@@ -462,45 +440,69 @@ func TestCompactHistoryRealDoltPastDatedCommitDoesNotHideRoot(t *testing.T) {
 	}
 }
 
-// Only a message this compactor could have generated for THIS database marks
-// history as already flattened: the legacy exact message, or "(<this db>
-// <pid>.<epoch>)" with positive pid and epoch. A hand-written root child, one
-// naming another database, or an impossible token does not, and its history
-// stays protected (GPT-6.2 Astra rounds 4-6 on #411).
-func TestCompactHistoryRealDoltOnlyGeneratedFlattenMessagesMarkOwnedHistory(t *testing.T) {
-	for _, tc := range []struct {
-		message string
-		owned   bool
-	}{
-		{"compaction: flatten history (manual import", false},
-		{"compaction: flatten history (manual import)", false},
-		{"compaction: flatten history (-audit 12.34)", false},
-		{"Compaction: Flatten History (beads 4242.1797766764)", false},
-		{"COMPACTION: FLATTEN HISTORY", false},
-		{"compaction: flatten history (beads 0.34)", false},
-		{"compaction: flatten history (mysql 12.34)", false},
-		{"compaction: flatten history (audit_log 12.34)", false},
-		{"compaction: flatten history (beads 18446744073709551616.1797766764)", false},
-		{"compaction: flatten history (beads 4242.34)", false},
-		{"compaction: flatten history (beads 4242.1797766764)", true},
+// Only the tag proves ownership. A root child whose message is exactly what
+// this compactor writes is anyone's to forge, so without the tag the history
+// is stamped at HEAD and kept, commit for commit. The near misses were never
+// proof either and must not become one.
+func TestCompactHistoryRealDoltFlattenMessageWithoutTheTagProvesNothing(t *testing.T) {
+	for _, message := range []string{
+		"compaction: flatten history",
+		"compaction: flatten history (beads 4242.1797766764)",
+		"compaction: flatten history (manual import)",
+		"compaction: flatten history (audit_log 4242.1797766764)",
+		"COMPACTION: FLATTEN HISTORY",
 	} {
-		t.Run(tc.message, func(t *testing.T) {
+		t.Run(message, func(t *testing.T) {
 			c := newHistoryProtectionCity(t)
 			seedTeamHistory(t, c.dolt, c.dbDir(), 0)
 			c.start()
 			root := c.rootCommit()
 			c.addCommits(1, 5)
-			c.sql(fmt.Sprintf("CALL DOLT_RESET('--soft', '%s'); CALL DOLT_COMMIT('-Am', '%s');", root, tc.message))
+			c.sql(fmt.Sprintf("CALL DOLT_RESET('--soft', '%s'); CALL DOLT_COMMIT('-Am', '%s');", root, message))
 			c.addCommits(100, historyProtectionThreshold+10)
+			head, commits := c.head(), c.commits()
+
 			out := c.compact()
-			stampedRoot := strings.Contains(out, "set gc-compact-base="+root+": history already flattened by this compactor")
-			if stampedRoot != tc.owned {
-				t.Fatalf("root child %q: stamped at root = %v, want %v\n%s", tc.message, stampedRoot, tc.owned, out)
+			if tag := c.tag(); tag != head {
+				t.Fatalf("gc-compact-base = %q, want HEAD %s (root is %s)\n%s", tag, head, root, out)
 			}
-			if !tc.owned && c.tag() == root {
-				t.Fatalf("root child %q: the watermark is at root; its history is not protected\n%s", tc.message, out)
+			if c.head() != head || c.commits() != commits {
+				t.Fatalf("history without the tag was changed: head=%s commits=%d, want %s and %d\n%s", c.head(), c.commits(), head, commits, out)
 			}
 		})
+	}
+}
+
+// The other side: a database this compactor flattened from root carries the
+// tag, and keeps being flattened from root with nothing else to say so. Once
+// the tag is gone the same history is kept.
+func TestCompactHistoryRealDoltTaggedDatabaseKeepsCompactingFromRoot(t *testing.T) {
+	c := newHistoryProtectionCity(t)
+	seedTeamHistory(t, c.dolt, c.dbDir(), 0)
+	c.start()
+	root := c.rootCommit()
+	optIn := filepath.Join(c.dbDir(), ".compact-full-history")
+	if err := os.WriteFile(optIn, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c.addCommits(1, historyProtectionThreshold+5)
+	if out := c.compact(); c.tag() != root || c.commits() != 2 {
+		t.Fatalf("first run: tag=%q commits=%d, want root %s and 2\n%s", c.tag(), c.commits(), root, out)
+	}
+	if err := os.Remove(optIn); err != nil {
+		t.Fatal(err)
+	}
+
+	c.addCommits(100, historyProtectionThreshold+5)
+	if out := c.compact(); c.tag() != root || c.commits() != 2 {
+		t.Fatalf("tagged run: tag=%q commits=%d, want root %s and 2\n%s", c.tag(), c.commits(), root, out)
+	}
+
+	c.sql("CALL DOLT_TAG('-d', 'gc-compact-base')")
+	c.addCommits(200, historyProtectionThreshold+5)
+	head, commits := c.head(), c.commits()
+	if out := c.compact(); c.tag() != head || c.commits() != commits {
+		t.Fatalf("untagged run: tag=%q commits=%d, want HEAD %s and %d\n%s", c.tag(), c.commits(), head, commits, out)
 	}
 }
 

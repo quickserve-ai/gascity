@@ -68,10 +68,9 @@
 #     deferred push; a pending-push marker is held for operator review.
 #   * Provenance watermark: the Dolt tag gc-compact-base, stamped the first time
 #     the compactor sees a database (never under --dry-run). It goes on the root
-#     commit when root's child is a "compaction: flatten history" commit (a
-#     database this compactor already manages) or when the operator created
-#     <data_dir>/<db>/.compact-full-history; otherwise on HEAD, so adopted or
-#     pre-existing history is frozen. The flatten soft-resets to the tag, and
+#     commit when the operator created <data_dir>/<db>/.compact-full-history;
+#     otherwise on HEAD, so adopted or pre-existing history is frozen, whatever
+#     its commit messages say. The flatten soft-resets to the tag, and
 #     the threshold counts commits since the tag. A tag that is not an ancestor
 #     of HEAD (rollback/restore to before the watermark) refuses the flatten
 #     until an operator re-stamps or deletes it.
@@ -3495,24 +3494,6 @@ compact_base_tag_hash() {
     "SELECT tag_hash FROM dolt_tags WHERE tag_name = '$compact_base_tag'"
 }
 
-# history_is_compactor_owned prints a non-zero count when root's child on the
-# current branch is a compactor flatten commit — the fingerprint of a database
-# this compactor has already flattened from root. Only messages this compactor
-# generates count: the legacy exact message, or the message with the run token
-# this compactor would have written for THIS database, "(<db> <pid>.<epoch>)"
-# with <db> this database's own (already validated) name, a pid of 1 to 7
-# digits (no system here gives a longer one) and a 10-digit epoch (this
-# compactor's own runs, 2001 to 2286), neither with a leading zero; a hand-written message that merely starts the same way,
-# or names another database, does not. Both comparisons use a binary
-# collation, so a case-insensitive default cannot widen them (GPT-6.2 Astra
-# rounds 4-6 on #411).
-history_is_compactor_owned() {
-  db="$1"
-  owned_root="$2"
-  query_single_cell "$db" "flatten provenance probe failed" \
-    "SELECT COUNT(*) FROM dolt_log l JOIN dolt_commit_ancestors a ON a.commit_hash = l.commit_hash WHERE a.parent_hash = '$owned_root' AND (l.message COLLATE utf8mb4_0900_bin = '$compact_flatten_message' OR l.message COLLATE utf8mb4_0900_bin REGEXP '^$compact_flatten_message [(]$db [1-9][0-9]{0,6}[.][1-9][0-9]{9}[)]\$')"
-}
-
 # commits_since_base counts commits reachable from HEAD but not from base
 # (bounded like commit_count).
 commits_since_base() {
@@ -3530,6 +3511,9 @@ compact_full_history_marker() {
 #   Sets compact_base to the commit the flatten may soft-reset to. Stamps the
 #   watermark on first sight (a dry run only reports what it would stamp).
 #   Refuses (returns 1) when the existing watermark is not an ancestor of HEAD.
+#   Only the tag proves that this compactor manages a database's old history.
+#   A commit message never does: anyone who can commit can write one, so a root
+#   child that reads like a flatten commit is protected like any other history.
 resolve_compact_base() {
   db="$1"
   base_root="$2"
@@ -3547,7 +3531,7 @@ resolve_compact_base() {
     if [ "$base_in_log" != "1" ]; then
       base_head=$(head_commit "$db" || true)
       base_delete_sql="CALL DOLT_TAG('-d', '$compact_base_tag')"
-      printf 'compact: db=%s REFUSING flatten: %s=%s is not an ancestor of HEAD=%s — the history was rolled back or restored to before the watermark, or the tag was moved; nothing was changed. Operator action: run %s in database %s and the next run re-stamps the tag by the first-sight rule — at HEAD, protecting the current history as-is, unless the child of root is a compactor flatten commit or %s exists, in which case at root (touch that marker first only if this history was grown entirely by this city) (see docs/troubleshooting/dolt-bloat-recovery.md "History protection")\n' \
+      printf 'compact: db=%s REFUSING flatten: %s=%s is not an ancestor of HEAD=%s — the history was rolled back or restored to before the watermark, or the tag was moved; nothing was changed. Operator action: run %s in database %s and the next run re-stamps the tag by the first-sight rule — at HEAD, protecting the current history as-is, unless %s exists, in which case at root (touch that marker first only if this history was grown entirely by this city) (see docs/troubleshooting/dolt-bloat-recovery.md "History protection")\n' \
         "$db" "$compact_base_tag" "$base_tag" "${base_head:-<unknown>}" "$base_delete_sql" "$db" "$(compact_full_history_marker "$db")" >&2
       return 1
     fi
@@ -3563,17 +3547,6 @@ resolve_compact_base() {
       return 1
       ;;
   esac
-  base_owned=0
-  if [ "$base_roots" -le 1 ]; then
-    base_owned=$(history_is_compactor_owned "$db" "$base_root") || return 1
-  fi
-  case "$base_owned" in
-    ''|*[!0-9]*)
-      printf 'compact: db=%s flatten provenance probe returned invalid value=%s — fail\n' \
-        "$db" "$base_owned" >&2
-      return 1
-      ;;
-  esac
   if [ "$base_roots" -gt 1 ]; then
     if ! compact_base=$(head_commit "$db"); then
       return 1
@@ -3583,9 +3556,6 @@ resolve_compact_base() {
       return 1
     fi
     base_why="$base_roots parentless commits reachable from HEAD (unrelated histories merged) — no single root is trusted, so the whole current history is protected; only later commits will be flattened"
-  elif [ "$base_owned" -gt 0 ]; then
-    compact_base="$base_root"
-    base_why="history already flattened by this compactor"
   elif [ -f "$(compact_full_history_marker "$db")" ]; then
     compact_base="$base_root"
     base_why="operator opt-in $(compact_full_history_marker "$db")"
@@ -3597,7 +3567,7 @@ resolve_compact_base() {
       printf 'compact: db=%s HEAD commit probe returned empty value — fail\n' "$db" >&2
       return 1
     fi
-    base_why="history not grown by this compactor (adopted, imported, or pre-existing) is protected; only later commits will be flattened"
+    base_why="history not proven grown by this compactor is protected; only later commits will be flattened"
   fi
   if [ -n "$dry_run" ]; then
     printf 'compact: db=%s would set %s=%s: %s — dry-run\n' \
@@ -4300,11 +4270,10 @@ flatten_database() {
   reset_err_tmp=$(mktemp)
   reset_out_tmp=$(mktemp)
   # One run token names both of our commits: K's message is the checkpoint
-  # message, F's is the flatten message with the token in parentheses (the
-  # owned-history probe matches both forms). The sequence proof requires the
-  # reflog entries it takes as K and F to carry exactly these messages, so a
-  # hash from any other statement cannot stand in for either (GPT-6.2 Astra
-  # round 3 on #411).
+  # message, F's is the flatten message with the token in parentheses. The
+  # sequence proof requires the reflog entries it takes as K and F to carry
+  # exactly these messages, so a hash from any other statement cannot stand in
+  # for either (GPT-6.2 Astra round 3 on #411).
   compact_run_token="$db $$.$(date +%s)"
   compact_checkpoint_message="compaction: checkpoint $compact_run_token"
   compact_flatten_run_message="$compact_flatten_message ($compact_run_token)"
