@@ -107,20 +107,26 @@ func TestCompactScriptSharedHistoryGuardSkipsFlattenAndPush(t *testing.T) {
 	}
 }
 
-// A pending-GC marker from an earlier flatten still gets its local full GC;
-// the deferred push is dropped, not replayed and not re-recorded.
+// A flatten deferred before the guard applied still gets its local full GC, but
+// only once the flatten is proven again from its marker; the deferred push is
+// dropped, not replayed and not re-recorded.
 func TestCompactScriptSharedHistoryGuardRetriesPendingGCLocally(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
-	marker := writeCompactStateMarker(t, fixture, "compact-pending-gc",
-		"reason=writer race during flatten deferred full GC\nremote=origin\nexpected_remote_head=headcommit0000000000000000000000\nexpected_remote_head_verified=1\ncompacted_from_head=headcommit0000000000000000000000\n")
+	out, err := fixture.run(t, "remote_writer_after_checkpoint", "GC_DOLT_COMPACT_ALLOW_FEDERATED=1", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	assertCompactDeferred(t, fixture, out, err, compactAddedOnlyDeferMessage, "content_added_only")
+	marker := compactStateMarkerPath(fixture, "compact-pending-gc")
+	setCompactWatermark(t, fixture, "")
+	if err := os.WriteFile(fixture.doltLog, nil, 0o644); err != nil {
+		t.Fatalf("reset dolt log: %v", err)
+	}
 
-	out, err := fixture.run(t, "remote_success", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	out, err = fixture.run(t, "remote_writer_after_checkpoint", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
 	if err != nil {
 		t.Fatalf("pending-GC retry must succeed locally: %v\n%s", err, out)
 	}
 	log := readCompactDoltLog(t, fixture)
-	if !strings.Contains(log, "CALL DOLT_GC('--full')") {
-		t.Fatalf("pending-GC retry did not run DOLT_GC --full:\n%s", log)
+	if !strings.Contains(out, "pending-GC retry re-proven") || !strings.Contains(log, "CALL DOLT_GC('--full')") {
+		t.Fatalf("pending-GC retry must prove the flatten again and run DOLT_GC --full:\n%s\n%s", out, log)
 	}
 	for _, forbidden := range []string{"DOLT_PUSH", "DOLT_FETCH", "DOLT_RESET"} {
 		if strings.Contains(log, forbidden) {
@@ -133,12 +139,85 @@ func TestCompactScriptSharedHistoryGuardRetriesPendingGCLocally(t *testing.T) {
 	if _, err := os.Stat(compactStateMarkerPath(fixture, "compact-pending-push")); !os.IsNotExist(err) {
 		t.Fatalf("guarded pending-GC retry must not record a pending push: %v", err)
 	}
-	if !strings.Contains(out, "compacted_from_head=headcommit0000000000000000000000 remote=origin — pre-flatten HEAD recorded before full GC") {
+	if !strings.Contains(out, "compacted_from_head="+compactFakeWriterCommit+" remote=origin — pre-flatten HEAD recorded before full GC") {
 		t.Fatalf("pre-flatten HEAD from the marker must be logged before the full GC:\n%s", out)
 	}
 	if !strings.Contains(out, "deferred push dropped by shared-history guard") ||
 		!strings.Contains(out, "remote=origin still holds the full shared history") {
 		t.Fatalf("dropped push must be reported with operator guidance:\n%s", out)
+	}
+}
+
+// Under the guard too, a pending-GC marker with no recorded proof is refused
+// and quarantined: no full GC on the marker's word (ga-xluyfg.3.1).
+func TestCompactScriptSharedHistoryGuardQuarantinesLegacyPendingGC(t *testing.T) {
+	fixture := newCompactScriptFixture(t)
+	marker := writeCompactStateMarker(t, fixture, "compact-pending-gc",
+		"reason=writer race during flatten deferred full GC\nremote=origin\nexpected_remote_head=headcommit0000000000000000000000\nexpected_remote_head_verified=1\ncompacted_from_head=headcommit0000000000000000000000\n")
+
+	out, err := fixture.run(t, "remote_success", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	if err == nil {
+		t.Fatalf("a pending-GC marker with no recorded proof must not succeed:\n%s", out)
+	}
+	if log := readCompactDoltLog(t, fixture); strings.Contains(log, "DOLT_GC") || strings.Contains(log, "DOLT_TAG") {
+		t.Fatalf("no GC and no tag change may follow a refused retry:\n%s", log)
+	}
+	quarantine := compactStateMarkerPath(fixture, "compact-quarantine")
+	if got := compactMarkerValue(t, quarantine, "reason"); got != "pending-GC retry not re-proven" {
+		t.Fatalf("quarantine reason = %q", got)
+	}
+	if got := compactMarkerValue(t, quarantine, "flatten_retry_check"); !strings.Contains(got, "no marker_version") {
+		t.Fatalf("flatten_retry_check = %q", got)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("the quarantine marker should have replaced the pending-GC marker: %v", err)
+	}
+}
+
+// The checkpoint pin sits after K's marker (a result between a commit and its
+// marker unbinds the hash) and before the reset (a call that cannot make it
+// flattens nothing).
+func TestCompactScriptPinsBetweenTheCheckpointMarkerAndTheReset(t *testing.T) {
+	fixture := newCompactScriptFixture(t)
+	out, err := fixture.run(t, "success", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	if err != nil || !strings.Contains(out, "sequence=[proven] content=[certified]") {
+		t.Fatalf("want a certified flatten (err=%v):\n%s", err, out)
+	}
+	log := readCompactDoltLog(t, fixture)
+	marker := strings.Index(log, "SELECT 'checkpoint' AS gc_compact_step")
+	pin := strings.Index(log, "CALL DOLT_TAG('-m', 'gc dolt compact incident pin")
+	reset := strings.Index(log, "CALL DOLT_RESET('--soft'")
+	drop := strings.Index(log, "CALL DOLT_TAG('-d', 'gc-compact-pin-")
+	gc := strings.Index(log, "CALL DOLT_GC('--full')")
+	if marker < 0 || pin < marker || reset < pin || drop < reset || gc < drop {
+		t.Fatalf("want checkpoint marker < pin < reset < pin removal < full GC, got %d %d %d %d %d:\n%s", marker, pin, reset, drop, gc, log)
+	}
+}
+
+// Full GC never runs while the run cannot show that its pins are gone.
+func TestCompactScriptPinThatCannotBeRemovedHoldsFullGC(t *testing.T) {
+	for _, mode := range []string{"pin_drop_failure", "pin_read_failure"} {
+		t.Run(mode, func(t *testing.T) {
+			fixture := newCompactScriptFixture(t)
+			out, err := fixture.run(t, mode, "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+			if err == nil || !strings.Contains(out, "decision=certified") || !strings.Contains(out, "the incident pin could not be removed") {
+				t.Fatalf("want a certified flatten whose full GC is held (err=%v):\n%s", err, out)
+			}
+			if log := readCompactDoltLog(t, fixture); strings.Contains(log, "DOLT_GC") {
+				t.Fatalf("full GC ran with a pin that may still stand:\n%s", log)
+			}
+			marker := compactStateMarkerPath(fixture, "compact-pending-gc")
+			if got := compactMarkerValue(t, marker, "reason"); got != "flatten certified; its full GC has not finished" {
+				t.Fatalf("pending-GC reason = %q", got)
+			}
+			out, err = fixture.run(t, mode, "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+			if err == nil || !strings.Contains(out, "the pending-GC marker stays") {
+				t.Fatalf("the retry must be held too (err=%v):\n%s", err, out)
+			}
+			if _, err := os.Stat(marker); err != nil {
+				t.Fatalf("the pending-GC marker must stay: %v", err)
+			}
+		})
 	}
 }
 
@@ -385,8 +464,10 @@ func TestCompactScriptWatermarkFlattensOnlyCommitsSinceBase(t *testing.T) {
 	if !strings.Contains(log, "CALL DOLT_RESET('--soft', 'basecommit0000000000000000000000')") || strings.Contains(log, "'rootcommit0000000000000000000000')") {
 		t.Fatalf("flatten must soft-reset to the watermark:\n%s", log)
 	}
-	if strings.Contains(log, "DOLT_TAG") {
-		t.Fatalf("existing watermark must not be re-stamped:\n%s", log)
+	for _, line := range strings.Split(log, "\n") {
+		if strings.Contains(line, "DOLT_TAG(") && strings.Contains(line, "'gc-compact-base'") {
+			t.Fatalf("existing watermark must not be re-stamped:\n%s", log)
+		}
 	}
 	if !strings.Contains(out, "commits_since_base=600 base=basecommit0000000000000000000000 tables=") {
 		t.Fatalf("flatten output must name the base:\n%s", out)
@@ -481,5 +562,111 @@ func TestCompactScriptWatermarkStampsBelowThreshold(t *testing.T) {
 	}
 	if got := compactWatermark(t, fixture); got != "headcommit0000000000000000000000" {
 		t.Fatalf("gc-compact-base = %q, want headcommit0000000000000000000000\n%s", got, out)
+	}
+}
+
+// A retry finishes like a first attempt: the backup remotes are pushed too.
+func TestCompactScriptPendingGCRetryReconcilesTheBackupRemote(t *testing.T) {
+	fixture := newCompactScriptFixture(t)
+	if out, err := fixture.run(t, "remote_gc_failure_once", "GC_DOLT_COMPACT_ALLOW_FEDERATED=1", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500"); err == nil {
+		t.Fatalf("the first run should leave a pending-GC marker:\n%s", out)
+	}
+	out, err := fixture.run(t, "backup_remote_reconcile", "GC_DOLT_COMPACT_ALLOW_FEDERATED=1", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	if err != nil || !strings.Contains(out, "pending_gc=present") {
+		t.Fatalf("the retry should finish (err=%v):\n%s", err, out)
+	}
+	logData, err := os.ReadFile(fixture.doltLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, remote := range []string{"origin", "backup"} {
+		if want := "DOLT_PUSH('--force', '--set-upstream', '" + remote + "', 'main')"; !strings.Contains(string(logData), want) {
+			t.Fatalf("the retry did not push %s:\n%s", remote, out)
+		}
+	}
+}
+
+// A pending-GC marker that cannot be removed fails the run: the next one would
+// run full GC again.
+func TestCompactScriptPendingGCMarkerThatCannotBeRemovedFailsTheRun(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write to any directory")
+	}
+	fixture := newCompactScriptFixture(t)
+	marker := compactStateMarkerPath(fixture, "compact-pending-gc")
+	dir := filepath.Dir(marker)
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	out, err := fixture.run(t, "success", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500", "GC_TEST_LOCK_DIR_AT_GC="+dir)
+	if err == nil || !strings.Contains(out, "unable to remove marker") {
+		t.Fatalf("want a failed run that names the marker (err=%v):\n%s", err, out)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("the marker went, so this proves nothing: %v", err)
+	}
+}
+
+// An empty pending-GC marker was read: it holds no evidence and is quarantined.
+func TestCompactScriptEmptyPendingGCMarkerIsQuarantined(t *testing.T) {
+	fixture := newCompactScriptFixture(t)
+	writeCompactStateMarker(t, fixture, "compact-pending-gc", "")
+	out, err := fixture.run(t, "below_threshold")
+	if err == nil {
+		t.Fatalf("an empty marker must fail the run:\n%s", out)
+	}
+	if _, err := os.Stat(compactStateMarkerPath(fixture, "compact-quarantine")); err != nil {
+		t.Fatalf("no quarantine for an empty pending-GC marker: %v\n%s", err, out)
+	}
+	if logData, _ := os.ReadFile(fixture.doltLog); strings.Contains(string(logData), "DOLT_GC") {
+		t.Fatalf("full GC ran on an empty marker:\n%s", out)
+	}
+}
+
+// A pending-push marker that cannot be read says nothing about its branches: no
+// push, and the marker stays.
+func TestCompactScriptUnreadablePendingPushMarkerIsNotPushed(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read any file")
+	}
+	fixture := newCompactScriptFixture(t)
+	marker := writeCompactStateMarker(t, fixture, "compact-pending-push",
+		"db=beads\nreason=x\ncreated_at=2026-12-20T00:00:00Z\nremote=origin\nexpected_remote_head=\nexpected_remote_head_verified=0\ncompacted_from_head=\nlocal_branch=main\nremote_branch=archive\n")
+	if err := os.Chmod(marker, 0); err != nil {
+		t.Fatal(err)
+	}
+	out, err := fixture.run(t, "remote_success", "GC_DOLT_COMPACT_ALLOW_FEDERATED=1", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	if err == nil || !strings.Contains(out, "could not be read") {
+		t.Fatalf("want a refusal (err=%v):\n%s", err, out)
+	}
+	if logData, _ := os.ReadFile(fixture.doltLog); strings.Contains(string(logData), "DOLT_PUSH") {
+		t.Fatalf("a push went out on an unreadable marker:\n%s", logData)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("the marker went: %v", err)
+	}
+}
+
+// The older quarantine rule removes nothing in a dry run, and says "cleared" only
+// when the marker is gone.
+func TestCompactScriptOlderQuarantineClearIsOnlyClaimedWhenDone(t *testing.T) {
+	fixture := newCompactScriptFixture(t)
+	marker := seedCompactLegacyRaceClassQuarantine(t, fixture, "post-flatten table value hash changed without row-count increase")
+	body, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := fixture.runWithArgs(t, "quarantine_autoclear_confined", []string{"--dry-run"}, "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	if data, readErr := os.ReadFile(marker); err == nil || readErr != nil || string(data) != string(body) || strings.Contains(out, "auto-cleared") {
+		t.Fatalf("a dry run must leave the marker (err=%v, read %v):\n%s", err, readErr, out)
+	}
+	if os.Geteuid() == 0 {
+		return
+	}
+	if err := os.Chmod(filepath.Dir(marker), 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Dir(marker), 0o755) })
+	out, err = fixture.run(t, "quarantine_autoclear_confined", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	if err == nil || strings.Contains(out, "auto-cleared") || !strings.Contains(out, "could not be removed") {
+		t.Fatalf("a marker that stays must not be called cleared (err=%v):\n%s", err, out)
 	}
 }

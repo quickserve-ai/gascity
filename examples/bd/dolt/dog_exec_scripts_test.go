@@ -539,6 +539,7 @@ parents_file="$state_file.parents"
 clock_file="$state_file.clock"
 seq_file="$state_file.seq"
 messages_file="$state_file.messages"
+pins_file="$state_file.pins"
 query=""
 db=""
 while [ "$#" -gt 0 ]; do
@@ -861,7 +862,8 @@ case "$query" in
     # K's and F's messages, as the invocation's two DOLT_COMMIT calls give
     # them: the reflog reports each commit with its own message.
     kmsg="${query#*\'-m\', \'}"
-    fmsg="${kmsg#*\'-m\', \'}"
+    fmsg="${query#*DOLT_RESET(}"
+    fmsg="${fmsg#*\'-m\', \'}"
     kmsg="${kmsg%%\'*}"
     fmsg="${fmsg%%\'*}"
     set_message "$k" "$kmsg"
@@ -885,6 +887,15 @@ case "$query" in
       print_result gc_compact_step checkpoint
       printf 'reset exploded after an unbound checkpoint\n' >&2
       exit 44
+    fi
+    # The incident pin the call makes after K's marker: a tag on K.
+    kpin="${query#*CALL DOLT_TAG(}"
+    if [ "$kpin" != "$query" ]; then
+      kpin="${kpin#*\', \'}"
+      kpin="${kpin#*\', \'}"
+      kpin="${kpin%%\'*}"
+      printf '%s %s\n' "$kpin" "$k" >> "$pins_file"
+      print_result status 0
     fi
     if [ "$mode" = "reset_failure_after_checkpoint" ]; then
       printf 'reset exploded after checkpoint\n' >&2
@@ -947,6 +958,60 @@ case "$query" in
   *"FROM dolt_log ORDER BY date ASC LIMIT 1"*)
     # Legacy date-ordered "root" probe; a past-dated commit sorts first.
     print_cell pastdatedcommit
+    exit 0
+    ;;
+  *"FROM dolt_tags WHERE tag_name COLLATE"*"REGEXP '^gc-compact-pin-"*)
+    # The incident pins, "<tag> <commit>" per row.
+    if [ "$mode" = "pin_read_failure" ]; then
+      printf 'dolt_tags unavailable for pins\n' >&2
+      exit 66
+    fi
+    if [ -s "$pins_file" ]; then
+      printf '+---+\n| t |\n+---+\n'
+      while read -r pn ph; do
+        printf '| <%s %s> |\n' "$pn" "$ph"
+      done < "$pins_file"
+      printf '+---+\n'
+    fi
+    exit 0
+    ;;
+  *"CALL DOLT_TAG('-d', 'gc-compact-pin-"*)
+    if [ "$mode" = "pin_drop_failure" ]; then
+      printf 'tag delete refused\n' >&2
+      exit 67
+    fi
+    pn="${query#*\'-d\', \'}"
+    pn="${pn%%\'*}"
+    if ! grep -q "^$pn " "$pins_file" 2>/dev/null; then
+      printf 'tag not found\n' >&2
+      exit 1
+    fi
+    grep -v "^$pn " "$pins_file" > "$pins_file.new" || true
+    mv "$pins_file.new" "$pins_file"
+    exit 0
+    ;;
+  *"CALL DOLT_TAG('-m', '"*"'gc-compact-pin-"*)
+    pn="gc-compact-pin-${query##*\'gc-compact-pin-}"
+    ph="${pn#*\', \'}"
+    pn="${pn%%\'*}"
+    ph="${ph%%\'*}"
+    printf '%s %s\n' "$pn" "$ph" >> "$pins_file"
+    exit 0
+    ;;
+  *"SELECT COUNT(*) FROM dolt_log WHERE commit_hash = 'compactcommit"*)
+    # Is this flatten commit the head or an ancestor of it?
+    want="${query##*commit_hash = \'}"
+    want="${want%%\'*}"
+    at="$(raw_head)"
+    found=0
+    while [ -n "$at" ]; do
+      if [ "$at" = "$want" ]; then
+        found=1
+        break
+      fi
+      at="$(awk -v c="$at" '$1 == c { p = $2 } END { print p }' "$parents_file" 2>/dev/null)"
+    done
+    print_cell "$found"
     exit 0
     ;;
   *"FROM dolt_tags WHERE tag_name = 'gc-compact-base'"*)
@@ -1601,6 +1666,9 @@ case "$query" in
     if [ "$mode" = "gc_row_read_wait" ]; then
       printf "error on line 1 for query CALL DOLT_GC('--full'): Error 1105 (HY000): row read wait bigger than connection timeout\n" >&2
       exit 1
+    fi
+    if [ -n "${GC_TEST_LOCK_DIR_AT_GC:-}" ]; then
+      chmod 0555 "$GC_TEST_LOCK_DIR_AT_GC"
     fi
     rm -rf -- "${GC_DOLT_DATA_DIR:-}/$db/.dolt/noms/oldgen"
     exit 0
@@ -2717,11 +2785,12 @@ func TestCompactScriptFailsBeforeFlattenWhenPendingGCMarkerCannotBeWritten(t *te
 	if err == nil {
 		t.Fatalf("compact succeeded despite required pending-GC marker write failure:\n%s", out)
 	}
-	if !strings.Contains(out, "unable to create marker directory") {
+	if !strings.Contains(out, "marker cannot be checked") {
 		t.Fatalf("output missing marker write failure:\n%s", out)
 	}
+	// No log at all: the script refused before its first dolt call.
 	logData, err := os.ReadFile(fixture.doltLog)
-	if err != nil {
+	if err != nil && !os.IsNotExist(err) {
 		t.Fatalf("read dolt log: %v", err)
 	}
 	if strings.Contains(string(logData), "DOLT_RESET") {
@@ -2743,11 +2812,12 @@ func TestCompactScriptFailsBeforeFlattenWhenQuarantineMarkerCannotBeWritten(t *t
 	if err == nil {
 		t.Fatalf("compact succeeded despite required quarantine marker write failure:\n%s", out)
 	}
-	if !strings.Contains(out, "unable to create marker directory") {
+	if !strings.Contains(out, "marker cannot be checked") {
 		t.Fatalf("output missing marker write failure:\n%s", out)
 	}
+	// No log at all: the script refused before its first dolt call.
 	logData, err := os.ReadFile(fixture.doltLog)
-	if err != nil {
+	if err != nil && !os.IsNotExist(err) {
 		t.Fatalf("read dolt log: %v", err)
 	}
 	if strings.Contains(string(logData), "DOLT_RESET") {
@@ -4246,6 +4316,66 @@ func TestCompactScriptKeepsPendingGCWhenPendingPushHandoffCannotBeWritten(t *tes
 	if _, err := os.Stat(pendingGC); err != nil {
 		t.Fatalf("failed pending-push handoff should keep pending-GC marker: %v\n%s", err, secondOut)
 	}
+
+	// A directory at the marker's own path would take the rename inside it: the
+	// push is not recorded, so the pending-GC marker must stay.
+	if err := os.Remove(pendingPushDir); err != nil {
+		t.Fatalf("remove pending-push dir blocker: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(pendingPushDir, "beads"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	swallowedOut, err := fixture.run(t, "remote_ahead", "GC_DOLT_COMPACT_ALLOW_FEDERATED=1", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	if err == nil || !strings.Contains(swallowedOut, "unable to install marker") {
+		t.Fatalf("a directory at the marker path must fail the hand-off (err=%v):\n%s", err, swallowedOut)
+	}
+	if _, err := os.Stat(pendingGC); err != nil {
+		t.Fatalf("the pending-GC marker went although the push was not recorded: %v\n%s", err, swallowedOut)
+	}
+
+	// An older pending-push marker is no proof that this push was recorded.
+	if err := os.RemoveAll(pendingPushDir); err != nil {
+		t.Fatal(err)
+	}
+	if os.Geteuid() != 0 {
+		const older = "db=beads\nreason=older\nremote=elsewhere\n"
+		olderPath := writeCompactStateMarker(t, fixture, "compact-pending-push", older)
+		if err := os.Chmod(pendingPushDir, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		olderOut, err := fixture.run(t, "remote_ahead", "GC_DOLT_COMPACT_ALLOW_FEDERATED=1", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+		if chmodErr := os.Chmod(pendingPushDir, 0o755); chmodErr != nil {
+			t.Fatal(chmodErr)
+		}
+		if err == nil {
+			t.Fatalf("a push that could not be recorded must fail the run:\n%s", olderOut)
+		}
+		if data, readErr := os.ReadFile(olderPath); readErr != nil || string(data) != older {
+			t.Fatalf("the older marker changed, so this proves nothing: %q, %v", data, readErr)
+		}
+		if _, err := os.Stat(pendingGC); err != nil {
+			t.Fatalf("the pending-GC marker went on the word of an older pending-push marker: %v\n%s", err, olderOut)
+		}
+	}
+
+	// The next run finishes the job from the marker: it hands the push on and
+	// nothing is quarantined.
+	if err := os.RemoveAll(pendingPushDir); err != nil {
+		t.Fatalf("remove the directory at the marker path: %v", err)
+	}
+	thirdOut, err := fixture.run(t, "remote_ahead", "GC_DOLT_COMPACT_ALLOW_FEDERATED=1", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	if err == nil || !strings.Contains(thirdOut, "remains absent from local history") {
+		t.Fatalf("the third run should reach the push (err=%v):\n%s", err, thirdOut)
+	}
+	if _, err := os.Stat(compactStateMarkerPath(fixture, "compact-pending-push")); err != nil {
+		t.Fatalf("the push should be recorded as owed: %v\n%s", err, thirdOut)
+	}
+	if _, err := os.Stat(pendingGC); !os.IsNotExist(err) {
+		t.Fatalf("the pending-push marker should have replaced the pending-GC marker: %v\n%s", err, thirdOut)
+	}
+	if _, err := os.Stat(compactStateMarkerPath(fixture, "compact-quarantine")); !os.IsNotExist(err) {
+		t.Fatalf("a finished full GC must not end in a quarantine: %v\n%s", err, thirdOut)
+	}
 }
 
 func TestCompactScriptSkipsHealthyBelowThresholdOldgenWithoutPendingMarker(t *testing.T) {
@@ -5410,7 +5540,7 @@ func TestCompactScriptGCOnlyFlagDryRunSkipsMutations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("gc-only dry-run failed: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, "dry-run (would reclaim via DOLT_GC --full)") {
+	if !strings.Contains(out, "dry-run (would remove its incident pins and reclaim via DOLT_GC --full)") {
 		t.Fatalf("gc-only dry-run output missing explanation:\n%s", out)
 	}
 	if logData, err := os.ReadFile(fixture.doltLog); err == nil {

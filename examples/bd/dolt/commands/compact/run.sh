@@ -2110,7 +2110,12 @@ write_compact_marker() {
     esac
   fi
   if [ -z "$created_at" ]; then
-    created_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    # Set only while a marker is turned into one of another kind: the flatten
+    # it records, and any push it owes, are as old as the first marker.
+    case "${marker_created_at_carry:-}" in
+      ''|*[!0-9TZ:.-]*) created_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) ;;
+      *) created_at="$marker_created_at_carry" ;;
+    esac
   fi
 
   old_umask=$(umask)
@@ -2145,7 +2150,8 @@ write_compact_marker() {
     return 1
   fi
 
-  if ! mv -f "$tmp" "$marker_path"; then
+  # A directory at the path would take the rename inside it and read as success.
+  if [ -d "$marker_path" ] || ! mv -f "$tmp" "$marker_path" || [ ! -f "$marker_path" ]; then
     rm -f "$tmp"
     printf 'compact: db=%s unable to install marker in %s\n' "$db" "$dir" >&2
     return 1
@@ -2648,7 +2654,8 @@ write_pending_push_marker() {
     "expected_remote_head_verified=$expected_remote_head_verified" \
     "compacted_from_head=$compacted_from_head" \
     "local_branch=$local_branch" \
-    "remote_branch=$remote_branch"
+    "remote_branch=$remote_branch" || return 1
+  push_recorded=1
 }
 
 write_pending_gc_marker() {
@@ -2674,7 +2681,8 @@ write_pending_gc_marker() {
     "expected_remote_head_verified=$_pg_expected_remote_head_verified" \
     "compacted_from_head=$_pg_compacted_from_head" \
     "local_branch=$_pg_local_branch" \
-    "remote_branch=$_pg_remote_branch"
+    "remote_branch=$_pg_remote_branch" \
+    "full_gc_authorized=${full_gc_authorized:-}"
 }
 
 compact_marker_value() {
@@ -2735,9 +2743,11 @@ write_quarantine_marker() {
 # compact_v2_evidence_marker DIR DB REASON [FIELD=VALUE...] — a marker with
 # the v2 evidence (ga-xluyfg.3): the proof version, this run's token and
 # branch, the base, the checkpoint K, the proven pre-reset head P, the
-# flatten head, the content target, and both proofs' results. Each value is
-# this run's own observation or empty: flatten_database clears the proof
-# state per database before the flatten. Extra fields follow.
+# flatten head, the content target, both proofs' results, and the incident pin
+# (ga-xluyfg.3.1). Each value is what the run that flattened observed, or
+# empty: flatten_database clears the proof state per database, and a retry or
+# re-check loads it from the marker it is about to replace
+# (load_flatten_evidence). Extra fields follow.
 compact_v2_evidence_marker() {
   _ev_dir="$1"
   _ev_db="$2"
@@ -2752,6 +2762,9 @@ compact_v2_evidence_marker() {
     "flatten_content_target=${flatten_content_target:-}" \
     "flatten_content_tables=${flatten_content_tables:-}" \
     "flatten_descendants_after=${flatten_descendants_after:-}" \
+    "pin_commit=${pin_commit:-}" \
+    "pin_basis=${pin_basis:-none}" \
+    "pin_tags=${pin_tags:-}" \
     "$@" \
     "marker_end=${compact_run_token:-}"
 }
@@ -2784,6 +2797,7 @@ write_in_progress_marker() {
     "flatten_base=$flatten_base" \
     "flatten_preflight_head=$head" \
     "flatten_checkpoint_message=$compact_checkpoint_message" \
+    "flatten_pin_tag=${pin_prefix}k" \
     "decision=preserve_marker_manual_review_required" \
     "clear_decision=see_docs_troubleshooting_dolt-bloat-recovery_a_flatten_in_progress" \
     "marker_end=$compact_run_token"; then
@@ -2836,6 +2850,57 @@ note_in_progress_outcome() {
   printf 'outcome=%s\n' "$2" >> "$_no_path" 2>/dev/null || true
 }
 
+# marker_dirs_block DB DIR... — true (0) when a marker directory, or the entry
+# for DB in it, exists and cannot be read: a marker may stand there unseen.
+# Reported like a stranded marker, on every refused run.
+marker_dirs_block() {
+  _md_db="$1"
+  shift
+  for _md_dir in "$@"; do
+    _md_path=$(compact_marker_path "$_md_dir" "$_md_db")
+    _md_problem=""
+    if { [ -e "$_md_dir" ] || [ -L "$_md_dir" ]; } && { [ ! -d "$_md_dir" ] || [ ! -r "$_md_dir" ] || [ ! -x "$_md_dir" ]; }; then
+      _md_problem="directory $_md_dir cannot be read"
+    elif { [ -e "$_md_path" ] || [ -L "$_md_path" ]; } && { [ ! -f "$_md_path" ] || [ ! -r "$_md_path" ]; }; then
+      _md_problem="marker path $_md_path is not a readable file"
+    fi
+    if [ -n "$_md_problem" ]; then
+      quarantine_notify_error=""
+      _md_kind=$(basename "$_md_dir")
+      printf 'compact: db=%s %s marker cannot be checked: %s — refusing full GC until it can be\n' "$_md_db" "$_md_kind" "$_md_problem" >&2
+      emit_compact_quarantine_event "$_md_db" "$_md_kind" "$_md_path" "marker cannot be checked: $_md_problem" "<unknown>"
+      mail_compact_quarantine_alert "$_md_db" "$_md_kind" "$_md_path" "marker cannot be checked: $_md_problem" "<unknown>" || true
+      return 0
+    fi
+  done
+  return 1
+}
+
+# note_in_progress_pin DB — appends the pin this run holds to its in-progress
+# marker, so a run that ends without a verdict still says where the flattened
+# history is. The last pin_held line is the current one.
+note_in_progress_pin() {
+  _np_path=$(compact_marker_path "$in_progress_dir" "$1")
+  [ "$(compact_marker_value "$in_progress_dir" "$1" run_token || true)" = "${compact_run_token:-}" ] || return 0
+  printf 'pin_held=%s basis=%s tags=%s\n' "${pin_commit:-none}" "$pin_basis" "$pin_tags" >> "$_np_path" 2>/dev/null || true
+}
+
+# in_progress_verdict_stands DB — the run that wrote the in-progress marker also
+# left a complete pending-GC marker: it was stopped between the two writes. An
+# outcome= line says that run ended on a failure, which stays for review.
+in_progress_verdict_stands() {
+  _iv_path=$(compact_marker_path "$pending_gc_dir" "$1")
+  [ -f "$_iv_path" ] && [ ! -L "$_iv_path" ] || return 1
+  evidence_text=$(cat "$(compact_marker_path "$in_progress_dir" "$1")" 2>/dev/null) || return 1
+  evidence_value run_token && [ -n "$ev" ] || return 1
+  _iv_token="$ev"
+  ! evidence_value outcome || return 1
+  evidence_text=$(cat "$_iv_path" 2>/dev/null) || return 1
+  evidence_value marker_version && [ "$ev" = "2" ] || return 1
+  evidence_value run_token && [ "$ev" = "$_iv_token" ] || return 1
+  evidence_value marker_end && [ "$ev" = "$_iv_token" ]
+}
+
 # in_progress_marker_blocks DB — true (0) when an in-progress marker stands
 # for DB, after reporting it. The compactor's lock admits one run at a time,
 # so a marker found here belongs to a run that died after writing it and
@@ -2881,6 +2946,14 @@ in_progress_marker_blocks() {
     return 0
   fi
   [ -f "$_ib_marker" ] || return 1
+  if in_progress_verdict_stands "$_ib_db"; then
+    [ -z "$dry_run" ] || return 1
+    rm -f "$_ib_marker" 2>/dev/null || true
+    if [ ! -e "$_ib_marker" ]; then
+      printf 'compact: db=%s in-progress marker lifted: the run that wrote it left its verdict in the pending-GC marker\n' "$_ib_db" >&2
+      return 1
+    fi
+  fi
   _ib_created_at=$(compact_marker_value "$in_progress_dir" "$_ib_db" created_at || true)
   _ib_token=$(compact_marker_value "$in_progress_dir" "$_ib_db" run_token || true)
   _ib_head=$(compact_marker_value "$in_progress_dir" "$_ib_db" flatten_preflight_head || true)
@@ -3043,7 +3116,9 @@ recover_legacy_pending_push_contract() {
 clear_compact_marker() {
   dir="$1"
   db="$2"
-  rm -f "$(compact_marker_path "$dir" "$db")"
+  rm -f "$(compact_marker_path "$dir" "$db")" && return 0
+  printf 'compact: db=%s unable to remove marker %s\n' "$db" "$(compact_marker_path "$dir" "$db")" >&2
+  return 1
 }
 
 # explain_full_gc_cancellation DB ERR_FILE ELAPSED
@@ -3421,12 +3496,21 @@ quarantine_flatten_proof() {
     "$qf_db" "$qf_reason" "$flatten_sequence_result" "$flatten_content_result" >&2
   qf_rc=0
   qf_written=0
+  refresh_pins "$qf_db"
   write_quarantine_marker "$qf_db" "$qf_reason" \
     "flatten_checkpoint=${checkpoint_commit:-}" \
     "flatten_pre_reset_head_proven=${flatten_pre_reset_head:-}" \
     "flatten_sequence_check=$flatten_sequence_result" \
     "flatten_content_check=$flatten_content_result" \
     "flatten_fence_check=${flatten_fence_result:-not run}" \
+    "flatten_retry_check=${flatten_retry_check:-not run}" \
+    "remote=${remote:-}" \
+    "expected_remote_head=${expected_remote_head:-}" \
+    "expected_remote_head_verified=${expected_remote_head_verified:-}" \
+    "compacted_from_head=${compacted_from_head:-}" \
+    "local_branch=${local_branch:-}" \
+    "remote_branch=${remote_branch:-}" \
+    "full_gc_authorized=${full_gc_authorized:-}" \
     "reset_snapshot_present=$([ -n "${reset_snapshot:-}" ] && echo yes || echo no)" && qf_written=1
   # Installed means read back complete at its exact path, not just written.
   if [ "$qf_written" = "1" ] && ! marker_carries_this_run "$quarantine_dir" "$qf_db"; then
@@ -3441,11 +3525,19 @@ quarantine_flatten_proof() {
     # The quarantine marker now blocks everything the in-progress marker
     # did. Had its install failed, the in-progress marker stays as the only
     # durable block: the ledger line is read by no GC path.
-    lift_in_progress_marker "$qf_db" "replaced by the quarantine marker" || true
+    # A pending-GC retry has none: it cannot run while one stands.
+    if [ "$qf_path" != "pending_retry" ]; then
+      lift_in_progress_marker "$qf_db" "replaced by the quarantine marker" || true
+    fi
   else
     record_compact_decision "$qf_db" quarantine "$qf_path" marker-write-failed
-    printf 'compact: db=%s quarantine marker not written; the in-progress marker at %s stays as the GC block\n' \
-      "$qf_db" "$(compact_marker_path "$in_progress_dir" "$qf_db")" >&2
+    if [ "$qf_path" = "pending_retry" ]; then
+      printf 'compact: db=%s quarantine marker not written; the pending-GC marker at %s stays, and its next retry must prove the flatten again\n' \
+        "$qf_db" "$(compact_marker_path "$pending_gc_dir" "$qf_db")" >&2
+    else
+      printf 'compact: db=%s quarantine marker not written; the in-progress marker at %s stays as the GC block\n' \
+        "$qf_db" "$(compact_marker_path "$in_progress_dir" "$qf_db")" >&2
+    fi
   fi
   return 0
 }
@@ -3459,6 +3551,7 @@ defer_writer_race_after_flatten() {
   defer_compacted_from_head="$6"
   defer_local_branch="$7"
   defer_remote_branch="$8"
+  refresh_pins "$db"
   if ! write_pending_gc_marker "$db" "writer race during flatten deferred full GC" \
     "$defer_remote" "$defer_expected_remote_head" "$defer_expected_remote_head_verified" \
     "$defer_compacted_from_head" "$defer_local_branch" "$defer_remote_branch" || \
@@ -3475,6 +3568,614 @@ defer_writer_race_after_flatten() {
   preserve_head_after_writer_race_defer "$db" "$flatten_head" || true
   record_compact_decision "$db" defer "${defer_path:-unknown}" deferred
   lift_in_progress_marker "$db" "the defer is recorded in the pending-GC marker" || return 1
+  return 0
+}
+
+# --- Incident pins (ga-xluyfg.3.1) --------------------------------------------
+#
+# The flatten's soft reset orphans the checkpoint K and everything under it.
+# Until a proof authorizes full GC those commits are the only copy of whatever
+# the flatten may have lost, so tags hold them: one made inside the flatten
+# call right after K (it takes K, or a writer's commit already on top of K),
+# and one on the proven pre-reset head P when P is not that commit. A tag
+# survives DOLT_GC --full and a server restart. It is a local tag: branch
+# pushes and the backup-remote push never carry it.
+#
+# Named gc-compact-pin-<db>-<pid>-<epoch>-<k|p|h>, with the run token's pid and
+# epoch, so a run removes only its own.
+compact_pin_prefix="gc-compact-pin"
+compact_pin_message="gc dolt compact incident pin: keeps a flattened history readable until full GC is authorized"
+
+# pin_run_prefix DB TOKEN — the tag-name prefix of the run TOKEN names; fails
+# when TOKEN is not "<db> <pid>.<epoch>".
+pin_run_prefix() {
+  _pp_run=${2#"$1 "}
+  [ "$_pp_run" != "$2" ] || return 1
+  printf '%s\n' "$_pp_run" | grep -qxE '[1-9][0-9]{0,6}[.][1-9][0-9]{9}' || return 1
+  printf '%s-%s-%s-%s-\n' "$compact_pin_prefix" "$1" "${_pp_run%.*}" "${_pp_run#*.}"
+}
+
+# list_pin_tags DB — "<tag> <commit>" for every incident pin of DB, whichever
+# run made it; nothing when none stands. Fails when the read fails or a row
+# cannot be read, so "no pins" is only ever an answer the server gave.
+list_pin_tags() {
+  _lp_tmp=$(mktemp)
+  _lp_err=$(mktemp)
+  if ! dolt_query "$1" \
+    "SELECT CONCAT('<', tag_name, ' ', tag_hash, '>') AS t FROM dolt_tags WHERE tag_name COLLATE utf8mb4_0900_bin REGEXP '^$compact_pin_prefix-$1-[1-9][0-9]{0,6}-[1-9][0-9]{9}-[khp]\$'" \
+    > "$_lp_tmp" 2>"$_lp_err"; then
+    printf 'compact: db=%s incident pin tags could not be read\n' "$1" >&2
+    emit_error_file "$1" "$_lp_err"
+    rm -f "$_lp_tmp" "$_lp_err"
+    return 1
+  fi
+  _lp_rc=0
+  awk 'NR >= 4 && /^\|/ {
+      x = $0; sub(/^\| *</, "", x); sub(/> *\|$/, "", x)
+      if (split(x, f, " ") != 2 || f[1] !~ /^[A-Za-z0-9_-]+$/ || length(f[2]) != 32 || f[2] ~ /[^0-9a-v]/) { bad = 1; next }
+      print x
+    }
+    END { if (bad) exit 1 }' "$_lp_tmp" || _lp_rc=1
+  rm -f "$_lp_tmp" "$_lp_err"
+  if [ "$_lp_rc" -ne 0 ]; then
+    printf 'compact: db=%s incident pin tags returned an unreadable row\n' "$1" >&2
+  fi
+  return "$_lp_rc"
+}
+
+# pin_tag_commit DB TAG — the commit TAG holds, empty when it does not exist;
+# fails when the tags cannot be read.
+pin_tag_commit() {
+  _pc_list=$(list_pin_tags "$1") || return 1
+  printf '%s\n' "$_pc_list" | awk -v n="$2" '$1 == n { print $2 }'
+}
+
+# make_pin_tag DB TAG COMMIT — tag COMMIT and read the tag back.
+make_pin_tag() {
+  _mp_err=$(mktemp)
+  if ! dolt_query "$1" "CALL DOLT_TAG('-m', '$compact_pin_message', '$2', '$3')" >/dev/null 2>"$_mp_err"; then
+    # The call can fail for the client after the server made the tag; the
+    # read below decides.
+    emit_error_file "$1" "$_mp_err"
+  fi
+  rm -f "$_mp_err"
+  _mp_got=$(pin_tag_commit "$1" "$2") || return 1
+  [ "$_mp_got" = "$3" ]
+}
+
+# record_checkpoint_pin DB RC — after the flatten call (exit RC), read back the
+# tag it made after K and record it: pin_commit, pin_basis (K, or H when only
+# the pre-flight head could be held, or none) and pin_tags, here and in the
+# in-progress marker. Never fails: a missing pin blocks nothing by itself, but
+# it is said.
+record_checkpoint_pin() {
+  _rp_db="$1"
+  pin_commit=""
+  pin_basis="none"
+  pin_tags=""
+  _rp_read=1
+  _rp_k=$(pin_tag_commit "$_rp_db" "${pin_prefix}k") || _rp_read=0
+  if [ -n "$_rp_k" ]; then
+    pin_commit="$_rp_k"
+    pin_basis="K"
+    pin_tags="${pin_prefix}k"
+  elif [ "$2" -ne 0 ] && [ "$_rp_read" = "1" ]; then
+    # The call failed and its tag was read as absent: the tag precedes the
+    # reset in the same call, so the call had not reached the reset.
+    printf 'compact: db=%s no incident pin: the flatten call failed before its pin was made\n' "$_rp_db" >&2
+  elif make_pin_tag "$_rp_db" "${pin_prefix}h" "$head"; then
+    pin_commit="$head"
+    pin_basis="H"
+    pin_tags="${pin_prefix}h"
+    printf 'compact: db=%s WARN: the checkpoint pin could not be read back; the pre-flight head %s is pinned instead\n' "$_rp_db" "$head" >&2
+  else
+    printf 'compact: db=%s WARN: no incident pin could be made; a full GC run by anything else can reclaim the flattened history\n' "$_rp_db" >&2
+  fi
+  note_in_progress_pin "$_rp_db"
+}
+
+# pin_proven_head DB — hold the proven pre-reset head P: the checkpoint tag
+# does already when P is the commit it took, otherwise a second tag.
+pin_proven_head() {
+  if [ "$pin_commit" = "$flatten_pre_reset_head" ]; then
+    pin_basis="P"
+  elif make_pin_tag "$1" "${pin_prefix}p" "$flatten_pre_reset_head" || \
+       { sleep 1; make_pin_tag "$1" "${pin_prefix}p" "$flatten_pre_reset_head"; }; then
+    pin_commit="$flatten_pre_reset_head"
+    pin_basis="P"
+    pin_tags="${pin_tags:+$pin_tags }${pin_prefix}p"
+  else
+    printf 'compact: db=%s WARN: the proven pre-reset head %s could not be pinned (pin stays at %s, basis %s)\n' \
+      "$1" "$flatten_pre_reset_head" "${pin_commit:-<none>}" "$pin_basis" >&2
+    return 0
+  fi
+  printf 'compact: db=%s incident pin: pre-reset head %s held by %s\n' "$1" "$pin_commit" "$pin_tags" >&2
+  note_in_progress_pin "$1"
+}
+
+# drop_pin_tags DB own|all — remove this flatten's pins (own: the run
+# compact_run_token names) or every pin of DB (all), then read the tags again.
+# Returns 0 only when none of them is left. Pins of other runs are named and
+# kept: with its marker gone, such a tag may be the only trace of an incident.
+drop_pin_tags() {
+  _dp_db="$1"
+  if [ "$2" = "all" ]; then
+    _dp_prefix="$compact_pin_prefix-$_dp_db-"
+  elif ! _dp_prefix=$(pin_run_prefix "$_dp_db" "${compact_run_token:-}"); then
+    printf 'compact: db=%s incident pins not removed: no run token names them\n' "$_dp_db" >&2
+    return 1
+  fi
+  _dp_list=$(list_pin_tags "$_dp_db") || return 1
+  _dp_err=$(mktemp)
+  while read -r _dp_tag _dp_commit; do
+    case "$_dp_tag" in
+      '') ;;
+      "$_dp_prefix"*)
+        if ! dolt_query "$_dp_db" "CALL DOLT_TAG('-d', '$_dp_tag')" >/dev/null 2>"$_dp_err" </dev/null; then
+          printf 'compact: db=%s incident pin %s could not be removed\n' "$_dp_db" "$_dp_tag" >&2
+          emit_error_file "$_dp_db" "$_dp_err"
+        fi
+        ;;
+      *)
+        printf 'compact: db=%s incident pin %s (commit %s) belongs to another run; left in place, its history is not reclaimed until gc dolt compact --gc-only --only-db %s\n' \
+          "$_dp_db" "$_dp_tag" "$_dp_commit" "$_dp_db" >&2
+        ;;
+    esac
+  done <<DPEOF
+$_dp_list
+DPEOF
+  rm -f "$_dp_err"
+  _dp_list=$(list_pin_tags "$_dp_db") || return 1
+  _dp_left=$(printf '%s\n' "$_dp_list" | awk -v p="$_dp_prefix" 'index($1, p) == 1 { printf " %s", $1 }') || return 1
+  if [ -n "$_dp_left" ]; then
+    printf 'compact: db=%s incident pin(s) still standing after removal:%s\n' "$_dp_db" "$_dp_left" >&2
+    return 1
+  fi
+  pin_commit=""
+  pin_basis="none"
+  pin_tags=""
+  return 0
+}
+
+# reflog_head_before_reset DB — the last commit dolt_reflog shows on the flatten's
+# branch between this run's checkpoint and the branch's move to the base. Read
+# only to pin it when the proof could not name the pre-reset head; it proves
+# nothing. Prints nothing and returns 1 when the reflog does not show both.
+reflog_head_before_reset() {
+  _rl_msg=$(hex_text "${compact_checkpoint_message:-}") || return 1
+  valid_branch_name "${flatten_branch:-}" && is_commit_hash "${flatten_base:-}" || return 1
+  _rl_tmp=$(mktemp)
+  _rl_rc=0
+  dolt_query "$1" \
+    "SELECT CONCAT('<', commit_hash, ' m', HEX(commit_message), '>') AS e FROM dolt_reflog('$flatten_branch')" \
+    > "$_rl_tmp" 2>/dev/null || _rl_rc=1
+  # Newest first in the result.
+  [ "$_rl_rc" -ne 0 ] || awk -v k="m$_rl_msg" -v base="$flatten_base" 'NR >= 4 && /^\|/ {
+      x = $0; sub(/^\| *</, "", x); sub(/> *\|$/, "", x)
+      if (split(x, f, " ") != 2 || length(f[1]) != 32 || f[1] ~ /[^0-9a-v]/) { bad = 1; next }
+      n++; h[n] = f[1]; m[n] = f[2]
+    }
+    END {
+      if (bad) exit 1
+      for (i = n; i >= 1; i--) {
+        if (!seen) { if (m[i] == k) { seen = 1; last = h[i] }; continue }
+        if (("x" h[i]) == ("x" base)) { print last; exit 0 }
+        last = h[i]
+      }
+      exit 1
+    }' "$_rl_tmp" || _rl_rc=1
+  rm -f "$_rl_tmp"
+  return "$_rl_rc"
+}
+
+# refresh_pins DB — what a marker says about this flatten's pins, read from the
+# server now: the pre-reset head is pinned if no tag holds it, and pin_commit,
+# pin_basis and pin_tags are set to what stands. That head is the proven one
+# (basis P), or, when no proof named it, the one the reflog shows (basis R).
+# "unknown" when the tags cannot be read. Never fails.
+refresh_pins() {
+  _rs_prefix=$(pin_run_prefix "$1" "${compact_run_token:-}") || return 0
+  _rs_want="${flatten_pre_reset_head:-}"
+  _rs_basis="P"
+  if ! is_commit_hash "$_rs_want"; then
+    _rs_basis="R"
+    _rs_want=$(reflog_head_before_reset "$1") || _rs_want=""
+  fi
+  _rs_held=""
+  if is_commit_hash "$_rs_want"; then
+    if _rs_list=$(list_pin_tags "$1"); then
+      _rs_held=$(printf '%s\n' "$_rs_list" | awk -v p="$_rs_prefix" -v c="$_rs_want" 'index($1, p) == 1 && $2 == c { print $1; exit }') || _rs_held=""
+    fi
+    if [ -z "$_rs_held" ] && ! make_pin_tag "$1" "${_rs_prefix}p" "$_rs_want"; then
+      printf 'compact: db=%s WARN: the pre-reset head %s is not held by any incident pin and could not be pinned\n' \
+        "$1" "$_rs_want" >&2
+    fi
+  fi
+  if ! _rs_list=$(list_pin_tags "$1"); then
+    pin_commit=""
+    pin_basis="unknown"
+    pin_tags=""
+    return 0
+  fi
+  pin_commit=""
+  pin_basis="none"
+  pin_tags=""
+  while read -r _rs_tag _rs_commit; do
+    case "$_rs_tag" in
+      "$_rs_prefix"*) ;;
+      *) continue ;;
+    esac
+    pin_tags="${pin_tags:+$pin_tags }$_rs_tag"
+    if [ "$_rs_commit" = "$_rs_want" ]; then
+      pin_commit="$_rs_commit"
+      pin_basis="$_rs_basis"
+    elif [ "$pin_basis" != "$_rs_basis" ]; then
+      case "$_rs_tag" in
+        *-k)
+          pin_commit="$_rs_commit"
+          pin_basis="K"
+          ;;
+        *)
+          [ "$pin_basis" = "K" ] || { pin_commit="$_rs_commit"; pin_basis="H"; }
+          ;;
+      esac
+    fi
+  done <<RSEOF
+$_rs_list
+RSEOF
+  return 0
+}
+
+is_commit_hash() {
+  case "$1" in
+    ''|*[!0-9a-v]*) return 1 ;;
+  esac
+  [ "${#1}" -eq 32 ]
+}
+
+# evidence_value KEY — sets ev to the first value of KEY in evidence_text, the
+# marker text read once. Returns 1 when no such line is there; an empty value is
+# an answer.
+evidence_value() {
+  ev=""
+  while IFS= read -r _ev_line; do
+    case "$_ev_line" in
+      "$1="*)
+        ev=${_ev_line#"$1="}
+        return 0
+        ;;
+    esac
+  done <<EVEOF
+$evidence_text
+EVEOF
+  return 1
+}
+
+# take_evidence KEY — evidence_value for a line a v2 marker must have.
+take_evidence() {
+  evidence_value "$1" || evidence_missing="$evidence_missing $1"
+}
+
+# load_flatten_evidence DIR DB — read the flatten a marker records into the
+# same variables the flatten itself sets, so the marker writers below carry it
+# on unchanged. The file is read once, whole, and every decision about it is
+# made from that text. compact_run_token becomes the token of the run that
+# flattened. Returns 1, with evidence_problem naming the first gap, unless the
+# marker is a complete v2 marker whose commits and branch can be used in a
+# proof. What could be read is loaded either way; evidence_read is 0 when the
+# file could not be read at all, which is not the same as an empty marker.
+load_flatten_evidence() {
+  _le_db="$2"
+  evidence_problem=""
+  evidence_missing=""
+  evidence_read=1
+  evidence_text=$(cat "$(compact_marker_path "$1" "$2")" 2>/dev/null) || { evidence_read=0; evidence_text=""; }
+  take_evidence run_token; compact_run_token=$ev
+  take_evidence flatten_preflight_head; head=$ev
+  take_evidence flatten_checkpoint; checkpoint_commit=$ev
+  take_evidence flatten_pre_reset_head_proven; flatten_pre_reset_head=$ev
+  take_evidence flatten_head; flatten_head=$ev
+  take_evidence flatten_branch; flatten_branch=$ev
+  take_evidence flatten_base; flatten_base=$ev
+  take_evidence flatten_content_target; flatten_content_target=$ev
+  take_evidence flatten_content_tables; flatten_content_tables=$ev
+  take_evidence flatten_descendants_after; flatten_descendants_after=$ev
+  take_evidence flatten_sequence_check; flatten_sequence_result=$ev
+  take_evidence flatten_content_check; flatten_content_result=$ev
+  take_evidence flatten_fence_check; flatten_fence_result=$ev
+  take_evidence remote; remote=$ev
+  take_evidence expected_remote_head; expected_remote_head=$ev
+  take_evidence expected_remote_head_verified; expected_remote_head_verified=$ev
+  take_evidence compacted_from_head; compacted_from_head=$ev
+  take_evidence local_branch; local_branch=$ev
+  take_evidence remote_branch; remote_branch=$ev
+  take_evidence proof_version; _le_proof=$ev
+  take_evidence created_at; evidence_created_at=$ev
+  take_evidence reason; evidence_reason=$ev
+  take_evidence marker_end; _le_end=$ev
+  # Lines a v2 marker written before the pins existed does not have.
+  evidence_value pin_commit || :; pin_commit=$ev
+  evidence_value pin_basis || :; pin_basis=$ev
+  evidence_value pin_tags || :; pin_tags=$ev
+  evidence_value full_gc_authorized || :; full_gc_authorized=$ev
+
+  if [ "$evidence_read" != "1" ]; then
+    evidence_problem="the marker could not be read"
+  elif ! evidence_value marker_version; then
+    evidence_problem="the marker has no marker_version: it was written before the flatten proof recorded its evidence"
+  elif [ "$ev" != "2" ] || [ "$_le_proof" != "$compact_proof_version" ]; then
+    evidence_problem="the marker is version $ev with proof version ${_le_proof:-<none>}, which this compactor does not read"
+  elif ! pin_run_prefix "$_le_db" "$compact_run_token" >/dev/null || [ "$_le_end" != "$compact_run_token" ]; then
+    evidence_problem="the marker is incomplete (its run token or its closing line does not read back)"
+  elif [ -n "$evidence_missing" ]; then
+    evidence_problem="the marker does not record$evidence_missing"
+  elif [ "$flatten_sequence_result" != "proven" ]; then
+    evidence_problem="the marker does not record a proven sequence"
+  elif ! is_commit_hash "$head"; then
+    evidence_problem="the marker records no usable pre-flight head"
+  elif ! is_commit_hash "$flatten_pre_reset_head"; then
+    evidence_problem="the marker records no usable pre-reset head"
+  elif ! is_commit_hash "$flatten_content_target"; then
+    evidence_problem="the marker records no usable content target"
+  elif ! is_commit_hash "$flatten_head"; then
+    evidence_problem="the marker records no usable flatten commit"
+  elif ! valid_branch_name "$flatten_branch"; then
+    evidence_problem="the marker records no usable branch"
+  elif [ -n "$remote" ] && { ! valid_branch_name "$local_branch" || ! valid_branch_name "$remote_branch"; }; then
+    evidence_problem="the marker owes $remote a push and records no usable branches for it"
+  fi
+  [ -z "$evidence_problem" ]
+}
+
+# prove_recorded_content DB — both comparisons the flatten's own content proof
+# made, again, between the recorded commits: no table committed at the
+# pre-flight head is gone at the pre-reset head, and the content target holds
+# every row of the pre-reset head. Sets flatten_content_result as
+# flatten_content_proof does.
+#
+# One case passes without them: the marker records that a passing proof already
+# authorized full GC, and the server says the pre-reset head does not exist.
+# That GC ran (the run was killed, or its answer was lost, before the marker was
+# cleared); the proof compared commits that cannot change, so its answer still
+# holds, and there is nothing left to keep.
+prove_recorded_content() {
+  if ! _pr_gone=$(tables_gone_between "$1" "$head" "$flatten_pre_reset_head"); then
+    flatten_content_result="failed: DOLT_DIFF_SUMMARY probe or name decode of the pre-flight head against the pre-reset head failed"
+  elif [ -n "$_pr_gone" ]; then
+    # shellcheck disable=SC2086
+    flatten_content_tables=$(printf '%s ' $_pr_gone)
+    flatten_content_tables=${flatten_content_tables% }
+    flatten_content_result="unexplained: table(s) committed at the pre-flight head are gone at the pre-reset head: $flatten_content_tables"
+    return 1
+  elif flatten_content_proof "$1" "$flatten_pre_reset_head" "$flatten_content_target"; then
+    return 0
+  fi
+  case "$flatten_content_result" in
+    unexplained*) return 1 ;;
+  esac
+  [ -n "$full_gc_authorized" ] && commit_is_gone "$1" "$flatten_pre_reset_head" || return 1
+  flatten_content_result="proven before full GC: the pre-reset head is already reclaimed by the full GC a passing proof authorized at $full_gc_authorized"
+}
+
+# commit_is_gone DB HASH — true only when the server says the commit does not
+# exist. A read that fails for any other reason is not that answer.
+commit_is_gone() {
+  _cg_err=$(mktemp)
+  _cg_rc=1
+  if ! dolt_query "$1" "SELECT COUNT(*) AS n FROM dolt_log('$2')" >/dev/null 2>"$_cg_err" && \
+     grep -q 'target commit not found' "$_cg_err"; then
+    _cg_rc=0
+  fi
+  rm -f "$_cg_err"
+  return "$_cg_rc"
+}
+
+# flatten_on_branch DB — the recorded flatten commit is HEAD or an ancestor of
+# it on the recorded branch. Sets branch_check to what it found; a failed read
+# is not a yes.
+flatten_on_branch() {
+  if ! _fb_branch=$(query_single_cell "$1" "active branch probe failed" "SELECT active_branch()"); then
+    branch_check="the active branch could not be read"
+    return 1
+  fi
+  if [ "$_fb_branch" != "$flatten_branch" ]; then
+    branch_check="the active branch is ${_fb_branch:-<empty>}, the flatten was on $flatten_branch"
+    return 1
+  fi
+  _fb_count=$(query_single_cell "$1" "flatten ancestry probe failed" \
+    "SELECT COUNT(*) FROM dolt_log WHERE commit_hash = '$flatten_head'") || _fb_count=""
+  case "$_fb_count" in
+    1) branch_check="flatten commit $flatten_head is on $flatten_branch" ;;
+    0)
+      branch_check="the recorded flatten commit $flatten_head is not on the branch $flatten_branch"
+      return 1
+      ;;
+    *)
+      branch_check="whether the flatten commit $flatten_head is on the branch could not be read"
+      return 1
+      ;;
+  esac
+}
+
+# reprove_pending_flatten DB — prove a deferred flatten again from the evidence
+# load_flatten_evidence read, before anything it orphaned is reclaimed: its
+# content, then its place on the branch. Sets flatten_retry_check, and on
+# refusal retry_reason, the quarantine reason. What the branch did between the
+# two runs is not checked: the reflog does not reach back across a restart.
+reprove_pending_flatten() {
+  retry_reason="pending-GC retry not re-proven"
+  if [ -n "$evidence_problem" ]; then
+    flatten_retry_check="refused: $evidence_problem"
+    return 1
+  fi
+  if ! prove_recorded_content "$1"; then
+    case "$flatten_content_result" in
+      unexplained*) retry_reason="post-flatten content differs from the pre-reset head" ;;
+      *) retry_reason="post-flatten content proof failed" ;;
+    esac
+    flatten_retry_check="refused: the content proof on the recorded commits did not pass"
+    return 1
+  fi
+  if ! flatten_on_branch "$1"; then
+    flatten_retry_check="refused: $branch_check"
+    return 1
+  fi
+  flatten_retry_check="re-proven: $branch_check, content ${flatten_content_result%%:*}"
+}
+
+# authorize_full_gc DB REASON — the pending-GC marker says that a passing proof
+# authorized this full GC (full_gc_authorized), and reads back complete.
+authorize_full_gc() {
+  full_gc_authorized=$(date -u +%Y-%m-%dT%H:%M:%SZ) || full_gc_authorized=""
+  if [ -z "$full_gc_authorized" ] || ! write_pending_gc_marker "$1" "$2" \
+    "$remote" "$expected_remote_head" "$expected_remote_head_verified" \
+    "$compacted_from_head" "$local_branch" "$remote_branch"; then
+    # Said only of a marker that was not written: a written one that does not
+    # read back now is the next run's to judge (in_progress_verdict_stands).
+    note_in_progress_outcome "$1" "the flatten was certified, but the pending-GC marker for its full GC could not be written"
+    return 1
+  fi
+  marker_carries_this_run "$pending_gc_dir" "$1"
+}
+
+# reclaim_proven_flatten DB REASON DECISION_PATH DECISION FAIL_LABEL OK_LABEL START
+# — the one way to full GC after a passing proof, first attempt and retry alike.
+# The authorization marker goes in before the in-progress marker comes off and
+# stays until the caller has done or handed on the push, so from the reset
+# onwards some marker leads the next run to finish the job. The branch is read
+# after everything that can wait (markers, the event, the ledger); only the pin
+# removal stands between that read and full GC.
+reclaim_proven_flatten() {
+  _rc_db="$1"
+  if ! authorize_full_gc "$_rc_db" "$2"; then
+    printf 'compact: db=%s full GC not run: the pending-GC marker that authorizes it could not be written or did not read back\n' "$_rc_db" >&2
+    return 1
+  fi
+  if [ "$3" != "pending_retry" ] && ! lift_in_progress_marker "$_rc_db" "the flatten is certified"; then
+    printf 'compact: db=%s full GC not run: the in-progress marker could not be lifted\n' "$_rc_db" >&2
+    return 1
+  fi
+  record_compact_decision "$_rc_db" certify "$3" "$4"
+  if ! flatten_on_branch "$_rc_db"; then
+    printf 'compact: db=%s full GC not run: %s; the pins and the pending-GC marker stay\n' "$_rc_db" "$branch_check" >&2
+    return 1
+  fi
+  if ! drop_pin_tags "$_rc_db" own; then
+    printf 'compact: db=%s full GC not run: the incident pin could not be removed; the pending-GC marker stays\n' "$_rc_db" >&2
+    return 1
+  fi
+  if run_full_gc "$_rc_db" "$5" "$6" "$7"; then
+    return 0
+  fi
+  refresh_pins "$_rc_db"
+  write_pending_gc_marker "$_rc_db" "flatten succeeded but full GC failed" \
+    "$remote" "$expected_remote_head" "$expected_remote_head_verified" \
+    "$compacted_from_head" "$local_branch" "$remote_branch" || true
+  return 1
+}
+
+# finish_proven_flatten DB REMOTE CONTEXT — everything after a full GC that
+# reclaim_proven_flatten ran, first attempt and retry alike: the push, then the
+# pending-GC marker, then the backup remotes. The marker is what leads the next
+# run back here, so it goes only when this run pushed, or itself recorded the
+# push as owed (an older pending-push marker is no proof of that), and a marker
+# that cannot be removed fails the run.
+finish_proven_flatten() {
+  _fp_db="$1"
+  _fp_remote="$2"
+  _fp_from="$compacted_from_head"
+  _fp_local="${local_branch:-main}"
+  _fp_branch="${remote_branch:-$_fp_local}"
+  _fp_rc=0
+  push_recorded=0
+  push_remote_after_compaction "$_fp_db" "$_fp_remote" "$expected_remote_head" "${expected_remote_head_verified:-0}" "$3" \
+    "$_fp_from" "$_fp_local" "$_fp_branch" || _fp_rc=$?
+  if [ "$_fp_rc" -eq 0 ] || [ "$push_recorded" = "1" ]; then
+    clear_compact_marker "$pending_gc_dir" "$_fp_db" || _fp_rc=1
+  fi
+  if [ -n "$_fp_remote" ]; then
+    reconcile_backup_remotes "$_fp_db" "$_fp_remote" "$_fp_from" "$_fp_local" "$_fp_branch" || true
+  fi
+  return "$_fp_rc"
+}
+
+# retry_pending_full_gc DB START — the pending-GC retry's full GC, for both of
+# its callers, which have loaded the marker (load_flatten_evidence). A flatten
+# that is not proven again moves from the pending-GC marker to a quarantine
+# marker with the evidence of both proofs; the pending-GC marker is removed only
+# once the quarantine marker reads back. A marker that could not be read at all
+# is left as it is.
+retry_pending_full_gc() {
+  _rf_db="$1"
+  if [ "$evidence_read" != "1" ]; then
+    printf 'compact: db=%s pending-GC marker at %s could not be read — no full GC, the marker stays\n' \
+      "$_rf_db" "$(compact_marker_path "$pending_gc_dir" "$_rf_db")" >&2
+    return 1
+  fi
+  marker_created_at_carry="$evidence_created_at"
+  if ! reprove_pending_flatten "$_rf_db"; then
+    printf 'compact: db=%s pending-GC retry %s — no full GC\n' "$_rf_db" "$flatten_retry_check" >&2
+    if ! pin_run_prefix "$_rf_db" "$compact_run_token" >/dev/null; then
+      # No flatten's token to carry on: this run signs its own refusal.
+      compact_run_token="$_rf_db $$.$(date +%s)"
+    fi
+    quarantine_flatten_proof "$_rf_db" "$retry_reason" pending_retry
+    if marker_carries_this_run "$quarantine_dir" "$_rf_db"; then
+      clear_compact_marker "$pending_gc_dir" "$_rf_db"
+    fi
+    marker_created_at_carry=""
+    return 1
+  fi
+  printf 'compact: db=%s pending-GC retry %s\n' "$_rf_db" "$flatten_retry_check" >&2
+  _rf_rc=0
+  reclaim_proven_flatten "$_rf_db" "${evidence_reason:-flatten succeeded but full GC failed}" \
+    pending_retry reproven "pending-GC retry" "pending-GC retry" "$2" || _rf_rc=1
+  marker_created_at_carry=""
+  return "$_rf_rc"
+}
+
+# recheck_v2_quarantine DB — a v2 quarantine clears itself in one case only:
+# the sequence was proven and the content proof FAILED as a probe (reason
+# "post-flatten content proof failed"), so nothing was found wrong. The same
+# comparison is made again on the recorded commits, never the current head. A
+# pass turns the marker into a v2 pending-GC marker, which the pending-GC retry
+# then proves once more before it reclaims. Returns 1 when the marker stays.
+recheck_v2_quarantine() {
+  _rq_db="$1"
+  _rq_marker=$(compact_marker_path "$quarantine_dir" "$_rq_db")
+  load_flatten_evidence "$quarantine_dir" "$_rq_db" || :
+  [ "$evidence_reason" = "post-flatten content proof failed" ] || return 1
+  if [ -n "$evidence_problem" ]; then
+    printf 'compact: db=%s quarantine not re-checked: %s\n' "$_rq_db" "$evidence_problem" >&2
+    return 1
+  fi
+  _rq_reason="$evidence_reason"
+  _rq_created="$evidence_created_at"
+  if ! prove_recorded_content "$_rq_db"; then
+    printf 'compact: db=%s quarantine re-checked on the recorded commits (%s..%s) and kept: content=[%s]\n' \
+      "$_rq_db" "$flatten_pre_reset_head" "$flatten_content_target" "$flatten_content_result" >&2
+    return 1
+  fi
+  refresh_pins "$_rq_db"
+  marker_created_at_carry="$_rq_created"
+  _rq_ok=1
+  write_pending_gc_marker "$_rq_db" "quarantine re-checked: the content proof now passes" \
+      "$remote" "$expected_remote_head" "$expected_remote_head_verified" \
+      "$compacted_from_head" "$local_branch" "$remote_branch" || _rq_ok=0
+  marker_created_at_carry=""
+  if [ "$_rq_ok" != "1" ] || ! marker_carries_this_run "$pending_gc_dir" "$_rq_db"; then
+    printf 'compact: db=%s quarantine re-checked and passed, but its pending-GC marker could not be installed; the quarantine stays\n' "$_rq_db" >&2
+    return 1
+  fi
+  rm -f "$_rq_marker" 2>/dev/null || true
+  if [ -e "$_rq_marker" ]; then
+    printf 'compact: db=%s unable to remove the re-checked quarantine marker %s\n' "$_rq_db" "$_rq_marker" >&2
+    return 1
+  fi
+  printf 'compact: db=%s integrity quarantine marker auto-cleared — the content proof now passes on the recorded commits (%s..%s) content=[%s] reason=%s created_at=%s\n' \
+    "$_rq_db" "$flatten_pre_reset_head" "$flatten_content_target" "$flatten_content_result" "$_rq_reason" "${_rq_created:-<unknown>}" >&2
+  emit_compact_quarantine_event "$_rq_db" "compact-quarantine-autoclear" "$_rq_marker" "$_rq_reason" "${_rq_created:-<unknown>}"
+  mail_compact_quarantine_alert "$_rq_db" "compact-quarantine-autoclear" "$_rq_marker" "$_rq_reason" "${_rq_created:-<unknown>}" || true
   return 0
 }
 
@@ -3678,22 +4379,23 @@ compact_shared_history_database() {
     "$db" "$guard_remote" "$guard_remote_count"
 
   if has_compact_marker "$pending_gc_dir" "$db"; then
-    guard_pending_remote=$(compact_marker_value "$pending_gc_dir" "$db" remote || true)
-    guard_pending_from_head=$(compact_marker_value "$pending_gc_dir" "$db" compacted_from_head || true)
+    load_flatten_evidence "$pending_gc_dir" "$db" || :
+    guard_pending_remote="$remote"
+    guard_pending_from_head="$compacted_from_head"
     # The marker is the operator's only record of the pre-flatten HEAD, and
     # DOLT_GC --full below makes that commit unreachable; log it first.
     printf 'compact: db=%s pending_gc marker=%s compacted_from_head=%s remote=%s — pre-flatten HEAD recorded before full GC\n' \
       "$db" "$(compact_marker_path "$pending_gc_dir" "$db")" "${guard_pending_from_head:-<unknown>}" "${guard_pending_remote:-<none>}" >&2
     if [ -n "$dry_run" ]; then
-      printf 'compact: db=%s pending_gc=present — dry-run (would retry DOLT_GC --full locally; deferred push dropped by shared-history guard)\n' "$db"
+      printf 'compact: db=%s pending_gc=present — dry-run (would prove the flatten again, then retry DOLT_GC --full locally; deferred push dropped by shared-history guard)\n' "$db"
       return 0
     fi
     printf 'compact: db=%s pending_gc=present — retrying DOLT_GC --full locally; deferred push dropped by shared-history guard\n' "$db"
     start=$(date +%s)
-    if ! run_full_gc "$db" "pending-GC retry" "pending-GC retry" "$start"; then
+    if ! retry_pending_full_gc "$db" "$start"; then
       return 1
     fi
-    clear_compact_marker "$pending_gc_dir" "$db"
+    clear_compact_marker "$pending_gc_dir" "$db" || return 1
     if [ -n "$guard_pending_remote" ]; then
       printf 'compact: db=%s an earlier run flattened this database locally but never pushed it; remote=%s still holds the full shared history, so gc dolt sync will report diverged until an operator reconciles (see docs/troubleshooting/dolt-bloat-recovery.md "Databases with remotes")\n' \
         "$db" "$guard_pending_remote" >&2
@@ -3745,8 +4447,25 @@ flatten_database() {
   flatten_descendants_after=""
   compact_run_token=""
   compact_checkpoint_message=""
+  flatten_retry_check="not run"
+  flatten_commit_attributed=false
+  reset_snapshot=""
+  full_gc_authorized=""
+  evidence_text=""
+  evidence_read=0
+  pin_prefix=""
+  pin_commit=""
+  pin_basis="none"
+  pin_tags=""
+  remote=""
+  expected_remote_head=""
+  expected_remote_head_verified=""
+  compacted_from_head=""
+  local_branch=""
+  remote_branch=""
   # The committed-root proof sets these per call; clear them so a database
   # it never ran on does not record an earlier one's tables.
+  db_root_drift_result=""
   db_root_drift_proven_tables=""
   db_root_drift_first_committed_tables=""
   db_root_drift_dropped_ignored_tables=""
@@ -3761,23 +4480,55 @@ flatten_database() {
     esac
   fi
 
+  if marker_dirs_block "$db" "$quarantine_dir" "$pending_gc_dir"; then
+    return 1
+  fi
   if has_compact_marker "$quarantine_dir" "$db"; then
     quarantine_marker=$(compact_marker_path "$quarantine_dir" "$db")
-    quarantine_reason=$(compact_marker_value "$quarantine_dir" "$db" reason || true)
-    quarantine_created_at=$(compact_marker_value "$quarantine_dir" "$db" created_at || true)
-    case "${quarantine_reason:-}" in
-      "post-flatten table value hash changed without row-count increase"|"post-flatten value hash changed without row-count increase"|"post-flatten table value hash changed with row-count increase"|"post-flatten value hash changed with row-count increase")
-        autoclear_preflight_head=$(compact_marker_value "$quarantine_dir" "$db" flatten_preflight_head || true)
+    evidence_text=$(cat "$quarantine_marker" 2>/dev/null) || evidence_text=""
+    if ! evidence_value reason; then
+      report_existing_quarantine "$db"
+      return 1
+    fi
+    quarantine_reason="$ev"
+    evidence_value created_at || :
+    quarantine_created_at="$ev"
+    quarantine_rechecked=0
+    if evidence_value marker_version; then
+      # A marker with recorded evidence follows its own rule; the four legacy
+      # reasons below compare with the current head and are for markers
+      # written before it (ga-xluyfg.3.1).
+      if [ -n "$dry_run" ] || ! recheck_v2_quarantine "$db"; then
+        report_existing_quarantine "$db"
+        return 1
+      fi
+      quarantine_rechecked=1
+    fi
+    case "$quarantine_rechecked:${quarantine_reason:-}" in
+      1:*) ;;
+      "0:post-flatten table value hash changed without row-count increase"|"0:post-flatten value hash changed without row-count increase"|"0:post-flatten table value hash changed with row-count increase"|"0:post-flatten value hash changed with row-count increase")
+        if [ -n "$dry_run" ]; then
+          report_existing_quarantine "$db"
+          return 1
+        fi
+        evidence_value flatten_preflight_head || :
+        autoclear_preflight_head="$ev"
         autoclear_preserved_tables_tmp=$(mktemp)
         if autoclear_current_head=$(head_commit "$db") && [ -n "$autoclear_current_head" ] && \
            diff_stat_preserved_tables "$db" "$autoclear_preflight_head" "$autoclear_current_head" > "$autoclear_preserved_tables_tmp" && \
            db_root_drift_within_verified_tables "$db" "$autoclear_preflight_head" "$autoclear_current_head" "$autoclear_preserved_tables_tmp"; then
           rm -f "$autoclear_preserved_tables_tmp"
+          # Only the marker that was judged is removed, and "cleared" is said
+          # only once it is gone.
+          if [ "$(cat "$quarantine_marker" 2>/dev/null)" != "$evidence_text" ] || \
+             ! rm -f "$quarantine_marker" || [ -e "$quarantine_marker" ]; then
+            printf 'compact: db=%s the quarantine marker %s changed while it was checked, or could not be removed; it stays\n' "$db" "$quarantine_marker" >&2
+            return 1
+          fi
           printf 'compact: db=%s integrity quarantine marker auto-cleared — drift confined to content-preserved table(s) [%s] via DOLT_DIFF_STAT(%s..%s), reason=%s created_at=%s\n' \
             "$db" "${db_root_drift_proven_tables:-}" "${autoclear_preflight_head:-<empty>}" "$autoclear_current_head" "${quarantine_reason:-<unknown>}" "${quarantine_created_at:-<unknown>}" >&2
           emit_compact_quarantine_event "$db" "compact-quarantine-autoclear" "$quarantine_marker" "${quarantine_reason:-<unknown>}" "${quarantine_created_at:-<unknown>}"
           mail_compact_quarantine_alert "$db" "compact-quarantine-autoclear" "$quarantine_marker" "${quarantine_reason:-<unknown>}" "${quarantine_created_at:-<unknown>}" || true
-          rm -f "$quarantine_marker"
         else
           rm -f "$autoclear_preserved_tables_tmp"
           printf 'compact: db=%s cannot auto-clear integrity quarantine marker — preservation proof did not confirm drift is confined to content-preserved, verified tables (reason=%s)\n' \
@@ -3827,20 +4578,26 @@ flatten_database() {
 
   if has_compact_marker "$pending_gc_dir" "$db"; then
     if [ -n "$dry_run" ]; then
-      printf 'compact: db=%s pending_gc=present — dry-run (would retry DOLT_GC --full)\n' "$db"
+      printf 'compact: db=%s pending_gc=present — dry-run (would prove the flatten again, then retry DOLT_GC --full)\n' "$db"
       return 0
     fi
-    pending_remote=$(compact_marker_value "$pending_gc_dir" "$db" remote || true)
+    # One read of the marker decides everything below. A marker with no usable
+    # proof goes straight to its refusal, before the push checks.
+    if ! load_flatten_evidence "$pending_gc_dir" "$db"; then
+      retry_pending_full_gc "$db" "$(date +%s)" || :
+      return 1
+    fi
+    pending_remote="$remote"
     if [ -n "$pending_remote" ] && no_sync_database "$db"; then
       # Marker predates the .no-sync marker: retry the GC, drop the push.
       printf 'compact: db=%s pending_gc remote=%s dropped — remote sync disabled (.no-sync)\n' "$db" "$pending_remote"
       pending_remote=""
     fi
-    pending_expected_remote_head=$(compact_marker_value "$pending_gc_dir" "$db" expected_remote_head || true)
-    pending_expected_remote_head_verified=$(compact_marker_value "$pending_gc_dir" "$db" expected_remote_head_verified || true)
-    pending_compacted_from_head=$(compact_marker_value "$pending_gc_dir" "$db" compacted_from_head || true)
-    pending_local_branch=$(compact_marker_value "$pending_gc_dir" "$db" local_branch || true)
-    pending_remote_branch=$(compact_marker_value "$pending_gc_dir" "$db" remote_branch || true)
+    pending_expected_remote_head="$expected_remote_head"
+    pending_expected_remote_head_verified="$expected_remote_head_verified"
+    pending_compacted_from_head="$compacted_from_head"
+    pending_local_branch="$local_branch"
+    pending_remote_branch="$remote_branch"
     [ -n "$pending_local_branch" ] || pending_local_branch="main"
     [ -n "$pending_remote_branch" ] || pending_remote_branch="$pending_local_branch"
     if [ -n "$pending_remote" ] && ! valid_remote_name "$pending_remote"; then
@@ -3890,13 +4647,9 @@ flatten_database() {
     fi
     printf 'compact: db=%s pending_gc=present — retrying DOLT_GC --full\n' "$db"
     start=$(date +%s)
-    if run_full_gc "$db" "pending-GC retry" "pending-GC retry" "$start"; then
-      push_rc=0
-      push_remote_after_compaction "$db" "$pending_remote" "$pending_expected_remote_head" "${pending_expected_remote_head_verified:-0}" "retry" "$pending_compacted_from_head" "$pending_local_branch" "$pending_remote_branch" || push_rc=$?
-      if [ "$push_rc" -eq 0 ] || { [ -n "$pending_remote" ] && has_compact_marker "$pending_push_dir" "$db"; }; then
-        clear_compact_marker "$pending_gc_dir" "$db"
-      fi
-      return "$push_rc"
+    if retry_pending_full_gc "$db" "$start"; then
+      finish_proven_flatten "$db" "$pending_remote" "retry"
+      return $?
     fi
     return 1
   fi
@@ -3915,12 +4668,19 @@ flatten_database() {
 
   if has_compact_marker "$pending_push_dir" "$db"; then
     legacy_pending_push_recovered=0
-    pending_remote=$(compact_marker_value "$pending_push_dir" "$db" remote || true)
-    pending_expected_remote_head=$(compact_marker_value "$pending_push_dir" "$db" expected_remote_head || true)
-    pending_expected_remote_head_verified=$(compact_marker_value "$pending_push_dir" "$db" expected_remote_head_verified || true)
-    pending_compacted_from_head=$(compact_marker_value "$pending_push_dir" "$db" compacted_from_head || true)
-    pending_local_branch=$(compact_marker_value "$pending_push_dir" "$db" local_branch || true)
-    pending_remote_branch=$(compact_marker_value "$pending_push_dir" "$db" remote_branch || true)
+    # One read: a branch line that is not there means an older marker, whose
+    # push was to main; one that could not be read must never mean that.
+    if ! evidence_text=$(cat "$(compact_marker_path "$pending_push_dir" "$db")" 2>/dev/null); then
+      printf 'compact: db=%s pending_push marker at %s could not be read — no push, the marker stays\n' \
+        "$db" "$(compact_marker_path "$pending_push_dir" "$db")" >&2
+      return 1
+    fi
+    evidence_value remote || :; pending_remote=$ev
+    evidence_value expected_remote_head || :; pending_expected_remote_head=$ev
+    evidence_value expected_remote_head_verified || :; pending_expected_remote_head_verified=$ev
+    evidence_value compacted_from_head || :; pending_compacted_from_head=$ev
+    evidence_value local_branch || :; pending_local_branch=$ev
+    evidence_value remote_branch || :; pending_remote_branch=$ev
     [ -n "$pending_local_branch" ] || pending_local_branch="main"
     [ -n "$pending_remote_branch" ] || pending_remote_branch="$pending_local_branch"
     if [ -z "$pending_remote" ]; then
@@ -4295,7 +5055,11 @@ flatten_database() {
   # what the flatten kept. K's message is unique to this run. --allow-empty,
   # so K exists on a clean working set too. History at or before the
   # watermark is never rewritten; K is orphaned by the reset like the rest of
-  # the flattened history.
+  # the flattened history. The tag after K's marker holds K (or a writer's
+  # commit already on top of it) until full GC is authorized (ga-xluyfg.3.1);
+  # it comes after the marker, because any result between a commit and its
+  # marker unbinds the hash, and before the reset, so a call that cannot make
+  # it fails with nothing flattened.
   reset_rc=0
   reset_err_tmp=$(mktemp)
   reset_out_tmp=$(mktemp)
@@ -4308,6 +5072,11 @@ flatten_database() {
   compact_run_token="$db $$.$(date +%s)"
   compact_checkpoint_message="compaction: checkpoint $compact_run_token"
   compact_flatten_run_message="$compact_flatten_message ($compact_run_token)"
+  if ! pin_prefix=$(pin_run_prefix "$db" "$compact_run_token"); then
+    printf 'compact: db=%s no incident pin name can be made from the run token "%s" — refusing flatten\n' "$db" "$compact_run_token" >&2
+    rm -f "$preflight_tmp" "$reset_err_tmp" "$reset_out_tmp"
+    return 1
+  fi
   # The durable GC block, before anything below can move the branch
   # (ga-xluyfg.3): a crash, a kill or a failed marker install after the reset
   # leaves it standing, and every GC path refuses while it does. The branch
@@ -4328,6 +5097,7 @@ flatten_database() {
     ${reset_snapshot_sql}
     CALL DOLT_COMMIT('-A', '--allow-empty', '-m', '$compact_checkpoint_message');
     SELECT 'checkpoint' AS gc_compact_step;
+    CALL DOLT_TAG('-m', '$compact_pin_message', '${pin_prefix}k', 'HEAD');
     CALL DOLT_RESET('--soft', '$flatten_base');
     CALL DOLT_COMMIT('-A', '--allow-empty', '-m', '$compact_flatten_run_message');
     SELECT 'flatten' AS gc_compact_step;
@@ -4349,6 +5119,7 @@ flatten_database() {
   # a failed run reach the verdict (GPT-6.2 Astra round 7 on #411).
   flatten_commit=$(printf '%s\n' "$flatten_steps" | awk '$1 == "flatten" {n++; h = $2} END {if (n == 1) print h}')
   flatten_hash_count=$(printf '%s\n' "$flatten_steps" | awk 'NF == 2' | wc -l | tr -d ' ')
+  record_checkpoint_pin "$db" "$reset_rc"
 
   # A writer whose -Am commits the reset working set before our F (E3 on
   # ga-xluyfg) leaves F as an empty child of that commit, W: F is committed
@@ -4439,6 +5210,7 @@ flatten_database() {
     # marker; this says it is ours (GPT-6.2 Astra rounds 4 and 6 on #411).
     flatten_commit_attributed=true
     flatten_head="$flatten_sequence_head"
+    pin_proven_head "$db"
     # The head this compaction replaced, as a remote could know it: the
     # branch head just before the checkpoint. K, and any writer commit on top
     # of it, exist only in this database, so a remote can never hold them and
@@ -4451,6 +5223,9 @@ flatten_database() {
     # did explains it, and the content proof against P cannot see it. No
     # table is excused, dolt_ignore'd or not (the mayor's ruling of
     # 2026-12-20 on ga-xluyfg; preflight's own exclusion is unchanged).
+    # Recorded before any comparison: a proof that fails as a read is made
+    # again later from the marker, which must name both of its ends.
+    flatten_content_target="$flatten_sequence_first"
     flatten_gone_before_reset=""
     if ! fp_gone=$(tables_gone_between "$db" "$head" "$flatten_pre_reset_head"); then
       flatten_content_result="failed: DOLT_DIFF_SUMMARY probe or name decode of the pre-flight head against the pre-reset head failed"
@@ -4470,8 +5245,7 @@ flatten_database() {
     # took the reset working set (our F, or a writer's -Am that got there
     # first). Commits after it, our F on top of a writer's W included, are
     # later writes, proven only as its descendants (GPT-6.2 Astra on #411).
-    elif flatten_content_target="$flatten_sequence_first" && \
-         flatten_content_proof "$db" "$flatten_pre_reset_head" "$flatten_sequence_first"; then
+    elif flatten_content_proof "$db" "$flatten_pre_reset_head" "$flatten_sequence_first"; then
       case "$flatten_content_result" in
         certified*) flatten_decision=certified ;;
         *) flatten_decision=added_only ;;
@@ -4563,14 +5337,7 @@ flatten_database() {
     rm -f "$preflight_tmp"
     return 0
   fi
-  record_compact_decision "$db" certify flatten_proof certified
-
   rm -f "$preflight_tmp"
-
-  if ! lift_in_progress_marker "$db" "the flatten is certified"; then
-    printf 'compact: db=%s full GC not run: the in-progress marker could not be lifted\n' "$db" >&2
-    return 1
-  fi
 
   after_count=$(commit_count "$db" || true)
 
@@ -4578,19 +5345,11 @@ flatten_database() {
   # the orphaned history lives in noms/oldgen/ archives that require
   # --full to rewrite. Since flatten always orphans the entire prior
   # commit graph, --full is always appropriate here.
-  if run_full_gc "$db" "flatten ok commits=$count->${after_count:-?} but" \
-    "commits=$count->${after_count:-?}" "$start"; then
-    clear_compact_marker "$pending_gc_dir" "$db"
-    primary_push_rc=0
-    push_remote_after_compaction "$db" "$remote" "$expected_remote_head" "$expected_remote_head_verified" "initial" "$compacted_from_head" "$local_branch" "$remote_branch" || primary_push_rc=$?
-    if [ -n "$remote" ]; then
-      reconcile_backup_remotes "$db" "$remote" "$compacted_from_head" "$local_branch" "$remote_branch" || true
-    fi
-    return "$primary_push_rc"
+  if reclaim_proven_flatten "$db" "flatten certified; its full GC has not finished" flatten_proof certified \
+    "flatten ok commits=$count->${after_count:-?} but" "commits=$count->${after_count:-?}" "$start"; then
+    finish_proven_flatten "$db" "$remote" "initial"
+    return $?
   fi
-  write_pending_gc_marker "$db" "flatten succeeded but full GC failed" \
-    "$remote" "$expected_remote_head" "$expected_remote_head_verified" \
-    "$compacted_from_head" "$local_branch" "$remote_branch" || return 1
   return 1
 }
 
@@ -4607,6 +5366,9 @@ bare_gc_database() {
     esac
   fi
 
+  if marker_dirs_block "$db" "$quarantine_dir"; then
+    return 1
+  fi
   if has_compact_marker "$quarantine_dir" "$db"; then
     report_existing_quarantine "$db"
     return 1
@@ -4635,6 +5397,10 @@ bare_gc_database() {
 # docs/troubleshooting/dolt-bloat-recovery.md). Honors GC_DOLT_COMPACT_ONLY_DBS,
 # GC_DOLT_COMPACT_DRY_RUN, and the per-db quarantine marker; does NOT write
 # pending-GC / pending-push markers (those are flatten-remediation state).
+# Refuses while a pending-GC marker stands: that flatten waits for its proof on
+# the scheduled path, and a full GC here would reclaim it unproven. Otherwise
+# the operator's call is the authorization, so every incident pin of this
+# database is removed first (ga-xluyfg.3.1).
 gc_only_database() {
   db="$1"
 
@@ -4648,6 +5414,9 @@ gc_only_database() {
     esac
   fi
 
+  if marker_dirs_block "$db" "$quarantine_dir" "$pending_gc_dir"; then
+    return 1
+  fi
   if has_compact_marker "$quarantine_dir" "$db"; then
     # Same operator-visible state as a scheduled refusal, so it reports the
     # same way: stdout alone leaves the quarantine off the bus entirely.
@@ -4657,12 +5426,22 @@ gc_only_database() {
   if in_progress_marker_blocks "$db"; then
     return 1
   fi
+  if has_compact_marker "$pending_gc_dir" "$db"; then
+    printf 'compact: db=%s a pending-GC marker stands at %s (reason=%s) — refusing --gc-only: that flatten must be proven again before its history is reclaimed; run gc dolt compact --only-db %s\n' \
+      "$db" "$(compact_marker_path "$pending_gc_dir" "$db")" \
+      "$(compact_marker_value "$pending_gc_dir" "$db" reason || true)" "$db" >&2
+    return 1
+  fi
 
   if [ -n "$dry_run" ]; then
-    printf 'compact: db=%s — dry-run (would reclaim via DOLT_GC --full)\n' "$db"
+    printf 'compact: db=%s — dry-run (would remove its incident pins and reclaim via DOLT_GC --full)\n' "$db"
     return 0
   fi
 
+  if ! drop_pin_tags "$db" all; then
+    printf 'compact: db=%s full GC not run: an incident pin could not be removed and would keep the history it holds\n' "$db" >&2
+    return 1
+  fi
   start=$(date +%s)
   run_full_gc "$db" "gc-only reclaim" "gc-only reclaim" "$start"
 }

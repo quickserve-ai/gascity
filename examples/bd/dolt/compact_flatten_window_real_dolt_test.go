@@ -58,6 +58,12 @@ import (
 //     in the flatten-window fixture that is the probe right before the
 //     in-progress marker is written, after the run's writability probe
 //     (ga-xluyfg.3).
+//   - GC_TEST_FAIL_DIFF_STAT fails every DOLT_DIFF_STAT read, as a server that
+//     drops the connection would: the content proof cannot answer
+//     (ga-xluyfg.3.1).
+//   - GC_TEST_FAIL_FULL_GC fails CALL DOLT_GC('--full') without sending it
+//     (ga-xluyfg.3.1). Whether or not it is set, the shim writes the tags that
+//     stood when a full GC was asked for to tags_at_gc.
 //   - GC_TEST_KILL_AFTER_FLATTEN kills the compactor right after the flatten
 //     call returns, before its verdict: SIGKILL to the shim's parent (the
 //     bounded-call wrapper) and grandparent (run.sh, whose dolt_query calls
@@ -93,6 +99,56 @@ case "$*" in
     printf '%s\n' "$n" > "$GC_TEST_SHIM_DIR/headprobes"
     if [ -n "${GC_TEST_AT_HEAD_PROBE_N:-}" ] && [ "$n" = "$GC_TEST_AT_HEAD_PROBE_N" ]; then
       run_side_sql "${GC_TEST_AT_HEAD_PROBE_SQL:-}" "$GC_TEST_SHIM_DIR/probe.done"
+    fi
+    exec "$real" "$@"
+    ;;
+  *"DOLT_DIFF_STAT("*)
+    if [ -n "${GC_TEST_FAIL_DIFF_STAT:-}" ]; then
+      echo "gc test: diff stat unavailable" >&2
+      exit 1
+    fi
+    run_side_sql "${GC_TEST_AT_DIFF_STAT_SQL:-}" "$GC_TEST_SHIM_DIR/diffstat.done"
+    exec "$real" "$@"
+    ;;
+  *"SELECT COUNT(*) AS n FROM dolt_log('"*)
+    if [ -n "${GC_TEST_FAIL_GONE_PROBE:-}" ]; then
+      echo "gc test: connection refused" >&2
+      exit 1
+    fi
+    exec "$real" "$@"
+    ;;
+  *"SELECT COUNT(*) FROM dolt_log WHERE commit_hash = '"*)
+    if [ -n "${GC_TEST_AFTER_ANCESTRY_SQL:-}" ]; then
+      rc=0
+      "$real" "$@" || rc=$?
+      run_side_sql "$GC_TEST_AFTER_ANCESTRY_SQL" "$GC_TEST_SHIM_DIR/ancestry.done"
+      exit "$rc"
+    fi
+    exec "$real" "$@"
+    ;;
+  *"DOLT_DIFF_SUMMARY("*)
+    if [ -n "${GC_TEST_FAIL_DIFF_SUMMARY:-}" ]; then
+      echo "gc test: diff summary unavailable" >&2
+      exit 1
+    fi
+    exec "$real" "$@"
+    ;;
+  *"DOLT_GC('--full')"*)
+    if [ -n "${GC_TEST_MARKER_AT_GC:-}" ]; then
+      cp "$GC_TEST_MARKER_AT_GC" "$GC_TEST_SHIM_DIR/marker_at_gc"
+    fi
+    "$real" --host 127.0.0.1 --port "$GC_DOLT_PORT" --user root --no-tls \
+      --use-db beads sql -r csv -q "SELECT tag_name FROM dolt_tags" > "$GC_TEST_SHIM_DIR/tags_at_gc" 2>&1 || \
+      echo "gc-compact-pin: the tags could not be read" >> "$GC_TEST_SHIM_DIR/tags_at_gc"
+    if [ -n "${GC_TEST_FAIL_FULL_GC:-}" ]; then
+      echo "gc test: full GC failed" >&2
+      exit 1
+    fi
+    if [ -n "${GC_TEST_LOSE_FULL_GC_ANSWER:-}" ]; then
+      "$real" "$@" > "$GC_TEST_SHIM_DIR/full_gc.out" 2>&1
+      printf '%s\n' "$?" > "$GC_TEST_SHIM_DIR/full_gc.done"
+      echo "gc test: connection lost after full GC" >&2
+      exit 1
     fi
     exec "$real" "$@"
     ;;
@@ -281,6 +337,9 @@ func assertFlattenQuarantined(t *testing.T, cityPath, out string, err error, rea
 		t.Fatalf("compact succeeded; want a quarantine (%s):\n%s", reason, out)
 	}
 	marker := flattenWindowQuarantineMarker(cityPath)
+	if _, statErr := os.Stat(marker); statErr != nil {
+		t.Fatalf("no quarantine (%s): %v\n%s", reason, statErr, out)
+	}
 	if got := compactMarkerValue(t, marker, "reason"); got != reason {
 		t.Fatalf("quarantine reason = %q, want %q\n%s", got, reason, out)
 	}

@@ -152,7 +152,11 @@ gc dolt compact --gc-only --only-db <database> --dry-run
 
 `--gc-only` refuses any database under an integrity-quarantine marker; resolve
 the underlying reason (see **Compact Quarantine Reasons** below) before
-reclaiming. Unlike the offline `dolt gc --archive-level=1` procedure above,
+reclaiming. It also refuses while a pending-GC marker stands: that flatten must
+be proven again first, which `gc dolt compact --only-db <database>` does. When it
+does run, it removes the database's incident pins (see **Incident pins** below)
+before the full GC, because your call is the authorization to reclaim what they
+hold. Unlike the offline `dolt gc --archive-level=1` procedure above,
 `--gc-only` runs against the live managed server and does not require stopping
 the city — though quiescing writers still makes the GC faster and more
 thorough.
@@ -288,7 +292,9 @@ do not bypass this guard.
 
 Markers left by runs from before this guard existed:
 
-- **`compact-pending-gc/<database>`**: the local full GC still runs. Before
+- **`compact-pending-gc/<database>`**: the local full GC still runs, but only
+  once the flatten is proven again from the marker (see **Incident pins**
+  below); a marker that records no proof is quarantined instead. Before
   it runs, the log records the marker's `compacted_from_head`, which is the
   HEAD from before the flatten. The deferred push is dropped, and the log
   warns that the remote still holds the full history. `gc dolt sync` then
@@ -433,7 +439,8 @@ pre-flight head through the checkpoint (and any writer commits after it; the
 last of these is the pre-reset head) to the watermark and the flatten commit,
 each a direct child of the one before; and `DOLT_DIFF_STAT(pre-reset head,
 flatten commit)` must show no change (certified, full GC) or rows added only
-(full GC deferred to the next run). A run writes one of these reasons:
+(full GC deferred to the next run, which makes the same comparison again before
+it reclaims anything). A run writes one of these reasons:
 
 | Reason | Meaning |
 |--------|---------|
@@ -442,6 +449,7 @@ flatten commit)` must show no change (certified, full GC) or rows added only
 | `post-flatten content proof failed` | A diff or hash probe of the content proof failed, or the table names it returned could not be decoded. |
 | `flatten failed after its checkpoint and the branch could not be restored` | The flatten call failed after the checkpoint (for example the statement after the flatten commit), and the branch was neither at the pre-flight head nor at the base, so it was left where it was. Nothing proved what it holds; read `dolt_log` and `dolt_reflog('main')` before clearing. |
 | `post-flatten final fence unproven` | Before full GC (or a deferral of it), a fresh reflog read did not prove the branch still on the flatten commit: it moved to something that is not a descendant (a merge that keeps the commit before it as a parent counts as one), even if it came back, or the read failed. `flatten_fence_check` says which. |
+| `pending-GC retry not re-proven` | A deferred full GC was refused: the pending-GC marker records no usable proof (it predates the recorded evidence, is incomplete, or is of a version this compactor does not read), the recorded flatten commit is no longer on the branch, another branch is active, or one of those reads failed. `flatten_retry_check` says which. A retry whose content comparison fails writes one of the two content reasons above instead, with its own `flatten_retry_check`. |
 
 The markers carry `flatten_checkpoint`, `flatten_pre_reset_head_proven`,
 `flatten_sequence_check`, `flatten_content_check` and `flatten_fence_check`,
@@ -449,8 +457,18 @@ and since ga-xluyfg.3 the v2 evidence: `marker_version=2`, `proof_version`,
 `run_token`, `flatten_branch`, `flatten_base`, `flatten_content_target` (the
 commit the content proof compared with the pre-reset head),
 `flatten_content_tables` and `flatten_descendants_after`. A pending-GC marker
-written by a deferral or a failed full GC carries the same fields. None of
-these reasons auto-clears. Markers written before ga-xluyfg.2 can carry the
+written by a deferral or a failed full GC carries the same fields. Since
+ga-xluyfg.3.1 they also carry the incident pin (`pin_commit`, `pin_basis`,
+`pin_tags`).
+
+One of these reasons can clear itself: `post-flatten content proof failed`, when
+the marker records a proven sequence. Nothing was found wrong there; the
+comparison could not be read. The next scheduled run makes it again between the
+two recorded commits (`flatten_pre_reset_head_proven` and
+`flatten_content_target`, never the current head). If it passes, the marker
+becomes a pending-GC marker, an alert and a `compact-quarantine-autoclear` event
+go out, and the pending-GC retry proves the flatten once more before full GC. No
+other reason in this table auto-clears. Markers written before ga-xluyfg.2 can carry the
 reasons below, which current runs no longer write:
 
 | Reason | Meaning |
@@ -480,6 +498,49 @@ full GC in the same cycle. Any probe failure, deleted or modified row, drift
 outside the proved set, or any other reason keeps the marker and blocks GC.
 You do not need to clear these by hand — check the compactor log first.
 
+### Incident pins
+
+The flatten's reset leaves the old history reachable from no branch, so any full
+GC would reclaim it, whoever ran it. Until a proof allows that, the compactor
+holds it with local Dolt tags named
+`gc-compact-pin-<database>-<pid>-<epoch>-<k|p|h>`:
+
+- `k` is made inside the flatten call, right after the checkpoint, and holds the
+  checkpoint (or a writer's commit already on top of it).
+- `p` holds the pre-reset head when that is a later commit.
+- `h` holds only the pre-flight head, when the `k` tag could not be read back.
+
+The markers say which commit is held (`pin_commit`), by which tags (`pin_tags`)
+and what that commit is (`pin_basis`: `P`, the proven pre-reset head; `R`, the last
+commit the reflog shows before the reset, when no proof could name it; `K`, what the
+checkpoint tag took; `H`, the pre-flight head; `none`; `unknown`, the tags could not
+be read). To read the
+pre-flatten rows of a quarantined database, query
+`SELECT ... FROM <table> AS OF '<pin_commit>'`.
+
+A pin survives a full GC and a server restart. Branch pushes and the backup-remote
+push do not carry it; a `dolt backup` copy does. The compactor removes a run's own
+pins, and reads back that they are gone, only right before a full GC that a passing
+proof allows. `--gc-only` removes every pin of the database. While a pin stands, the
+store keeps the whole flattened history, so a quarantine that is left standing
+costs disk. If a run finds a pin another run left behind, it names it on stderr and
+leaves it in place.
+
+What a quarantine or a deferral says about its pins is read from the server when the
+marker is written, and the pre-reset head is pinned then if no tag holds it. The same
+happens when full GC fails after the pins were removed. If the head is already gone,
+the marker says `pin_basis=none`.
+
+Before it removes the pins, the run writes a pending-GC marker with
+`full_gc_authorized`, the time a passing proof allowed this full GC, and the marker
+stays until the full GC and the push are done or handed on. A run that dies in
+between is therefore finished by the next one. If that next run finds the pre-reset
+head gone and `full_gc_authorized` set, the full GC did run: it checks that the
+flatten commit is still on the branch and goes on. If the head is gone and the line
+is empty, it quarantines. The branch is read once more right before the pins go; if
+the flatten commit is no longer on it, the pins and the marker stay and the next run
+quarantines.
+
 ### A flatten in progress, or a run that ended without a verdict
 
 Before the flatten call that holds its reset, a run writes and reads back
@@ -487,13 +548,19 @@ Before the flatten call that holds its reset, a run writes and reads back
 `flatten in progress: the run that wrote this marker has not reached its
 verdict`, with `run_token`, `pid`, `flatten_branch`, `flatten_base`,
 `flatten_preflight_head` and `flatten_checkpoint_message`). The same run
-removes it once its outcome is on record: a certified proof (just before full
-GC), a pending-GC marker for a deferral, or a quarantine marker. The
+removes it once its outcome is on record: a pending-GC marker for a certified
+proof (just before full GC) or for a deferral, or a quarantine marker. The
 replacing marker must read back complete at its exact path first; if it
 cannot be installed, the in-progress marker stays. It also stays when the
 flatten call itself fails, even after the branch is restored: a failed call
 does not show that the server has finished the statements it was sent. The
-run then appends an `outcome=` line saying what it saw.
+run then appends an `outcome=` line saying what it saw. A `pin_held=` line names
+the commit and tags that hold the flattened history, and `flatten_pin_tag` the tag
+the flatten call was to make, so a run killed inside the call can still be read.
+
+A run killed after it wrote its pending-GC marker but before it removed this one did
+record its verdict. The next run sees that both carry the same `run_token` and that
+no `outcome=` line was added, removes the in-progress marker and goes on.
 
 While it stands, the scheduled flatten, `--gc-only` and the bare GC all refuse
 the database, and each refusal raises a `dolt.compact.quarantine` event of
@@ -544,7 +611,10 @@ uses the compactor's.
    no deleted or modified rows and no table of P missing, and a commit you
    compared must still be on the branch (`dolt_log`). Otherwise keep the
    marker and escalate.
-3. Remove the marker and rerun `gc dolt compact --only-db <database>`.
+3. Remove the marker and rerun `gc dolt compact --only-db <database>`. The dead
+   run's incident pin stays, and keeps the history it holds; once you no longer
+   need those rows, `gc dolt compact --gc-only --only-db <database>` removes it
+   and reclaims the space.
 
 Quarantine markers also carry structured evidence. New markers include the
 database name, the preflight/flatten/post-verify HEADs, preflight and
@@ -573,14 +643,17 @@ Safe marker-clear procedure:
    rows are still reachable and no unexpected table disappeared.
 5. When the evidence proves no data loss, remove only that database's marker:
    `rm .gc/runtime/packs/dolt/compact-quarantine/<database>`.
-6. Retry reclaim with `gc dolt compact --gc-only --only-db <database>`. If the
+6. Retry reclaim with `gc dolt compact --gc-only --only-db <database>`. This
+   removes the incident pins: the pre-flatten rows cannot be read afterwards. If the
    marker returns or health checks fail, preserve the marker and escalate with
    the marker contents and command output.
 
 `gc dolt compact --gc-only` and the bare-GC path refuse databases with
-quarantine or in-progress markers unconditionally. The scheduled `gc dolt compact` flatten
-path also refuses, except for the four auto-clearable reasons above, which it
-may clear on its own after proving content preservation. The refusal output
+quarantine or in-progress markers unconditionally, and `--gc-only` also refuses a
+pending-GC marker. The scheduled `gc dolt compact` flatten path also refuses,
+except for the auto-clearable reasons above (the four older ones, and
+`post-flatten content proof failed` with a proven sequence), which it may clear on
+its own after proving content preservation. The refusal output
 repeats the marker path, reason, key evidence fields, and the clear/retry
 command so operators have the next action without opening this runbook first.
 

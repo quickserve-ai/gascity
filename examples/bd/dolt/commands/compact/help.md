@@ -16,7 +16,8 @@ Compact only rewrites history that this city grew.
   Compact skips the flatten and the push, and runs a bare `CALL DOLT_GC()`
   instead. `.no-sync`, `--skip-fetch`, and `--dry-run` do not bypass this.
   - A pending-GC marker left by an earlier flatten still gets its local
-    `DOLT_GC('--full')`. The deferred push is dropped, and the log says so.
+    `DOLT_GC('--full')`, once the flatten is proven again from the commits the
+    marker records; otherwise it is quarantined. The deferred push is dropped, and the log says so.
     The log also records the marker's `compacted_from_head` (the pre-flatten
     HEAD) before the GC runs.
   - A pending-push marker is held untouched. It is not force-pushed. Compact
@@ -58,7 +59,10 @@ Compact only rewrites history that this city grew.
   disk space is never reclaimed. Unlike a bare working-set GC, `--full` rewrites
   `oldgen`, so the orphaned history is actually freed. Refuses any database that
   carries an integrity-quarantine marker and prints the marker evidence plus the
-  safe clear/retry requirements.
+  safe clear/retry requirements. Also refuses while a pending-GC marker stands
+  (that flatten must be proven again first). Removes the database's
+  `gc-compact-pin-*` tags before the GC: the pre-flatten rows they hold cannot be
+  read afterwards.
 
 - `--only-db <name>` — Restrict the run to the named database. Repeatable, and
   augments `GC_DOLT_COMPACT_ONLY_DBS`. Use this to reclaim a single stranded
