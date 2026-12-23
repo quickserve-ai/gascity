@@ -107,20 +107,28 @@ func TestBazelWorkflowForkUnitLaneSwap(t *testing.T) {
 // several shards at once their waits run out: one shard at a time passed 14 of
 // 14, four at once 7 of 14 (runs 51233554058 and 51218432705).
 func TestBazelForkIntegrationLaneFitsItsRunner(t *testing.T) {
+	const toolsIf = "(matrix.lane == 'integration' || matrix.lane == 'integration-packages' || matrix.lane == 'integration-smoke') && " +
+		"(needs.rbe.outputs.mode == 'cache' || needs.rbe.outputs.mode == 'local' || steps.bazel-fallback.outcome == 'success')"
+	const capBlock = `if [ "$FORK_RUNNER" = true ] && [ "$LANE" = integration ]; then
+  opts+=(--local_test_jobs=1)
+fi
+`
 	var tools, capped bool
 	for _, step := range readMultiLaneWorkflow(t).Jobs["lane"].Steps {
 		switch {
 		case step.Name == "Host tools for locally run integration tests":
-			tools = strings.Contains(step.If, "matrix.lane == 'integration' ")
+			tools = true
+			if step.If != toolsIf {
+				t.Errorf("host tools step if %q; want %q", step.If, toolsIf)
+			}
 		case step.ID == "test":
-			capped = strings.Contains(step.Run, `if [ "$FORK_RUNNER" = true ] && [ "$LANE" = integration ]; then`) &&
-				strings.Contains(step.Run, "opts+=(--local_test_jobs=1)")
+			capped = strings.Contains(step.Run, capBlock)
 		}
 	}
 	if !tools {
-		t.Error("the host tools step does not cover the integration lane")
+		t.Error("job lane has no host tools step")
 	}
 	if !capped {
-		t.Error("the bazel test step does not run the fork's integration lane one shard at a time")
+		t.Errorf("the bazel test step does not run the fork's integration lane one shard at a time; want this block:\n%s", capBlock)
 	}
 }
