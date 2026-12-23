@@ -24,6 +24,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -347,6 +348,9 @@ var (
 	// schedulerRepeatInFlightLine is the same race on an order that has fired
 	// before: an overdue line, then the tracking bead of the run now going.
 	schedulerRepeatInFlightLine = regexp.MustCompile(`^\S+: last fired \S+ ago, expected every \S+ \(overdue\), gated on open work (\S+) \((\S+) old, unassigned; order-tracking bead: a dispatch is in flight\)$`)
+	// schedulerStaleInFlightLine is a stale line whose late run is the one now
+	// going: the age and interval of schedulerStaleLine, then the gate above.
+	schedulerStaleInFlightLine = regexp.MustCompile(`^\S+: last fired (\S+) ago, expected every (\S+) \(CRITICAL: stale\), gated on open work (\S+) \((\S+) old, unassigned; order-tracking bead: a dispatch is in flight\)$`)
 )
 
 // schedulerLagOnly reports whether the run's ONLY blocking failure is the test
@@ -370,7 +374,11 @@ var (
 // 38771902221). An overdue order may be read mid-dispatch the same way (run
 // 50551462371). That line is only evidence of firing, as it is without the
 // gate, and the caller then waits for its bead to close (awaitDispatchEnd): a
-// bead whose close failed looks the same for its first minute.
+// bead whose close failed looks the same for its first minute. A stale line
+// may carry that gate too, judged by the same age limit as one without it and
+// by the same wait for its bead ("dolt-health: last fired 2m ago ... CRITICAL:
+// stale), gated on open work ...", the late run already going as doctor reads;
+// gascity #423, job "bazel / acceptance").
 // A lookup timeout, a never-fired order on an older controller or with no
 // order shown firing, an unreadable history, or any other failing check is
 // NOT lag and stays fatal: those are the defects this assertion has caught
@@ -405,6 +413,16 @@ func schedulerLagOnly(report doctorReport) bool {
 			switch {
 			case schedulerStaleLine.MatchString(d):
 				if !schedulerLateNotStopped(schedulerStaleLine.FindStringSubmatch(d)) {
+					return false
+				}
+				lagged, fired = true, true
+			case schedulerStaleInFlightLine.MatchString(d):
+				m := schedulerStaleInFlightLine.FindStringSubmatch(d)
+				if !schedulerLateNotStopped(m[:3]) {
+					return false
+				}
+				age, err := time.ParseDuration(m[4])
+				if err != nil || age > schedulerDispatchInFlight {
 					return false
 				}
 				lagged, fired = true, true
@@ -568,8 +586,17 @@ func TestSchedulerLagOnly(t *testing.T) {
 			"gate-sweep: last fired 2m ago, expected every 1m (overdue), gated on open work af-wisp-hf7 (2m old, unassigned; order-tracking bead: a dispatch is in flight)"), false},
 		{"overdue order gated on another bead", report(1, false, stale,
 			"gate-sweep: last fired 1m ago, expected every 1m (overdue), gated on open work ga-1 (0s old, unassigned)"), false},
-		{"stale repeat dispatch in flight", report(1, false,
-			"gate-sweep: last fired 3m ago, expected every 1m (CRITICAL: stale), gated on open work af-wisp-hf7 (0s old, unassigned; order-tracking bead: a dispatch is in flight)"), false},
+		{"stale repeat dispatch in flight", report(1, false, // gascity #423
+			"dolt-health: last fired 2m ago, expected every 1m (CRITICAL: stale), gated on open work af-wisp-hf7 (0s old, unassigned; order-tracking bead: a dispatch is in flight)",
+			"13 other scheduled order(s) current"), true},
+		{"stale repeat dispatch past the lag bound: stopped, not late", report(1, false,
+			"dolt-health: last fired 6m ago, expected every 1m (CRITICAL: stale), gated on open work af-wisp-hf7 (0s old, unassigned; order-tracking bead: a dispatch is in flight)"), false},
+		{"stale repeat dispatch past the in-flight bound: stuck", report(1, false,
+			"dolt-health: last fired 2m ago, expected every 1m (CRITICAL: stale), gated on open work af-wisp-hf7 (2m old, unassigned; order-tracking bead: a dispatch is in flight)"), false},
+		{"stale repeat dispatch on a longer interval", report(1, false,
+			"wisp-gc: last fired 3h ago, expected every 1h (CRITICAL: stale), gated on open work af-wisp-hf7 (0s old, unassigned; order-tracking bead: a dispatch is in flight)"), false},
+		{"stale tracking bead with a holder", report(1, false,
+			"dolt-health: last fired 2m ago, expected every 1m (CRITICAL: stale), gated on open work af-wisp-hf7 (0s old, gc-1; order-tracking bead: a dispatch is in flight)"), false},
 		{"repeat dispatch in flight alone", report(1, false,
 			"gate-sweep: last fired 1m ago, expected every 1m (overdue), gated on open work af-wisp-hf7 (0s old, unassigned; order-tracking bead: a dispatch is in flight)",
 			"13 other scheduled order(s) current"), false},
@@ -1017,11 +1044,12 @@ func testRepeatDispatchBeads(t *testing.T) {
 		Name: "order-firing-current", Details: []string{
 			"gate-sweep: last fired 1m ago, expected every 1m (overdue), gated on open work af-wisp-hf7 (0s old, unassigned; order-tracking bead: a dispatch is in flight)",
 			"mol-x: last fired 1m ago, expected every 1m (overdue), gated on open work ga-1 (5m old, unassigned)",
+			"dolt-health: last fired 2m ago, expected every 1m (CRITICAL: stale), gated on open work af-wisp-k2p (0s old, unassigned; order-tracking bead: a dispatch is in flight)",
 			"order-tracking-sweep: never fired since controller start 2m ago",
 		},
 	}}})
-	if len(got) != 1 || got[0] != "af-wisp-hf7" {
-		t.Errorf("repeatDispatchBeads = %v, want [af-wisp-hf7]", got)
+	if want := []string{"af-wisp-hf7", "af-wisp-k2p"}; !slices.Equal(got, want) {
+		t.Errorf("repeatDispatchBeads = %v, want %v", got, want)
 	}
 	for out, want := range map[string]bool{
 		`[{"id":"af-wisp-hf7","status":"closed"}]`:   true,
@@ -1204,7 +1232,7 @@ func awaitFirstFirings(ctx context.Context, t *testing.T, run func() (string, er
 }
 
 // repeatDispatchBeads names the order-tracking beads a tolerated report's
-// overdue orders are gated on.
+// overdue and stale orders are gated on.
 func repeatDispatchBeads(report doctorReport) []string {
 	var beads []string
 	for _, r := range report.Results {
@@ -1214,6 +1242,8 @@ func repeatDispatchBeads(report doctorReport) []string {
 		for _, d := range r.Details {
 			if m := schedulerRepeatInFlightLine.FindStringSubmatch(d); m != nil {
 				beads = append(beads, m[1])
+			} else if m := schedulerStaleInFlightLine.FindStringSubmatch(d); m != nil {
+				beads = append(beads, m[3])
 			}
 		}
 	}
