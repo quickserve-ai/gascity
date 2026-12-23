@@ -2196,9 +2196,11 @@ func startIsolatedSupervisor(t *testing.T, env []string, gcHome string) {
 	t.Helper()
 
 	logPath := filepath.Join(gcHome, "supervisor.log")
-	logFile, err := os.Create(logPath)
+	// Append: restartIsolatedSupervisor starts a second supervisor on the same
+	// path, and the first one's lines may hold the cause of a failure.
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
-		t.Fatalf("creating isolated supervisor log: %v", err)
+		t.Fatalf("opening isolated supervisor log: %v", err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -2232,13 +2234,19 @@ func startIsolatedSupervisor(t *testing.T, env []string, gcHome string) {
 				cancel()
 				waitForIntegrationSupervisorDone(cmd, done, integrationSupervisorWaitDelay)
 				_ = logFile.Close()
+				if t.Failed() {
+					// The log is under a temp root that is about to go, and it
+					// is the only place a stop that errors says so.
+					logTail, err := readFileTail(logPath, 16<<10)
+					t.Logf("isolated supervisor log (last 16 KiB, read error %v):\n%s", err, logTail)
+				}
 			})
 			return
 		}
 		select {
 		case err := <-done:
 			_ = logFile.Close()
-			logData, _ := os.ReadFile(logPath)
+			logData, _ := readFileTail(logPath, 16<<10)
 			if err == nil {
 				t.Fatalf("isolated supervisor exited early:\n%s", string(logData))
 			}
@@ -2251,8 +2259,22 @@ func startIsolatedSupervisor(t *testing.T, env []string, gcHome string) {
 	cancel()
 	waitForIntegrationSupervisorDone(cmd, done, integrationSupervisorWaitDelay)
 	_ = logFile.Close()
-	logData, _ := os.ReadFile(logPath)
+	logData, _ := readFileTail(logPath, 16<<10)
 	t.Fatalf("isolated supervisor did not become ready:\n%s", string(logData))
+}
+
+// readFileTail returns at most the last limit bytes of the file at path.
+func readFileTail(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close() //nolint:errcheck // read-only
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(io.NewSectionReader(f, max(0, info.Size()-limit), limit))
 }
 
 // supervisorStatusConfirmsPID reports whether `gc supervisor status` output
