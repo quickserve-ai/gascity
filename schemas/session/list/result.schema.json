@@ -118,6 +118,10 @@
           "last_nudge_refused_reason": {
             "type": "string"
           },
+          "start_failures": {
+            "type": "integer",
+            "minimum": 1
+          },
           "attached": {
             "type": "boolean"
           },

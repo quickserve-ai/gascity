@@ -1,6 +1,7 @@
 package session
 
 import (
+	"strconv"
 	"strings"
 	"time"
 )
@@ -369,6 +370,26 @@ func LifecycleResetPendingReasonVisible(status string, metadata map[string]strin
 	return lifecycleResetPendingReasonVisible(view, metadata, sessionName, isRunning)
 }
 
+// StartFailureCount parses the mirrored count of failed starts in a row
+// (startup_health_active_count); absent, "0" or malformed is 0.
+func StartFailureCount(raw string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
+// startFailureReason names a run of failed starts, "" for none. It carries the
+// count only: a start's error text can hold a credential, so it stays on the
+// startup-health episode (ga-plp2mk).
+func startFailureReason(raw string) string {
+	if n := StartFailureCount(raw); n > 0 {
+		return "start-failed(" + strconv.Itoa(n) + ")"
+	}
+	return ""
+}
+
 func lifecycleDisplayReasonFromView(view LifecycleView, metadata map[string]string) string {
 	if view.Terminal {
 		return ""
@@ -379,6 +400,8 @@ func lifecycleDisplayReasonFromView(view LifecycleView, metadata map[string]stri
 	if strings.TrimSpace(metadata[SessionCircuitStateMetadataKey]) == SessionCircuitStateOpen {
 		return LifecycleReasonCircuitOpen
 	}
+	startFailed := startFailureReason(metadata["startup_health_active_count"])
+	waiting := strings.TrimSpace(metadata["wait_hold"]) != ""
 	if raw := strings.TrimSpace(metadata["sleep_reason"]); raw != "" {
 		reason := SleepReason(raw)
 		staleTimedQuarantine := (reason == SleepReasonQuarantine || reason == SleepReasonContextChurn || reason == SleepReasonRateLimit) &&
@@ -387,14 +410,17 @@ func lifecycleDisplayReasonFromView(view LifecycleView, metadata map[string]stri
 		staleTimedHold := reason == SleepReasonUserHold &&
 			strings.TrimSpace(metadata["held_until"]) != "" &&
 			!view.HasBlocker(BlockerHeld)
-		if !staleTimedQuarantine && !staleTimedHold {
+		if !staleTimedQuarantine && !staleTimedHold && (reason != SleepReasonQuarantine || startFailed == "") {
 			return raw
 		}
+	}
+	if startFailed != "" && !waiting && !view.HasBlocker(BlockerHeld) {
+		return startFailed
 	}
 	if view.HasBlocker(BlockerQuarantined) {
 		return string(SleepReasonQuarantine)
 	}
-	if strings.TrimSpace(metadata["wait_hold"]) != "" {
+	if waiting {
 		return string(SleepReasonWaitHold)
 	}
 	if view.HasBlocker(BlockerHeld) {
@@ -418,6 +444,8 @@ func lifecycleDisplayReasonFromViewInfo(view LifecycleView, info Info) string {
 	if strings.TrimSpace(info.SessionCircuitState) == SessionCircuitStateOpen {
 		return LifecycleReasonCircuitOpen
 	}
+	startFailed := startFailureReason(info.StartFailures)
+	waiting := strings.TrimSpace(info.WaitHold) != ""
 	if raw := strings.TrimSpace(info.SleepReason); raw != "" {
 		reason := SleepReason(raw)
 		staleTimedQuarantine := (reason == SleepReasonQuarantine || reason == SleepReasonContextChurn || reason == SleepReasonRateLimit) &&
@@ -426,14 +454,17 @@ func lifecycleDisplayReasonFromViewInfo(view LifecycleView, info Info) string {
 		staleTimedHold := reason == SleepReasonUserHold &&
 			strings.TrimSpace(info.HeldUntil) != "" &&
 			!view.HasBlocker(BlockerHeld)
-		if !staleTimedQuarantine && !staleTimedHold {
+		if !staleTimedQuarantine && !staleTimedHold && (reason != SleepReasonQuarantine || startFailed == "") {
 			return raw
 		}
+	}
+	if startFailed != "" && !waiting && !view.HasBlocker(BlockerHeld) {
+		return startFailed
 	}
 	if view.HasBlocker(BlockerQuarantined) {
 		return string(SleepReasonQuarantine)
 	}
-	if strings.TrimSpace(info.WaitHold) != "" {
+	if waiting {
 		return string(SleepReasonWaitHold)
 	}
 	if view.HasBlocker(BlockerHeld) {

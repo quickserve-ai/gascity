@@ -168,6 +168,7 @@ var infoKeyCodec = []infoKeySpec{
 	{"wait_hold", func(i *Info, v string) { i.WaitHold = v }},
 	{"churn_count", func(i *Info, v string) { i.ChurnCount = v }},
 	{"resume_failures", func(i *Info, v string) { i.ResumeFailures = v }},
+	{"startup_health_active_count", func(i *Info, v string) { i.StartFailures = v }},
 	{"resume_launch", func(i *Info, v string) { i.ResumeLaunch = v }},
 	{"idle_respawn_attempts", func(i *Info, v string) { i.IdleRespawnAttempts = v }},
 	{"idle_respawn_bead_id", func(i *Info, v string) { i.IdleRespawnBeadID = v }},
