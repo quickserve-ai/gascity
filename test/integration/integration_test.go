@@ -2232,6 +2232,12 @@ func startIsolatedSupervisor(t *testing.T, env []string, gcHome string) {
 				cancel()
 				waitForIntegrationSupervisorDone(cmd, done, integrationSupervisorWaitDelay)
 				_ = logFile.Close()
+				if t.Failed() {
+					// The log is under a temp root that is about to go, and it
+					// is the only place a stop that errors says so.
+					logData, err := os.ReadFile(logPath)
+					t.Logf("isolated supervisor log (last 16 KiB, read error %v):\n%s", err, logData[max(0, len(logData)-16<<10):])
+				}
 			})
 			return
 		}
