@@ -64,6 +64,11 @@ func hasAny(patch session.MetadataPatch, keys ...string) bool {
 	return false
 }
 
+// failureCaps are the caps a failure Call accrues a failed start with.
+func failureCaps() txCaps {
+	return txCaps{episode: startupHealthRecord{store: beads.NewMemStore()}, start: startCaps{sp: newSimProvider(), clock: newFakePlannerClock(gatherNow)}}
+}
+
 // Kills a v2 wake failure that probes only the default transcript roots
 // (mc-zmg7h): a failed start of a claude conversation kept only under a
 // configured observe path keeps its key and hash and accrues the attempt;
@@ -80,7 +85,7 @@ func TestAbandonKeepsConversationUnderObservePaths(t *testing.T) {
 			"session_key", "k-1", "started_config_hash", "h-1", "wake_attempts", "0")
 		v := abandonView(k, row, txRuntime{Class: rtAbsent}, startFailureRead{})
 		f := failStart(v, startOutcome{}, causeStartError, errors.New("boom")).Pass.(startEnd).failed
-		read := readStartFailure(context.Background(), txCaps{}, *f)
+		read := readStartFailure(context.Background(), failureCaps(), *f)
 		step := abandonStep(abandonView(k, row, txRuntime{Class: rtAbsent}, read))
 		if read.keeps != observed || hasAny(step.Write, "session_key", "started_config_hash") == observed || step.Write["wake_attempts"] != "1" {
 			t.Fatalf("observed %v: keeps %v, write %+v; want the conversation kept=%v and the attempt accrued", observed, read.keeps, step.Write, observed)
@@ -252,7 +257,7 @@ func TestFailureCallClassifiesTheResume(t *testing.T) {
 		t.Fatalf("a death with a blank pane: %+v, want counted alone", rf)
 	}
 	refused := failStart(v, out, causeStartError, fmt.Errorf("%w; last pane output: No conversation found with session ID: k-1", runtime.ErrSessionDiedDuringStartup)).Pass.(startEnd).failed
-	if r := readStartFailure(context.Background(), txCaps{}, *refused); !r.resume.refused || !r.resume.counted {
+	if r := readStartFailure(context.Background(), failureCaps(), *refused); !r.resume.refused || !r.resume.counted {
 		t.Fatalf("the failure Call's read %+v, want the refusal classified", r.resume)
 	}
 }
@@ -994,7 +999,7 @@ func TestReadStartFailureAccrues(t *testing.T) {
 		{"unattributed name collision", startFailure{cause: causeAttribution, err: runtime.ErrSessionExists, pending: true}, "", false, false},
 		{"terminal", startFailure{cause: causeStartError, err: boom, pending: true, terminal: "model_not_found"}, "", false, false},
 		{"rate-limited", startFailure{cause: causeStartError, err: boom, pending: true, peek: true}, "Usage limit reached", false, true},
-		{"any other", startFailure{cause: causeStartError, err: boom}, "", false, false},
+		{"existing row", startFailure{cause: causeStartError, err: boom}, "", true, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			m := beads.NewMemStore()

@@ -188,7 +188,7 @@ func TestAcceptStartupDialogsAcceptsPiTrustDialog(t *testing.T) {
 	}
 }
 
-func TestAcceptStartupDialogsSelectsClaudeResumeAsIs(t *testing.T) {
+func TestAcceptStartupDialogsResumesClaudeFromSummary(t *testing.T) {
 	withZeroDialogTimings(t)
 	dialogPollTimeout = time.Second
 
@@ -197,15 +197,7 @@ func TestAcceptStartupDialogsSelectsClaudeResumeAsIs(t *testing.T) {
 		context.Background(),
 		func(_ int) (string, error) {
 			if len(sent) == 0 {
-				return strings.Join([]string{
-					"This session is 1h 55m old and 212.7k tokens.",
-					"",
-					"❯ 1. Resume from summary (recommended)",
-					"  2. Resume full session as-is",
-					"  3. Don't ask me again",
-					"",
-					"Enter to confirm · Esc to cancel",
-				}, "\n"), nil
+				return claudeResumeMenuPane, nil
 			}
 			return "❯ ", nil
 		},
@@ -217,42 +209,8 @@ func TestAcceptStartupDialogsSelectsClaudeResumeAsIs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AcceptStartupDialogs() error = %v", err)
 	}
-	if !reflect.DeepEqual(sent, []string{"Down", "Enter"}) {
-		t.Fatalf("sent keys = %v, want [Down Enter]", sent)
-	}
-}
-
-func TestAcceptStartupDialogsFromStreamSelectsClaudeResumeAsIs(t *testing.T) {
-	withZeroDialogTimings(t)
-
-	snapshots := make(chan string, 2)
-	snapshots <- strings.Join([]string{
-		"This session is 1h 55m old and 212.7k tokens.",
-		"",
-		"❯ 1. Resume from summary (recommended)",
-		"  2. Resume full session as-is",
-		"  3. Don't ask me again",
-		"",
-		"Enter to confirm · Esc to cancel",
-	}, "\n")
-	snapshots <- "❯ "
-	close(snapshots)
-
-	var sent []string
-	err := AcceptStartupDialogsFromStream(
-		context.Background(),
-		time.Second,
-		snapshots,
-		func(keys ...string) error {
-			sent = append(sent, keys...)
-			return nil
-		},
-	)
-	if err != nil {
-		t.Fatalf("AcceptStartupDialogsFromStream() error = %v", err)
-	}
-	if !reflect.DeepEqual(sent, []string{"Down", "Enter"}) {
-		t.Fatalf("sent keys = %v, want [Down Enter]", sent)
+	if !reflect.DeepEqual(sent, []string{"Enter"}) {
+		t.Fatalf("sent keys = %v, want [Enter]", sent)
 	}
 }
 
@@ -1521,8 +1479,8 @@ func TestAcceptStartupDialogsAcceptsClaudeThemePicker(t *testing.T) {
 // (AcceptStartupDialogsFromStreamWithStatus, dialog.go:150), which the
 // polling-path twin TestAcceptStartupDialogsAcceptsClaudeThemePicker does not
 // exercise. It proves the picker is accepted with Enter and — because the
-// picker must not be mistaken for readiness — the next startup dialog in the
-// same stream (here the Claude resume selector) still advances afterward.
+// picker must not be mistaken for readiness — the stream goes on to the next
+// startup dialog (here the Claude resume menu, which it leaves to live reads).
 func TestAcceptStartupDialogsFromStreamAcceptsClaudeThemePicker(t *testing.T) {
 	withZeroDialogTimings(t)
 
@@ -1552,8 +1510,8 @@ func TestAcceptStartupDialogsFromStreamAcceptsClaudeThemePicker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AcceptStartupDialogsFromStream() error = %v", err)
 	}
-	if !reflect.DeepEqual(sent, []string{"Enter", "Down", "Enter"}) {
-		t.Fatalf("sent keys = %v, want [Enter Down Enter] (accept theme, then advance the resume dialog)", sent)
+	if !reflect.DeepEqual(sent, []string{"Enter"}) {
+		t.Fatalf("sent keys = %v, want [Enter] (accept theme; the resume menu is left to live reads)", sent)
 	}
 }
 
