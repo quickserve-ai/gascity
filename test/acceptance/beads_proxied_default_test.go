@@ -471,6 +471,7 @@ func schedulerLagOnly(report doctorReport) bool {
 // loaded runner missing ticks. The check goes CRITICAL at 3x the interval, so
 // this tolerates a few missed ticks; an order older than this has stopped, and
 // a stopped scheduler is the controller regression the assertion must catch.
+// The check prints the age rounded to the minute, so "5m" covers up to 5m29s.
 const schedulerMaxLag = 5 * time.Minute
 
 // schedulerColdStart is how old a controller may be while an order still
@@ -589,6 +590,8 @@ func TestSchedulerLagOnly(t *testing.T) {
 		{"stale repeat dispatch in flight", report(1, false, // gascity #423
 			"dolt-health: last fired 2m ago, expected every 1m (CRITICAL: stale), gated on open work af-wisp-hf7 (0s old, unassigned; order-tracking bead: a dispatch is in flight)",
 			"13 other scheduled order(s) current"), true},
+		{"stale repeat dispatch at both bounds", report(1, false,
+			"dolt-health: last fired 5m ago, expected every 1m (CRITICAL: stale), gated on open work af-wisp-hf7 (1m old, unassigned; order-tracking bead: a dispatch is in flight)"), true},
 		{"stale repeat dispatch past the lag bound: stopped, not late", report(1, false,
 			"dolt-health: last fired 6m ago, expected every 1m (CRITICAL: stale), gated on open work af-wisp-hf7 (0s old, unassigned; order-tracking bead: a dispatch is in flight)"), false},
 		{"stale repeat dispatch past the in-flight bound: stuck", report(1, false,
