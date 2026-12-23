@@ -114,6 +114,11 @@ func readStartFailure(ctx context.Context, c txCaps, f startFailure) startFailur
 	case f.pending, f.cause == causePrepare, f.cause == causeAttribution:
 		_ = c.episode.fail(f.episode, f.err, c.start.clock.Now())
 	default:
+		// An existing row's own counter returns to zero when its quarantine
+		// expires and keeps no cause; the episode keeps both (ga-plp2mk).
+		if startFailureCounts(f.err) {
+			_ = c.episode.fail(f.episode, f.err, c.start.clock.Now())
+		}
 		r.keeps = wakeFailureKeepsConversation(f.row, launchTranscriptRoots(f.cfg, f.launch))
 		r.resume = startResumeFailure(f.resumed, f.died, f.row.SessionKey, f.err, pane)
 	}

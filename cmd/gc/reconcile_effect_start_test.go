@@ -591,7 +591,7 @@ func TestV2ProbesTheLaunchConfigDir(t *testing.T) {
 		}
 		v := abandonView(k, row, txRuntime{Class: rtAbsent}, startFailureRead{})
 		f := failStart(v, startOutcome{tp: tp}, causeStartError, errors.New("boom")).Pass.(startEnd).failed
-		if read := readStartFailure(context.Background(), txCaps{}, *f); read.keeps != c.found {
+		if read := readStartFailure(context.Background(), failureCaps(), *f); read.keeps != c.found {
 			t.Errorf("%s: the failure Call's probe keeps %v, want %v", c.name, read.keeps, c.found)
 		}
 	}

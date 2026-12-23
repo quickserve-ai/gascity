@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1283,7 +1284,7 @@ type startOps interface {
 	isRuntimeRunning(name string, processNames []string) bool
 	killSession(name string) error
 	waitForCommand(ctx context.Context, name string, timeout time.Duration) error
-	acceptStartupDialogs(ctx context.Context, name string) error
+	acceptStartupDialogs(ctx context.Context, name string, opts ...runtime.StartupDialogOption) error
 	waitForReady(ctx context.Context, name string, rc *RuntimeConfig, timeout time.Duration) error
 	hasSession(name string) (bool, error)
 	capturePane(name string, lines int) (string, error)
@@ -1414,8 +1415,8 @@ func (o *tmuxStartOps) waitForCommand(ctx context.Context, name string, timeout 
 	return o.tm.WaitForCommand(ctx, name, supportedShells, timeout)
 }
 
-func (o *tmuxStartOps) acceptStartupDialogs(ctx context.Context, name string) error {
-	return o.tm.AcceptStartupDialogs(ctx, name)
+func (o *tmuxStartOps) acceptStartupDialogs(ctx context.Context, name string, opts ...runtime.StartupDialogOption) error {
+	return o.tm.AcceptStartupDialogs(ctx, name, opts...)
 }
 
 // waitForReady polls the agent pane, not the active one: a human's split or
@@ -1950,6 +1951,16 @@ func doRelaunchSession(ctx context.Context, ops startOps, name string, cfg runti
 // capture it).
 var startupDialogWarningOut io.Writer = os.Stderr
 
+// launchResumesClaude reports whether a launch resumes an earlier Claude
+// conversation by flag. Only such a start can meet Claude's resume menu.
+func launchResumesClaude(cfg runtime.Config) bool {
+	return slices.Contains(cfg.ProcessNames, "claude") &&
+		slices.ContainsFunc(strings.Fields(cfg.Command), func(arg string) bool {
+			flag, _, _ := strings.Cut(strings.Trim(arg, `'"`), "=")
+			return slices.Contains([]string{"--resume", "-r", "--continue", "-c"}, flag)
+		})
+}
+
 // launchOrchestration runs the post-agent-launch startup steps against a session
 // whose agent pane has just been created (doStartSession) or respawned (the
 // un-weld relaunch path): wait for the agent command, accept startup dialogs
@@ -1966,13 +1977,17 @@ func launchOrchestration(ctx context.Context, ops startOps, name string, cfg run
 		}
 	}
 
+	// Both dialog passes share the one Enter that answers Claude's resume menu.
+	var resumeMenuAnswered bool
+	dialogOpts := []runtime.StartupDialogOption{runtime.WithResumeMenuAnswered(&resumeMenuAnswered)}
+
 	// Step 3: Accept startup dialogs (workspace trust + bypass permissions).
 	// Always attempted when process names are set, since any Claude-like
 	// agent may show a trust dialog regardless of EmitsPermissionWarning.
 	if runtime.ShouldAcceptStartupDialogs(cfg) {
 		// Best-effort: a trust dialog left unconfirmed here is retried by
 		// the post-readiness pass below, which reports it if it persists.
-		_ = ops.acceptStartupDialogs(ctx, name)
+		_ = ops.acceptStartupDialogs(ctx, name, dialogOpts...)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -2002,7 +2017,13 @@ func launchOrchestration(ctx context.Context, ops startOps, name string, cfg run
 		// Best-effort, but a trust dialog this last pass still could not
 		// confirm is left on screen with the cursor off the trust row, where
 		// any later Enter would answer it. Say so instead of dropping it.
-		if err := ops.acceptStartupDialogs(ctx, name); errors.Is(err, runtime.ErrWorkspaceTrustUnconfirmed) {
+		// The same goes for a resume menu it did not recognize exactly
+		// (ga-y0sarb): the seat waits there, visibly, for a person.
+		if launchResumesClaude(cfg) {
+			dialogOpts = append(dialogOpts, runtime.WithResumeMenuGrace(runtime.ResumeMenuGrace))
+		}
+		if err := ops.acceptStartupDialogs(ctx, name, dialogOpts...); errors.Is(err, runtime.ErrWorkspaceTrustUnconfirmed) ||
+			errors.Is(err, runtime.ErrClaudeResumeUnanswered) {
 			_, _ = fmt.Fprintf(startupDialogWarningOut, "warning: session %q: %v\n", name, err)
 		}
 		if err := ctx.Err(); err != nil {

@@ -55,6 +55,7 @@ go_test(
         "capacity_test.go",
         "carrier_test.go",
         "composite_forwarding_test.go",
+        "dialog_claude_resume_test.go",
         "dialog_codex_late_test.go",
         "dialog_midsession_test.go",
         "dialog_model_switch_test.go",
