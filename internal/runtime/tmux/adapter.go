@@ -1977,13 +1977,17 @@ func launchOrchestration(ctx context.Context, ops startOps, name string, cfg run
 		}
 	}
 
+	// Both dialog passes share the one Enter that answers Claude's resume menu.
+	var resumeMenuAnswered bool
+	dialogOpts := []runtime.StartupDialogOption{runtime.WithResumeMenuAnswered(&resumeMenuAnswered)}
+
 	// Step 3: Accept startup dialogs (workspace trust + bypass permissions).
 	// Always attempted when process names are set, since any Claude-like
 	// agent may show a trust dialog regardless of EmitsPermissionWarning.
 	if runtime.ShouldAcceptStartupDialogs(cfg) {
 		// Best-effort: a trust dialog left unconfirmed here is retried by
 		// the post-readiness pass below, which reports it if it persists.
-		_ = ops.acceptStartupDialogs(ctx, name)
+		_ = ops.acceptStartupDialogs(ctx, name, dialogOpts...)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -2015,11 +2019,10 @@ func launchOrchestration(ctx context.Context, ops startOps, name string, cfg run
 		// any later Enter would answer it. Say so instead of dropping it.
 		// The same goes for a resume menu it did not recognize exactly
 		// (ga-y0sarb): the seat waits there, visibly, for a person.
-		var opts []runtime.StartupDialogOption
 		if launchResumesClaude(cfg) {
-			opts = append(opts, runtime.WithResumeMenuGrace(runtime.ResumeMenuGrace))
+			dialogOpts = append(dialogOpts, runtime.WithResumeMenuGrace(runtime.ResumeMenuGrace))
 		}
-		if err := ops.acceptStartupDialogs(ctx, name, opts...); errors.Is(err, runtime.ErrWorkspaceTrustUnconfirmed) ||
+		if err := ops.acceptStartupDialogs(ctx, name, dialogOpts...); errors.Is(err, runtime.ErrWorkspaceTrustUnconfirmed) ||
 			errors.Is(err, runtime.ErrClaudeResumeUnanswered) {
 			_, _ = fmt.Fprintf(startupDialogWarningOut, "warning: session %q: %v\n", name, err)
 		}

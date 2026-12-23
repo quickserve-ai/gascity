@@ -118,6 +118,9 @@ type startupDialogConfig struct {
 	// resumeMenuGrace keeps the resume-menu phase looking after the pane
 	// first looks ready. See WithResumeMenuGrace.
 	resumeMenuGrace time.Duration
+	// resumeMenuAnswered remembers, across passes, that the resume menu got
+	// its one Enter. See WithResumeMenuAnswered.
+	resumeMenuAnswered *bool
 }
 
 // ResumeMenuGrace is the WithResumeMenuGrace a provider passes when it starts
@@ -131,6 +134,14 @@ const ResumeMenuGrace = 3 * time.Second
 // which has no menu to wait for.
 func WithResumeMenuGrace(d time.Duration) StartupDialogOption {
 	return func(c *startupDialogConfig) { c.resumeMenuGrace = d }
+}
+
+// WithResumeMenuAnswered shares one Enter between the dialog passes of a single
+// start. Pass the same false-initialized variable to each: a pass that answers
+// Claude's resume menu sets it, and a later pass that still sees the menu sends
+// nothing and reports it, because the first key can still be queued.
+func WithResumeMenuAnswered(answered *bool) StartupDialogOption {
+	return func(c *startupDialogConfig) { c.resumeMenuAnswered = answered }
 }
 
 // WithTrustedImportRoot restricts external-CLAUDE.md-import auto-acceptance to
@@ -149,6 +160,9 @@ func newStartupDialogConfig(opts []StartupDialogOption) startupDialogConfig {
 		if opt != nil {
 			opt(&cfg)
 		}
+	}
+	if cfg.resumeMenuAnswered == nil {
+		cfg.resumeMenuAnswered = new(bool)
 	}
 	return cfg
 }
@@ -489,7 +503,7 @@ func acceptStartupDialogsOnce(
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := acceptClaudeResumeDialog(ctx, budget, peek, sendKeys, cfg.resumeMenuGrace); err != nil {
+	if err := acceptClaudeResumeDialog(ctx, budget, peek, sendKeys, cfg.resumeMenuGrace, cfg.resumeMenuAnswered); err != nil {
 		return fmt.Errorf("claude resume dialog: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
@@ -628,7 +642,7 @@ var ErrClaudeResumeUnanswered = errors.New("claude resume menu left unanswered")
 // before generic prompt detection.
 //
 // Enter is the only key it sends, once, and only for
-// claudeResumeMenuOnSummary. It is never repeated here: a slow Claude can still
+// claudeResumeMenuOnSummary. It is never repeated: a slow Claude can still
 // show the menu while the first Enter is queued, and a second one would answer
 // whatever screen comes next.
 // "Don't ask again" is a row of the same menu and changes the account's
@@ -637,15 +651,17 @@ var ErrClaudeResumeUnanswered = errors.New("claude resume menu left unanswered")
 // lateGrace is how long to keep looking after the pane first looks ready: a
 // resumed session can paint its transcript and prompt a moment before the
 // menu replaces them. Zero returns on the first ready frame.
+//
+// answered carries the one Enter from an earlier pass of the same start.
 func acceptClaudeResumeDialog(
 	ctx context.Context,
 	budget *startupDialogBudget,
 	peek func(lines int) (string, error),
 	sendKeys func(keys ...string) error,
 	lateGrace time.Duration,
+	answered *bool,
 ) error {
 	var (
-		answered   bool
 		unanswered bool
 		readySince time.Time
 	)
@@ -661,8 +677,8 @@ func acceptClaudeResumeDialog(
 
 		if resemblesClaudeResumeMenu(content) {
 			unanswered = true
-			if !answered && claudeResumeMenuOnSummary(content) {
-				answered = true
+			if !*answered && claudeResumeMenuOnSummary(content) {
+				*answered = true
 				budget.observe()
 				if err := sendKeys("Enter"); err != nil {
 					return err
@@ -671,7 +687,7 @@ func acceptClaudeResumeDialog(
 			sleep(ctx, dialogPollInterval)
 			continue
 		}
-		if answered {
+		if *answered {
 			// The menu is gone after our Enter.
 			budget.observe()
 			return nil
@@ -770,7 +786,7 @@ func claudeResumeMenuOnSummary(content string) bool {
 }
 
 var (
-	claudeResumeMenuHeading = regexp.MustCompile(`^This session is \d+[a-z]+( \d+[a-z]+)* old and \d+(\.\d+)?[kM]? tokens\.$`)
+	claudeResumeMenuHeading = regexp.MustCompile(`^This session is \d+[wdhms]( \d+[wdhms])* old and \d+(\.\d+)?[kM]? tokens\.$`)
 	claudeMenuOption        = regexp.MustCompile(`^(❯ ?)?\d+[.)] `)
 )
 

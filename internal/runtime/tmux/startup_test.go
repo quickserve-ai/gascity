@@ -3588,9 +3588,9 @@ func TestDoStartSession_ResumedStartWatchesForTheResumeMenu(t *testing.T) {
 	t.Cleanup(func() { startupDialogWarningOut = old })
 
 	for command, want := range map[string][]int{
-		"claude --model opus --resume 0c5f": {0, 1},
-		"claude --resume=0c5f":              {0, 1},
-		"claude --session-id 0c5f":          {0, 0},
+		"claude --model opus --resume 0c5f": {1, 2},
+		"claude --resume=0c5f":              {1, 2},
+		"claude --session-id 0c5f":          {1, 1},
 	} {
 		ops := &fakeStartOps{hasSessionResult: true}
 		cfg := runtime.Config{Command: command, ReadyPromptPrefix: "> ", ProcessNames: []string{"claude"}}

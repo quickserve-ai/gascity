@@ -132,6 +132,36 @@ func TestClaudeResumeMenuGetsOneEnter(t *testing.T) {
 	}
 }
 
+// A provider runs the dialogs twice per start. The two passes share one Enter:
+// the key from the first can still be queued when the second begins.
+func TestClaudeResumeMenuGetsOneEnterAcrossPasses(t *testing.T) {
+	stuck := newResumePane(t, claudeResumeMenuPane)
+	stuck.enters = 100
+	var answered bool
+	for pass := 1; pass <= 2; pass++ {
+		if err := stuck.accept(WithResumeMenuAnswered(&answered)); !errors.Is(err, ErrClaudeResumeUnanswered) {
+			t.Fatalf("pass %d: error = %v, want ErrClaudeResumeUnanswered", pass, err)
+		}
+	}
+	if want := []string{"Enter"}; !reflect.DeepEqual(stuck.sent, want) {
+		t.Fatalf("sent keys = %v, want %v", stuck.sent, want)
+	}
+
+	// A menu that only the second pass sees is still answered.
+	late := newResumePane(t, claudeResumeMenuPane)
+	late.menuAt = 900 * time.Millisecond
+	answered = false
+	if err := late.accept(WithResumeMenuAnswered(&answered)); err != nil || len(late.sent) != 0 {
+		t.Fatalf("first pass: sent = %v, error = %v; want none, nil", late.sent, err)
+	}
+	if err := late.accept(WithResumeMenuAnswered(&answered), WithResumeMenuGrace(ResumeMenuGrace)); err != nil {
+		t.Fatalf("second pass: error = %v", err)
+	}
+	if want := []string{"Enter"}; !reflect.DeepEqual(late.sent, want) {
+		t.Fatalf("sent keys = %v, want %v", late.sent, want)
+	}
+}
+
 // A resumed start keeps looking after the first prompt-like frame; a start
 // without the grace returns there, and misses the menu.
 func TestClaudeResumeMenuDrawnAfterThePromptIsAnswered(t *testing.T) {
@@ -173,6 +203,7 @@ func TestClaudeResumeMenuGetsNoKeyUnlessExact(t *testing.T) {
 		"changed notice": strings.Replace(claudeResumeMenuPane, "Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.",
 			"Do you want to allow this action?", 1),
 		"reworded heading":         strings.Replace(claudeResumeMenuPane, "is 1d old and 350.1k tokens.", "is old and will delete saved tokens.", 1),
+		"unknown age unit":         strings.Replace(claudeResumeMenuPane, "is 1d old", "is 1banana old", 1),
 		"other numbering":          strings.Replace(claudeResumeMenuPane, "2. Resume", "2) Resume", 1),
 		"no heading":               strings.Replace(claudeResumeMenuPane, "This session is", "That session was", 1),
 		"reworded full session":    strings.Replace(claudeResumeMenuPane, "full session as-is", "full conversation as-is", 1),
