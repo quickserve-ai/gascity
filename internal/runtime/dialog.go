@@ -652,7 +652,8 @@ var ErrClaudeResumeUnanswered = errors.New("claude resume menu left unanswered")
 // resumed session can paint its transcript and prompt a moment before the
 // menu replaces them. Zero returns on the first ready frame.
 //
-// answered carries the one Enter from an earlier pass of the same start.
+// answered carries the one Enter from an earlier pass of the same start. It is
+// set before the key goes out: a send that errors can still have delivered it.
 func acceptClaudeResumeDialog(
 	ctx context.Context,
 	budget *startupDialogBudget,
@@ -662,6 +663,7 @@ func acceptClaudeResumeDialog(
 	answered *bool,
 ) error {
 	var (
+		sentHere   bool
 		unanswered bool
 		readySince time.Time
 	)
@@ -678,16 +680,16 @@ func acceptClaudeResumeDialog(
 		if resemblesClaudeResumeMenu(content) {
 			unanswered = true
 			if !*answered && claudeResumeMenuOnSummary(content) {
-				*answered = true
+				*answered, sentHere = true, true
 				budget.observe()
 				if err := sendKeys("Enter"); err != nil {
-					return err
+					return fmt.Errorf("%w: %w", ErrClaudeResumeUnanswered, err)
 				}
 			}
 			sleep(ctx, dialogPollInterval)
 			continue
 		}
-		if *answered {
+		if sentHere {
 			// The menu is gone after our Enter.
 			budget.observe()
 			return nil
@@ -749,7 +751,7 @@ func resemblesClaudeResumeMenu(content string) bool {
 	}
 	return slices.ContainsFunc(rows[start:end], func(row string) bool {
 		return strings.Contains(row, "Resume from summary") || strings.Contains(row, "Resume full ")
-	}) || slices.ContainsFunc(rows[:start], claudeResumeMenuHeading.MatchString) &&
+	}) || slices.ContainsFunc(rows[:start], claudeResumeMenuLikeHeading.MatchString) &&
 		!containsWorkspaceTrustDialog(strings.Join(rows[:start], "\n"))
 }
 
@@ -787,7 +789,10 @@ func claudeResumeMenuOnSummary(content string) bool {
 
 var (
 	claudeResumeMenuHeading = regexp.MustCompile(`^This session is \d+[wdhms]( \d+[wdhms])* old and \d+(\.\d+)?[kM]? tokens\.$`)
-	claudeMenuOption        = regexp.MustCompile(`^(❯ ?)?\d+[.)] `)
+	// claudeResumeMenuLikeHeading is the loose form, for the check that only
+	// withholds keys and reports.
+	claudeResumeMenuLikeHeading = regexp.MustCompile(`^This session is \d.* old and \d\S* tokens\.$`)
+	claudeMenuOption            = regexp.MustCompile(`^(❯ ?)?\d+[.)] `)
 )
 
 // claudeResumeMenuRows returns the trailing non-blank rows, normalized.

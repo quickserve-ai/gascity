@@ -162,6 +162,35 @@ func TestClaudeResumeMenuGetsOneEnterAcrossPasses(t *testing.T) {
 	}
 }
 
+// A pass that inherits the spent Enter still watches out the grace, so a menu
+// drawn late is reported even though it can no longer be answered.
+func TestClaudeResumeMenuAfterASpentEnterIsReported(t *testing.T) {
+	late := newResumePane(t, claudeResumeMenuPane)
+	late.menuAt, late.enters = 900*time.Millisecond, 100
+	answered := true
+	err := late.accept(WithResumeMenuAnswered(&answered), WithResumeMenuGrace(ResumeMenuGrace))
+	if !errors.Is(err, ErrClaudeResumeUnanswered) || len(late.sent) != 0 {
+		t.Fatalf("sent = %v, error = %v; want none, ErrClaudeResumeUnanswered", late.sent, err)
+	}
+}
+
+// A failed send is reported as a menu left waiting, not as a bare tmux error.
+func TestClaudeResumeMenuFailedEnterIsReported(t *testing.T) {
+	pane := newResumePane(t, claudeResumeMenuPane)
+	failed := errors.New("tmux: no server")
+	err := AcceptStartupDialogs(context.Background(), pane.peek, func(...string) error { return failed })
+	if !errors.Is(err, ErrClaudeResumeUnanswered) || !errors.Is(err, failed) {
+		t.Fatalf("error = %v, want ErrClaudeResumeUnanswered and the send error", err)
+	}
+}
+
+// Prose above another numbered dialog is not a resume menu.
+func TestClaudeResumeProseLeavesTheBypassDialogAlone(t *testing.T) {
+	if resemblesClaudeResumeMenu("This session is one day old and uses cached tokens.\nBypass Permissions mode\n❯ 1. Exit\n2. Accept") {
+		t.Fatal("bypass dialog read as the resume menu")
+	}
+}
+
 // A resumed start keeps looking after the first prompt-like frame; a start
 // without the grace returns there, and misses the menu.
 func TestClaudeResumeMenuDrawnAfterThePromptIsAnswered(t *testing.T) {
@@ -202,8 +231,10 @@ func TestClaudeResumeMenuGetsNoKeyUnlessExact(t *testing.T) {
 			"Resume full session", "Continue full session").Replace(claudeResumeMenuPane),
 		"changed notice": strings.Replace(claudeResumeMenuPane, "Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.",
 			"Do you want to allow this action?", 1),
-		"reworded heading":         strings.Replace(claudeResumeMenuPane, "is 1d old and 350.1k tokens.", "is old and will delete saved tokens.", 1),
-		"unknown age unit":         strings.Replace(claudeResumeMenuPane, "is 1d old", "is 1banana old", 1),
+		"reworded heading": strings.Replace(claudeResumeMenuPane, "is 1d old and 350.1k tokens.", "is old and will delete saved tokens.", 1),
+		"unknown age unit": strings.Replace(claudeResumeMenuPane, "is 1d old", "is 1banana old", 1),
+		"unknown age unit and choices": strings.NewReplacer("is 1d old", "is 1banana old", "Resume from summary", "Use saved summary",
+			"Resume full session as-is", "Load entire conversation").Replace(claudeResumeMenuPane),
 		"other numbering":          strings.Replace(claudeResumeMenuPane, "2. Resume", "2) Resume", 1),
 		"no heading":               strings.Replace(claudeResumeMenuPane, "This session is", "That session was", 1),
 		"reworded full session":    strings.Replace(claudeResumeMenuPane, "full session as-is", "full conversation as-is", 1),
