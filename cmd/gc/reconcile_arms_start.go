@@ -215,7 +215,8 @@ func (r *rowFacts) startIntent(reason string) (intent, bool) {
 		return intent{Reason: decideStartQuarantine}, true
 	}
 	name := strings.TrimSpace(info.SessionName)
-	if until := r.w.Episodes[startupHealthEpisodeKey(info, name)].QuarantinedUntil; now.Before(until) {
+	ep := r.w.Episodes[startupHealthEpisodeKey(info, name)]
+	if until := ep.QuarantinedUntil; now.Before(until) && !wakeOverridesStartEpisode(info, ep) {
 		r.after(requeueUntil(now, until))
 		return intent{Reason: decideStartEpisode}, true
 	}
