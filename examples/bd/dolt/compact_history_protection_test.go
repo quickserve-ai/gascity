@@ -325,7 +325,7 @@ func TestCompactScriptWatermarkFirstSightProtectsAdoptedHistory(t *testing.T) {
 	if got := compactWatermark(t, fixture); got != "headcommit0000000000000000000000" {
 		t.Fatalf("gc-compact-base = %q, want headcommit0000000000000000000000", got)
 	}
-	if !strings.Contains(out, "set gc-compact-base=headcommit0000000000000000000000: history not grown by this compactor") ||
+	if !strings.Contains(out, "set gc-compact-base=headcommit0000000000000000000000: history not proven grown by this compactor") ||
 		!strings.Contains(out, "commits=600 commits_since_base=0 base=headcommit0000000000000000000000 below_threshold=500") {
 		t.Fatalf("first sight output:\n%s", out)
 	}
@@ -334,41 +334,26 @@ func TestCompactScriptWatermarkFirstSightProtectsAdoptedHistory(t *testing.T) {
 	}
 }
 
-// A database whose root child is a compactor flatten commit, or one the
-// operator marked .compact-full-history, is stamped at root and flattened in
-// full exactly as before.
-func TestCompactScriptWatermarkFirstSightStampsRootForOwnedHistory(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		mode   string
-		marker bool
-		why    string
-	}{
-		{name: "flatten-fingerprint", mode: "watermark_owned_history", why: "history already flattened by this compactor"},
-		{name: "full-history-marker", mode: "success", marker: true, why: "operator opt-in"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			fixture := newCompactScriptFixture(t)
-			setCompactWatermark(t, fixture, "")
-			if tc.marker {
-				if err := os.WriteFile(filepath.Join(fixture.dataDir, "beads", ".compact-full-history"), nil, 0o644); err != nil {
-					t.Fatal(err)
-				}
-			}
-			out, err := fixture.run(t, tc.mode, "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
-			if err != nil {
-				t.Fatalf("compact failed: %v\n%s", err, out)
-			}
-			if got := compactWatermark(t, fixture); got != "rootcommit0000000000000000000000" {
-				t.Fatalf("gc-compact-base = %q, want rootcommit0000000000000000000000", got)
-			}
-			if !strings.Contains(out, "set gc-compact-base=rootcommit0000000000000000000000: "+tc.why) {
-				t.Fatalf("stamp reason missing:\n%s", out)
-			}
-			if log := readCompactDoltLog(t, fixture); !strings.Contains(log, "CALL DOLT_RESET('--soft', 'rootcommit0000000000000000000000')") {
-				t.Fatalf("owned history must flatten from root:\n%s", log)
-			}
-		})
+// A database the operator marked .compact-full-history is stamped at root and
+// flattened in full.
+func TestCompactScriptWatermarkFirstSightStampsRootForOperatorOptIn(t *testing.T) {
+	fixture := newCompactScriptFixture(t)
+	setCompactWatermark(t, fixture, "")
+	if err := os.WriteFile(filepath.Join(fixture.dataDir, "beads", ".compact-full-history"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := fixture.run(t, "success", "GC_DOLT_COMPACT_THRESHOLD_COMMITS=500")
+	if err != nil {
+		t.Fatalf("compact failed: %v\n%s", err, out)
+	}
+	if got := compactWatermark(t, fixture); got != "rootcommit0000000000000000000000" {
+		t.Fatalf("gc-compact-base = %q, want rootcommit0000000000000000000000", got)
+	}
+	if !strings.Contains(out, "set gc-compact-base=rootcommit0000000000000000000000: operator opt-in") {
+		t.Fatalf("stamp reason missing:\n%s", out)
+	}
+	if log := readCompactDoltLog(t, fixture); !strings.Contains(log, "CALL DOLT_RESET('--soft', 'rootcommit0000000000000000000000')") {
+		t.Fatalf("opted-in history must flatten from root:\n%s", log)
 	}
 }
 

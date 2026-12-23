@@ -328,16 +328,15 @@ The first time compact sees a database, it creates the Dolt tag
 runtime-state wipes and travels with `dolt backup`. Branch pushes do not carry
 it. Where the tag goes:
 
-- **Root commit**: when the commit after root is a
-  `compaction: flatten history` commit, meaning compact already manages the
-  database. Flattening continues to squash all history, as before.
 - **Root commit**: when the operator created
   `<cityPath>/.beads/dolt/<database>/.compact-full-history` before compact
   first saw the database.
 - **HEAD**: in every other case, such as `gc rig add --adopt` of an existing
-  `.beads/`, a `bd bootstrap` or `dolt clone`, or a database that was never
-  compacted before the upgrade. Everything up to that point is kept as it is.
-  HEAD also wins over both root cases above when more than one parentless
+  `.beads/`, a `bd bootstrap` or `dolt clone`, or a database that has no tag.
+  Everything up to that point is kept as it is. A
+  `compaction: flatten history` commit after root changes nothing: anyone who
+  can commit can write that message, so it does not prove who wrote it.
+  HEAD also wins over the root case above when more than one parentless
   commit is reachable from HEAD (unrelated histories merged), because no
   single root can then be trusted.
 
@@ -362,8 +361,8 @@ compact: db=<database> REFUSING flatten: gc-compact-base=<hash> is not an ancest
 ```
 
 - Delete the tag. The next run sets it again by the first-sight rule: at HEAD
-  (keeping the current history as it is), or at root if the commit after root
-  is a flatten commit or `.compact-full-history` exists:
+  (keeping the current history as it is), or at root if
+  `.compact-full-history` exists:
 
   ```bash
   gc dolt sql -q "USE <database>; CALL DOLT_TAG('-d', 'gc-compact-base')"
