@@ -506,7 +506,7 @@ jobs:
       # Where this lane executes here instead, install them, or those tests
       # would skip ("tmux not installed") rather than run.
       - name: Host tools for locally run integration tests
-        if: (matrix.lane == 'integration-packages' || matrix.lane == 'integration-smoke') && (needs.rbe.outputs.mode == 'cache' || needs.rbe.outputs.mode == 'local' || steps.bazel-fallback.outcome == 'success')
+        if: (matrix.lane == 'integration' || matrix.lane == 'integration-packages' || matrix.lane == 'integration-smoke') && (needs.rbe.outputs.mode == 'cache' || needs.rbe.outputs.mode == 'local' || steps.bazel-fallback.outcome == 'success')
         # Fork carry (ga-azybk8 class, as setup-gascity-ubuntu): drop the
         # third-party apt sources nothing here installs from; a bad index on
         # any of them fails the whole update.
@@ -665,6 +665,13 @@ jobs:
           # //cmd/gc/...; the fork's unit lane no longer builds gc_test.
           if [ "$FORK_RUNNER" = true ] && [ "$LANE" = unit-gc ]; then
             opts+=(--local_resources=cpu=2)
+          fi
+          # Fork carry (ga-j63b79): several shards of the full integration
+          # suite at once overload the fork's runner and their waits run out:
+          # 7 of 14 shards failed at four at once, 2 of 14 and then 0 at two,
+          # 0 at one. One at a time took 54 min of the job's 120.
+          if [ "$FORK_RUNNER" = true ] && [ "$LANE" = integration ]; then
+            opts+=(--local_test_jobs=1)
           fi
           rc=0
           start=$(date +%s)

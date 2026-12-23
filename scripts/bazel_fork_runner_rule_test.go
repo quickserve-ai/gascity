@@ -100,3 +100,27 @@ func TestBazelWorkflowForkUnitLaneSwap(t *testing.T) {
 		t.Errorf("swap step (index %d) must come before the bazel test step (index %d)", swap, test)
 	}
 }
+
+// TestBazelForkIntegrationLaneFitsItsRunner (fork carry, ga-j63b79): the
+// nightly's full integration lane runs on the fork's 4 vCPU runner with no
+// remote workers. Without tmux, lsof and ssh its tests skip or fail, and with
+// several shards at once their waits run out: one shard at a time passed 14 of
+// 14, four at once 7 of 14 (runs 51233554058 and 51218432705).
+func TestBazelForkIntegrationLaneFitsItsRunner(t *testing.T) {
+	var tools, capped bool
+	for _, step := range readMultiLaneWorkflow(t).Jobs["lane"].Steps {
+		switch {
+		case step.Name == "Host tools for locally run integration tests":
+			tools = strings.Contains(step.If, "matrix.lane == 'integration' ")
+		case step.ID == "test":
+			capped = strings.Contains(step.Run, `if [ "$FORK_RUNNER" = true ] && [ "$LANE" = integration ]; then`) &&
+				strings.Contains(step.Run, "opts+=(--local_test_jobs=1)")
+		}
+	}
+	if !tools {
+		t.Error("the host tools step does not cover the integration lane")
+	}
+	if !capped {
+		t.Error("the bazel test step does not run the fork's integration lane one shard at a time")
+	}
+}
