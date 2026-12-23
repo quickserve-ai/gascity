@@ -337,7 +337,10 @@ func TestInputOpsTargetExactPane(t *testing.T) {
 		},
 		{
 			"DismissKnownDialogs",
-			scriptedTargetExecutor{capture: "Resume from summary\nResume full session as-is\nEnter to confirm"},
+			scriptedTargetExecutor{capture: "This session is 1d old and 350.1k tokens.\n" +
+				"Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.\n" +
+				"❯ 1. Resume from summary (instant, recommended)\n  2. Resume full session as-is\n  3. Don't ask again\n" +
+				"enter to confirm · esc to cancel"},
 			func(tm *Tmux) { _ = tm.DismissKnownDialogs(context.Background(), "worker-1", 10*time.Millisecond) },
 			[]string{"capture-pane", "send-keys"},
 		},
