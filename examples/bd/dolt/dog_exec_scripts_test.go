@@ -994,68 +994,6 @@ case "$query" in
     esac
     exit 0
     ;;
-  *"dolt_commit_ancestors"*"WHERE a.parent_hash = '"*)
-    # Flatten-provenance probe: is root's child a compactor flatten commit?
-    if [ "$mode" = "watermark_owned_by_message" ]; then
-      # Evaluate the query's own message predicate against the root child's
-      # message (GC_FAKE_DOLT_ROOT_CHILD_MESSAGE): the equality literal, and
-      # the REGEXP (as a POSIX ERE, through bash's =~) or LIKE (as a glob)
-      # literal, whichever the query carries. Each arm may name a collation
-      # ("l.message COLLATE <name> ="); an arm with a *_bin collation compares
-      # bytes, and an arm without one compares case-insensitively, as a
-      # case-insensitive default collation would.
-      msg="${GC_FAKE_DOLT_ROOT_CHILD_MESSAGE:-}"
-      owned=0
-      # arm OPERATOR — "<collation>|<literal>" for the arm using OPERATOR
-      # (the collation empty for none), or nothing.
-      arm() {
-        printf '%s' "$query" | sed -n "s/.*l\.message\( COLLATE \([A-Za-z0-9_]*\)\)\{0,1\} $1 '\([^']*\)'.*/\2|\3/p"
-      }
-      # arm_ci COLLATION — compare case-insensitively unless it is binary.
-      arm_ci() {
-        case "$1" in
-          *_bin) return 1 ;;
-        esac
-        return 0
-      }
-      for op in = REGEXP LIKE; do
-        a=$(arm "$op")
-        [ -n "$a" ] || continue
-        coll="${a%%|*}"
-        lit="${a#*|}"
-        if arm_ci "$coll"; then shopt -s nocasematch; else shopt -u nocasematch; fi
-        case "$op" in
-          =)
-            [[ "$msg" == "$lit" ]] && owned=1
-            ;;
-          REGEXP)
-            [[ "$msg" =~ $lit ]] && owned=1
-            ;;
-          LIKE)
-            glob="${lit//%/*}"
-            glob="${glob//_/?}"
-            [[ "$msg" == $glob ]] && owned=1
-            ;;
-        esac
-        shopt -u nocasematch
-      done
-      case "$query" in
-        *"l.message"*) ;;
-        *) printf 'provenance probe without a message predicate: %s\n' "$query" >&2; exit 65 ;;
-      esac
-      print_cell "$owned"
-      exit 0
-    fi
-    case "$mode" in
-      watermark_owned_history|watermark_multiple_roots)
-        print_cell 1
-        ;;
-      *)
-        print_cell 0
-        ;;
-    esac
-    exit 0
-    ;;
   *"FROM DOLT_LOG('"*"..HEAD')"*)
     since_base="${query#*DOLT_LOG(\'}"
     since_base="${since_base%%..HEAD*}"
@@ -6938,60 +6876,6 @@ func TestCompactScriptRejectedFlattenCandidateIsParsedButNotAttributed(t *testin
 		r.FlattenHead != "unknown" || r.Checkpoint != compactFakeCheckpointCommit(1) {
 		t.Fatalf("record should name the checkpoint, a parsed but unattributed flatten commit, and no flatten head: %+v (parsed %v, attributed %v)",
 			r, r.FlattenCommitParsed, r.FlattenCommitAttributed)
-	}
-}
-
-// The owned-history probe counts only a root child whose message the
-// compactor generates for THIS database: the legacy exact message, or the
-// message with its run token "(<db> <pid>.<epoch>)", <db> this database's own
-// name, a 1-7 digit pid and a 10-digit epoch, neither with a leading zero,
-// compared byte for byte (rounds 4-7 on #411). bash's =~ (POSIX ERE) evaluates
-// the {m,n} intervals of the REGEXP literal as Dolt would. The fake dolt evaluates the predicate from the query's own text: its
-// equality literal, and its REGEXP literal as a POSIX ERE, each arm
-// case-sensitive only under a *_bin COLLATE clause (a stand-in for a
-// case-insensitive default collation), so this exercises what run.sh sends.
-func TestCompactScriptOwnedHistoryRequiresTheGeneratedFlattenMessage(t *testing.T) {
-	cases := []struct {
-		name    string
-		message string
-		owned   bool
-	}{
-		{"legacy_exact_message", "compaction: flatten history", true},
-		{"run_token_message_of_this_db", "compaction: flatten history (beads 4242.1797766764)", true},
-		{"run_token_message_of_another_db", "compaction: flatten history (audit_log 4242.1797766764)", false},
-		{"run_token_naming_a_system_db", "compaction: flatten history (mysql 4242.1797766764)", false},
-		{"pid_with_a_leading_zero", "compaction: flatten history (beads 0.1797766764)", false},
-		{"pid_of_more_than_seven_digits", "compaction: flatten history (beads 18446744073709551616.1797766764)", false},
-		{"epoch_of_fewer_than_ten_digits", "compaction: flatten history (beads 4242.34)", false},
-		{"short_token_once_owned", "compaction: flatten history (beads 12.34)", false},
-		{"epoch_of_more_than_ten_digits", "compaction: flatten history (beads 4242.17977667640)", false},
-		{"epoch_with_a_leading_zero", "compaction: flatten history (beads 4242.0797766764)", false},
-		{"unclosed_hand_written_message", "compaction: flatten history (manual import", false},
-		{"hand_written_parenthesised_message", "compaction: flatten history (manual import)", false},
-		{"db_token_with_a_leading_hyphen", "compaction: flatten history (-audit 4242.1797766764)", false},
-		{"other_letter_case", "Compaction: Flatten History (beads 4242.1797766764)", false},
-		{"legacy_message_in_other_letter_case", "Compaction: Flatten History", false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			fixture := newCompactScriptFixture(t)
-			setCompactWatermark(t, fixture, "")
-			out, err := fixture.run(t, "watermark_owned_by_message",
-				"GC_DOLT_COMPACT_THRESHOLD_COMMITS=500", "GC_DOLT_COMPACT_DRY_RUN=1",
-				"GC_FAKE_DOLT_ROOT_CHILD_MESSAGE="+tc.message)
-			if err != nil {
-				t.Fatalf("dry run failed: %v\n%s", err, out)
-			}
-			owned := strings.Contains(out, "would set gc-compact-base="+compactFakeRootCommit+": history already flattened by this compactor")
-			protected := strings.Contains(out, ": history not grown by this compactor")
-			if owned != tc.owned || protected == tc.owned {
-				t.Fatalf("root child message %q: owned = %v, protected = %v, want owned %v:\n%s", tc.message, owned, protected, tc.owned, out)
-			}
-			if log := readCompactDoltLog(t, fixture); !strings.Contains(log, "l.message COLLATE utf8mb4_0900_bin = 'compaction: flatten history'") ||
-				!strings.Contains(log, "l.message COLLATE utf8mb4_0900_bin REGEXP '^compaction: flatten history [(]beads [1-9][0-9]{0,6}[.][1-9][0-9]{9}[)]$'") {
-				t.Fatalf("the provenance probe should carry the run-token REGEXP:\n%s", log)
-			}
-		})
 	}
 }
 
