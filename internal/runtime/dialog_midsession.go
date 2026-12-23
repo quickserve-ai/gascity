@@ -184,11 +184,12 @@ func lastNonBlankLines(content string, n int) string {
 
 // claudeResumeDialogOnSummary reports whether content shows the resume dialog
 // with the cursor on "Resume from summary", the row its Enter must land on.
+// It answers only the unnumbered dialog; the numbered menu belongs to startup.
 func claudeResumeDialogOnSummary(content string) bool {
 	return containsClaudeResumeDialog(content) &&
 		slices.ContainsFunc(strings.Split(content, "\n"), func(line string) bool {
 			row, onCursor := strings.CutPrefix(claudeMenuRow(line), "❯ ")
-			return onCursor && strings.Contains(row, "Resume from summary")
+			return onCursor && strings.HasPrefix(row, "Resume from summary")
 		})
 }
 

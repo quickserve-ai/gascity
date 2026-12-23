@@ -109,9 +109,13 @@ func TestClaudeResumeMenuFromStreamIsLeftToLiveReads(t *testing.T) {
 }
 
 func TestDismissMidSessionDialogsLeavesResumeMenuOffTheSummary(t *testing.T) {
-	pane := "Resume from summary\nResume full session as-is\n❯ Don't ask me again\nEnter to confirm · Esc to cancel"
-	if got := MidSessionDialogOnScreen(pane); got != "" {
-		t.Fatalf("MidSessionDialogOnScreen() = %q, want none", got)
+	for _, pane := range []string{
+		"Resume from summary\nResume full session as-is\n❯ Don't ask me again\nEnter to confirm · Esc to cancel",
+		"❯ 1. Resume from summary\n  2. Resume full session as-is\nEnter to confirm",
+	} {
+		if got := MidSessionDialogOnScreen(pane); got != "" {
+			t.Errorf("MidSessionDialogOnScreen(%q) = %q, want none", pane, got)
+		}
 	}
 }
 
@@ -168,6 +172,8 @@ func TestClaudeResumeMenuGetsNoKeyUnlessExact(t *testing.T) {
 			"Resume full session", "Continue full session").Replace(claudeResumeMenuPane),
 		"changed notice": strings.Replace(claudeResumeMenuPane, "Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.",
 			"Do you want to allow this action?", 1),
+		"reworded heading":         strings.Replace(claudeResumeMenuPane, "is 1d old and 350.1k tokens.", "is old and will delete saved tokens.", 1),
+		"other numbering":          strings.Replace(claudeResumeMenuPane, "2. Resume", "2) Resume", 1),
 		"no heading":               strings.Replace(claudeResumeMenuPane, "This session is", "That session was", 1),
 		"reworded full session":    strings.Replace(claudeResumeMenuPane, "full session as-is", "full conversation as-is", 1),
 		"theme text in transcript": "Choose the text style with /theme\n" + moveCursor("3. Don't ask again"),
@@ -214,7 +220,7 @@ func TestClaudeResumeMenuLookalikesGetNoKey(t *testing.T) {
 // A transcript line that quotes one resume option must not keep the trust
 // dialog below it from being answered.
 func TestQuotedResumeOptionDoesNotBlockTheTrustDialog(t *testing.T) {
-	trust := "  1. Resume from summary\n\nQuick safety check: Is this a project you created or one you trust?\n\n" +
+	trust := "  1. Resume from summary\n  This session is 1d old and 350.1k tokens.\n\nQuick safety check: Is this a project you created or one you trust?\n\n" +
 		"❯ 1. Yes, I trust this folder\n  2. No, exit\n\nEnter to confirm · Esc to cancel"
 	if resemblesClaudeResumeMenu(trust) {
 		t.Fatal("resemblesClaudeResumeMenu() = true for the trust dialog")

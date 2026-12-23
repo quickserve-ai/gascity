@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -717,14 +718,14 @@ const claudeResumeMenuNotice = "Resuming the full session uses a lot of your usa
 func resemblesClaudeResumeMenu(content string) bool {
 	rows := claudeResumeMenuRows(content)
 	end := len(rows)
-	for end > 0 && !isClaudeMenuOption(rows[end-1]) {
+	for end > 0 && !claudeMenuOption.MatchString(rows[end-1]) {
 		if strings.HasPrefix(rows[end-1], "❯") {
 			return false
 		}
 		end--
 	}
 	start := end
-	for start > 0 && isClaudeMenuOption(rows[start-1]) {
+	for start > 0 && claudeMenuOption.MatchString(rows[start-1]) {
 		start--
 	}
 	if end-start < 2 {
@@ -732,7 +733,8 @@ func resemblesClaudeResumeMenu(content string) bool {
 	}
 	return slices.ContainsFunc(rows[start:end], func(row string) bool {
 		return strings.Contains(row, "Resume from summary") || strings.Contains(row, "Resume full ")
-	}) || slices.ContainsFunc(rows[:start], isClaudeResumeMenuHeading)
+	}) || slices.ContainsFunc(rows[:start], claudeResumeMenuHeading.MatchString) &&
+		!containsWorkspaceTrustDialog(strings.Join(rows[:start], "\n"))
 }
 
 // claudeResumeMenuOnSummary reports whether the bottom-most block of the pane
@@ -760,21 +762,17 @@ func claudeResumeMenuOnSummary(content string) bool {
 		}
 	}
 	for i := len(above) - 1; i >= 0; i-- {
-		if isClaudeResumeMenuHeading(above[i]) {
+		if claudeResumeMenuHeading.MatchString(above[i]) {
 			return strings.Join(above[i+1:], " ") == claudeResumeMenuNotice
 		}
 	}
 	return false
 }
 
-func isClaudeResumeMenuHeading(row string) bool {
-	return strings.HasPrefix(row, "This session is ") &&
-		strings.Contains(row, " old and ") && strings.HasSuffix(row, " tokens.")
-}
-
-func isClaudeMenuOption(row string) bool {
-	return isNumberedMenuRow(strings.TrimSpace(strings.TrimPrefix(row, "❯")))
-}
+var (
+	claudeResumeMenuHeading = regexp.MustCompile(`^This session is \d+[a-z]+( \d+[a-z]+)* old and \d+(\.\d+)?[kM]? tokens\.$`)
+	claudeMenuOption        = regexp.MustCompile(`^(❯ ?)?\d+[.)] `)
+)
 
 // claudeResumeMenuRows returns the trailing non-blank rows, normalized.
 func claudeResumeMenuRows(content string) []string {
