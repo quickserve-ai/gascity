@@ -140,6 +140,7 @@ go_test(
         "lifecycle_patch_liveness_test.go",
         "lifecycle_pending_create_claim_test.go",
         "lifecycle_projection_test.go",
+        "lifecycle_start_failed_test.go",
         "lifecycle_timers_test.go",
         "lifecycle_transition_test.go",
         "lifecycle_vocabulary_test.go",

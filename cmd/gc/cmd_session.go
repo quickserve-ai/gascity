@@ -1169,8 +1169,11 @@ type sessionListJSONRow struct {
 	// The reason is "unknown", with no time, when the log could not be read.
 	LastNudgeRefusedAt     *time.Time `json:"last_nudge_refused_at,omitempty"`
 	LastNudgeRefusedReason string     `json:"last_nudge_refused_reason,omitempty"`
-	Attached               bool       `json:"attached"`
-	Closed                 bool       `json:"closed"`
+	// StartFailures is the seat's failed starts in a row, absent once a start
+	// succeeds.
+	StartFailures int  `json:"start_failures,omitempty"`
+	Attached      bool `json:"attached"`
+	Closed        bool `json:"closed"`
 }
 
 type sessionListJSON struct {
@@ -1270,6 +1273,7 @@ func sessionListJSONRows(sessions []session.Info, cfg *config.City, refusals ses
 			ResumeCommand:          s.ResumeCommand,
 			CreatedAt:              s.CreatedAt,
 			LastActive:             s.LastActive,
+			StartFailures:          session.StartFailureCount(s.StartFailures),
 			Attached:               s.Attached,
 		}
 		if !s.LastNudgeDeliveredAt.IsZero() {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -54,10 +55,12 @@ type fakeStartOps struct {
 
 	respawnErr error
 
-	isSessionRunningResult     *bool
-	isRuntimeRunningResult     bool
-	killErr                    error
-	waitCommandErr             error
+	isSessionRunningResult *bool
+	isRuntimeRunningResult bool
+	killErr                error
+	waitCommandErr         error
+	// acceptStartupDialogsOpts records how many options each pass was given.
+	acceptStartupDialogsOpts   []int
 	acceptStartupDialogsErr    error
 	waitReadyErr               error
 	waitCommandHook            func()
@@ -158,8 +161,9 @@ func (f *fakeStartOps) waitForCommand(_ context.Context, name string, timeout ti
 	return f.waitCommandErr
 }
 
-func (f *fakeStartOps) acceptStartupDialogs(_ context.Context, name string) error {
+func (f *fakeStartOps) acceptStartupDialogs(_ context.Context, name string, opts ...runtime.StartupDialogOption) error {
 	f.calls = append(f.calls, startCall{method: "acceptStartupDialogs", name: name})
+	f.acceptStartupDialogsOpts = append(f.acceptStartupDialogsOpts, len(opts))
 	if f.acceptStartupDialogsHook != nil {
 		f.acceptStartupDialogsHook()
 	}
@@ -3572,6 +3576,42 @@ func TestDoStartSession_WarnsWhenTrustDialogLeftUnconfirmed(t *testing.T) {
 	}
 	if !strings.Contains(warnings.String(), `"gc-city-mayor"`) {
 		t.Fatalf("warning %q does not name the session", warnings.String())
+	}
+}
+
+// A start that resumes a conversation watches longer for Claude's resume menu
+// on its last dialog pass, and reports a menu it left alone (ga-y0sarb).
+func TestDoStartSession_ResumedStartWatchesForTheResumeMenu(t *testing.T) {
+	var warnings bytes.Buffer
+	old := startupDialogWarningOut
+	startupDialogWarningOut = &warnings
+	t.Cleanup(func() { startupDialogWarningOut = old })
+
+	for command, want := range map[string][]int{
+		"claude --model opus --resume 0c5f": {1, 2},
+		"claude --resume=0c5f":              {1, 2},
+		"claude --session-id 0c5f":          {1, 1},
+	} {
+		ops := &fakeStartOps{hasSessionResult: true}
+		cfg := runtime.Config{Command: command, ReadyPromptPrefix: "> ", ProcessNames: []string{"claude"}}
+		if err := doStartSession(context.Background(), ops, "gc-city-brett", cfg, DefaultConfig().SetupTimeout); err != nil {
+			t.Fatalf("%s: unexpected error: %v", command, err)
+		}
+		if !slices.Equal(ops.acceptStartupDialogsOpts, want) {
+			t.Errorf("%s: dialog options per pass = %v, want %v", command, ops.acceptStartupDialogsOpts, want)
+		}
+	}
+
+	ops := &fakeStartOps{
+		hasSessionResult:        true,
+		acceptStartupDialogsErr: fmt.Errorf("claude resume dialog: %w", runtime.ErrClaudeResumeUnanswered),
+	}
+	cfg := runtime.Config{Command: "claude --resume 0c5f", ReadyPromptPrefix: "> ", ProcessNames: []string{"claude"}}
+	if err := doStartSession(context.Background(), ops, "gc-city-brett", cfg, DefaultConfig().SetupTimeout); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := warnings.String(); strings.Count(got, "resume menu left unanswered") != 1 || !strings.Contains(got, `"gc-city-brett"`) {
+		t.Fatalf("warnings = %q, want one unanswered-menu warning naming the session", got)
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"maps"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -3539,6 +3540,19 @@ func commitStartFailure(result startResult, sessFront *sessionpkg.Store, clk clo
 	// not carry it. Terminal failure arm; discard the fold (never assign back into
 	// infoByID — this is the async start goroutine). The persist lands via
 	// recordWakeFailure's ApplyPatchInfo/SetMarker writes.
+	// The wake failure below keeps no cause, and its counter returns to zero
+	// each time its quarantine expires (ClearExpiredQuarantinePatch). The
+	// startup-health episode keeps both the error and the count until a start
+	// succeeds, so it records an existing row's failed start too (ga-plp2mk).
+	// The count goes on the row at once, so the session list names the failed
+	// starts instead of a bare quarantine.
+	if startFailureCounts(result.err) {
+		if episode, ok := recordStartupHealthFailure(info, name, result.err, sessFront, clk, stderr); ok {
+			if err := mirrorStartupHealthEpisodeMetadata(sessFront, info.ID, episode); err != nil {
+				fmt.Fprintf(stderr, "session reconciler: mirroring startup-health episode for %s: %v\n", name, err) //nolint:errcheck
+			}
+		}
+	}
 	rf := startResumeFailure(result.prepared.resumed, result.diedDuringStartup, result.prepared.candidate.info.SessionKey, result.err, result.diedPane)
 	_ = recordWakeFailure(result.prepared.candidate.info, result.prepared.transcriptRoots, sessFront, clk, tp.DisplayName(), rf, rec)
 	if trace != nil {
@@ -3551,13 +3565,14 @@ func commitStartFailure(result startResult, sessFront *sessionpkg.Store, clk clo
 
 // recordStartupHealthFailure accrues one failed start on the session's
 // startup-health episode, which quarantines the name once it reaches
-// defaultMaxWakeAttempts.
-func recordStartupHealthFailure(info sessionpkg.Info, name string, err error, sessFront *sessionpkg.Store, clk clock.Clock, stderr io.Writer) {
+// defaultMaxWakeAttempts. It returns the saved episode, or false when it could
+// not be read or saved.
+func recordStartupHealthFailure(info sessionpkg.Info, name string, err error, sessFront *sessionpkg.Store, clk clock.Clock, stderr io.Writer) (sessionpkg.StartupHealthEpisode, bool) {
 	episodeKey := startupHealthEpisodeKey(info, name)
 	prior, loadErr := sessFront.LoadStartupHealthEpisode(episodeKey)
 	if loadErr != nil {
 		fmt.Fprintf(stderr, "session reconciler: loading startup-health episode for %s: %v\n", name, loadErr) //nolint:errcheck
-		return
+		return sessionpkg.StartupHealthEpisode{}, false
 	}
 	prior.SessionName = episodeKey
 	kind := sessionpkg.FailureKindOther
@@ -3567,7 +3582,9 @@ func recordStartupHealthFailure(info sessionpkg.Info, name string, err error, se
 	episode := sessionpkg.RecordStartupFailure(prior, kind, err.Error(), clk.Now(), defaultMaxWakeAttempts, defaultQuarantineDuration)
 	if saveErr := sessFront.SaveStartupHealthEpisode(episode); saveErr != nil {
 		fmt.Fprintf(stderr, "session reconciler: saving startup-health episode for %s: %v\n", name, saveErr) //nolint:errcheck
+		return sessionpkg.StartupHealthEpisode{}, false
 	}
+	return episode, true
 }
 
 // recoverRunningPendingCreate heals an already-active bead whose
@@ -4070,6 +4087,41 @@ func startupHealthEpisodeKey(info sessionpkg.Info, name string) string {
 		return name
 	}
 	return boundSessionNameLength(poolIdentitySessionName(agentName, info.Template) + poolRuntimeNameSuffix)
+}
+
+// wakeOverridesStartEpisode reports whether an explicit wake request releases
+// info's start from episode's quarantine. For an existing row it does, as it
+// clears the row's own quarantine, but only a request made after the last
+// failed start: a failed start puts its request back on the row
+// (restorePreWakeState), and that one has had its try. A start that failed
+// without counting (startFailureCounts) leaves the request good, bounded by
+// the row's own wake_attempts. Both stamps are to the second, so a request in
+// the failure's own second is held. A pending create stays held.
+func wakeOverridesStartEpisode(info sessionpkg.Info, episode sessionpkg.StartupHealthEpisode) bool {
+	if strings.TrimSpace(info.WakeRequest) != string(sessionpkg.WakeCauseExplicit) ||
+		strings.TrimSpace(info.PendingCreateClaimMetadata) != "" {
+		return false
+	}
+	requestedAt, err := time.Parse(time.RFC3339, strings.TrimSpace(info.WakeRequestedAt))
+	return err == nil && requestedAt.After(episode.LastFailureAt)
+}
+
+// startFailureCounts reports whether err shows the session failed to start. A
+// name already in use and a canceled attempt show nothing about it; an error
+// that joins either with another cause still counts.
+func startFailureCounts(err error) bool {
+	if err == nil {
+		return false
+	}
+	switch e := err.(type) { //nolint:errorlint // walks the tree itself
+	case interface{ Unwrap() []error }:
+		return slices.ContainsFunc(e.Unwrap(), startFailureCounts)
+	case interface{ Unwrap() error }:
+		if inner := e.Unwrap(); inner != nil {
+			return startFailureCounts(inner)
+		}
+	}
+	return !errors.Is(err, runtime.ErrSessionExists) && !errors.Is(err, context.Canceled)
 }
 
 // legacyPoolStartupHealthEpisodeKey is the key a bead-scoped pool row's

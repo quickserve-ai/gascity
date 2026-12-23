@@ -120,7 +120,7 @@ func TestBackupOrderDoesNotStampAFailedSync(t *testing.T) {
 	binDir := t.TempDir()
 	writeBackupFakeGC(t, binDir)
 
-	mustRunBackupOrder(t, binDir, cityPath,
+	mustFailBackupOrder(t, binDir, cityPath,
 		"FAKE_CONFIGURED_DBS=prod", "FAKE_SYNC_FAIL_UNTIL=99", "GC_DOLT_BACKUP_SYNC_ATTEMPTS=1")
 
 	stamp := filepath.Join(cityPath, ".gc", "runtime", "packs", "dolt", "local-backup-freshness", "prod")
