@@ -160,7 +160,9 @@ func TestPinnedSenderMatchesResolvedSenderRoute(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Send pinned: %v", err)
 			}
-			if store.gets != 0 || store.sessionLists != 0 {
+			// The one get is the send reading its message back from storage
+			// (verifyMessageBeadPersisted), not a session read.
+			if store.gets != 1 || store.sessionLists != 0 {
 				t.Fatalf("pinned send read the session store: %d gets, %d lists", store.gets, store.sessionLists)
 			}
 			gotBead, err := store.MemStore.Get(pinned.ID)
