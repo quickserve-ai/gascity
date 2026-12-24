@@ -597,10 +597,10 @@ func TestNativeDoltStoreReadyWorkOutcomeListBlockersSetsAnExplicitUnlimitedLimit
 }
 
 // TestNativeDoltStoreReadyWorkOutcomeListBlockersAsksForNoLabelsCountsOrText
-// pins what the blocker List leaves out (ga-cqgo2e). The veto reads a blocker's
-// status and metadata only. Labels and counts are aggregated over the whole
-// store on every call, so a frontier with thousands of blockers paid for them
-// once per hundred ids.
+// pins what the blocker List request leaves out (ga-cqgo2e). The veto reads a
+// blocker's status and metadata only, so a frontier with thousands of blockers
+// must not pay for labels, counts and text once per hundred ids. It pins the
+// request; that a reader honors the three flags is the library's own contract.
 func TestNativeDoltStoreReadyWorkOutcomeListBlockersAsksForNoLabelsCountsOrText(t *testing.T) {
 	storage := &readyOutcomeFanoutListStorage{
 		edges:  map[string][]*beadslib.Dependency{"gc-a": {fanoutEdge("gc-a", "gc-blocker")}},
@@ -625,7 +625,8 @@ func TestNativeDoltStoreReadyWorkOutcomeListBlockersAsksForNoLabelsCountsOrText(
 
 // TestNativeDoltStoreReadyWorkOutcomeOneFailedBlockerListFailsTheRead pins
 // that a blocker list which fails is never read as "no blockers": the whole
-// read fails, though an earlier list answered, and no single reads run.
+// read fails, though an earlier list answered, and no single reads run. An
+// ErrUnsupported is not such a failure: it falls back to single reads.
 func TestNativeDoltStoreReadyWorkOutcomeOneFailedBlockerListFailsTheRead(t *testing.T) {
 	edges := make(map[string][]*beadslib.Dependency)
 	issues := make(map[string]*beadslib.Issue)
