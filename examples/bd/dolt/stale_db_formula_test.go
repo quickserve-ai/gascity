@@ -1655,7 +1655,7 @@ func TestStaleDBFormulaTerminalCloseRunsUnderTheClaimIdentity(t *testing.T) {
 }
 
 // TestStaleDBFormulaClosesFromStoreRootWhateverTheCwd pins ga-w8ptue's first
-// defect: a dog that ran the script from a temp dir had its bare `bd close`
+// defect: a dog that ran the script from a temp dir had its close
 // find no store. The script now enters the first store root (rig root, then
 // the city in gc's own order) that holds a .beads store, so every bd call runs
 // in that store from any starting cwd, and the close is the work bead's.
@@ -1767,7 +1767,7 @@ func TestStaleDBFormulaStoreResolutionFailureIsNotAHumanRefusal(t *testing.T) {
 				}
 			}
 			for _, want := range []string{
-				"bd close bead-1",
+				"gc bd update bead-1 --set-metadata gc.outcome=pass",
 				"gc event emit mol-dog-stale-db.store-unresolved --message terminal close for bead-1 could not reach a bead store from ",
 				"gc session nudge health MAINTENANCE_WARN: stale-db terminal close for bead-1 could not reach a bead store",
 				"gc runtime drain-ack",
@@ -1959,6 +1959,16 @@ maybe_fail() {
     exit "${GC_TEST_FAIL_EXIT:-70}"
   fi
 }
+# gc bd runs in the cwd; like the real one, it needs a store there when asked to.
+bd_store_check() {
+  if [ -n "${GC_TEST_BD_NEEDS_STORE:-}" ]; then
+    echo "bd-cwd $(pwd -P)" >> "$GC_TEST_LOG"
+    if [ ! -d .beads ]; then
+      echo "Error: no beads database found" >&2
+      exit 1
+    fi
+  fi
+}
 case "${1:-} ${2:-}" in
   "dolt-cleanup "*)
     echo "gc $*" >> "$GC_TEST_LOG"
@@ -1981,7 +1991,21 @@ case "${1:-} ${2:-}" in
     if [ "${1:-} ${2:-}" = "bd close" ]; then
       echo "close-env BEADS_ACTOR=${BEADS_ACTOR-}" >> "$GC_TEST_LOG"
     fi
+    if [ "${1:-}" = bd ]; then bd_store_check; fi
     maybe_fail "$rendered"
+    if [ "${1:-} ${2:-}" = "bd close" ]; then
+      if [ -n "${GC_TEST_BD_CLOSE_ERR:-}" ]; then
+        echo "$GC_TEST_BD_CLOSE_ERR" >&2
+        exit 1
+      fi
+      if [ -n "${GC_TEST_BD_NEEDS_STORE:-}" ]; then
+        # Argument boundaries kept, and the close recorded in the store it ran in.
+        printf 'bd-close-argv' >> "$GC_TEST_LOG"
+        printf ' [%s]' "${@:2}" >> "$GC_TEST_LOG"
+        printf '\n' >> "$GC_TEST_LOG"
+        printf '%s\n' "${3:-}" >> .beads/closed
+      fi
+    fi
     ;;
   *)
     echo "unexpected gc command: $*" >&2
@@ -1990,45 +2014,10 @@ case "${1:-} ${2:-}" in
 esac
 `, 0o755)
 	writeTestFile(t, filepath.Join(binDir, "bd"), `#!/usr/bin/env bash
-set -euo pipefail
-maybe_fail() {
-  local rendered="$1"
-  if [ -n "${GC_TEST_FAIL_CONTAINS:-}" ] && [[ "$rendered" == *"$GC_TEST_FAIL_CONTAINS"* ]]; then
-    # Refuse the way bd's ownership guard does: with a reason on stderr.
-    echo "bd: ${rendered} refused: assignee mismatch" >&2
-    exit 70
-  fi
-}
-case "${1:-}" in
-  update|close)
-    rendered="bd $*"
-    echo "$rendered" >> "$GC_TEST_LOG"
-    # Like the real bd, find the store from the cwd when asked to.
-    if [ -n "${GC_TEST_BD_NEEDS_STORE:-}" ]; then
-      echo "bd-cwd $(pwd -P)" >> "$GC_TEST_LOG"
-      if [ ! -d .beads ]; then
-        echo "Error: no beads database found" >&2
-        exit 1
-      fi
-    fi
-    maybe_fail "$rendered"
-    if [ -n "${GC_TEST_BD_CLOSE_ERR:-}" ] && [ "${1:-}" = close ]; then
-      echo "$GC_TEST_BD_CLOSE_ERR" >&2
-      exit 1
-    fi
-    if [ -n "${GC_TEST_BD_NEEDS_STORE:-}" ] && [ "${1:-}" = close ]; then
-      # Argument boundaries kept, and the close recorded in the store it ran in.
-      printf 'bd-close-argv' >> "$GC_TEST_LOG"
-      printf ' [%s]' "$@" >> "$GC_TEST_LOG"
-      printf '\n' >> "$GC_TEST_LOG"
-      printf '%s\n' "${2:-}" >> .beads/closed
-    fi
-    ;;
-  *)
-    echo "unexpected bd command: $*" >&2
-    exit 64
-    ;;
-esac
+# The formula reaches the store through "gc bd" only.
+echo "bd $*" >> "$GC_TEST_LOG"
+echo "unexpected bare bd command: $*" >&2
+exit 64
 `, 0o755)
 
 	cmd := exec.Command("bash", "-s")
