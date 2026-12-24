@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -3211,9 +3212,91 @@ func TestOpenNativeDoltStoreAtWithoutAmbientEnvWithholdsTheWholeNamespace(t *tes
 	}
 }
 
-// A withheld-env open must not start a server the workspace's own config
-// forbids (ga-y7lmi0): the ambient opt-out is withheld with the rest.
-func TestOpenNativeDoltStoreAtWithoutAmbientEnvHonoursTheWorkspaceAutoStart(t *testing.T) {
+// autoStartOpeners is every way this package opens a workspace, each called as
+// a caller that says nothing about auto-start would call it.
+var autoStartOpeners = []struct {
+	name string
+	open func(ctx context.Context, scope string, env map[string]string) error
+	// takesEnv is false for the withheld-env opens, which have no caller env.
+	takesEnv bool
+}{
+	{"withheld-env store", func(ctx context.Context, scope string, _ map[string]string) error {
+		_, err := OpenNativeDoltStoreAtWithoutAmbientEnv(ctx, scope)
+		return err
+	}, false},
+	{"withheld-env storage", func(ctx context.Context, scope string, _ map[string]string) error {
+		_, err := OpenNativeStorageAtWithoutAmbientEnvWithCredentialCommand(ctx, scope, "/bin/true")
+		return err
+	}, false},
+	{"direct store", func(ctx context.Context, scope string, env map[string]string) error {
+		_, err := OpenNativeDoltStoreAt(ctx, scope, env)
+		return err
+	}, true},
+	{"direct storage", func(ctx context.Context, scope string, env map[string]string) error {
+		_, err := OpenNativeStorage(ctx, scope, env)
+		return err
+	}, true},
+	{"proxied store", func(ctx context.Context, scope string, env map[string]string) error {
+		_, err := OpenNativeDoltStoreAtProxied(ctx, scope, env)
+		return err
+	}, true},
+	{"proxied storage", func(ctx context.Context, scope string, env map[string]string) error {
+		_, err := OpenNativeStorageAtProxied(ctx, scope, env)
+		return err
+	}, true},
+}
+
+// An open must not start a server the workspace's own config forbids
+// (ga-y7lmi0, ga-b1ykk3), whichever opener is used: the ambient opt-out never
+// reaches the library, and a caller may not have passed one.
+func TestNativeOpensHonourTheWorkspaceAutoStart(t *testing.T) {
+	for _, opener := range autoStartOpeners {
+		t.Run(opener.name, func(t *testing.T) { testNativeOpenHonoursTheWorkspaceAutoStart(t, opener.open) })
+	}
+}
+
+// A value the caller passes is the caller's decision; a blank one is not a
+// value, since the projection unsets it.
+func TestNativeOpensKeepTheCallersAutoStart(t *testing.T) {
+	for _, opener := range autoStartOpeners {
+		if !opener.takesEnv {
+			continue
+		}
+		for _, tc := range []struct{ passed, want string }{{"1", "1"}, {"0", "0"}, {" ", "0"}} {
+			t.Run(opener.name+" "+strconv.Quote(tc.passed), func(t *testing.T) {
+				t.Setenv("BEADS_DOLT_AUTO_START", "ambient")
+				oldOpen := nativeDoltOpenBestAvailable
+				t.Cleanup(func() { nativeDoltOpenBestAvailable = oldOpen })
+				scope := t.TempDir()
+				if err := os.MkdirAll(filepath.Join(scope, ".beads"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(scope, ".beads", "config.yaml"), []byte("dolt.auto-start: false\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				seen := "unset"
+				nativeDoltOpenBestAvailable = func(context.Context, string) (beadslib.Storage, error) {
+					seen = os.Getenv("BEADS_DOLT_AUTO_START")
+					return &nativeDoltStorageSpy{
+						getConfig: func(context.Context, string) (string, error) { return "gcg", nil },
+					}, nil
+				}
+				env := map[string]string{"BEADS_DOLT_AUTO_START": tc.passed}
+				if err := opener.open(context.Background(), scope, env); err != nil {
+					t.Fatalf("open: %v", err)
+				}
+				if seen != tc.want {
+					t.Errorf("BEADS_DOLT_AUTO_START during the open = %q, want %q", seen, tc.want)
+				}
+				if env["BEADS_DOLT_AUTO_START"] != tc.passed || len(env) != 1 {
+					t.Errorf("the open changed the caller's env: %v", env)
+				}
+			})
+		}
+	}
+}
+
+func testNativeOpenHonoursTheWorkspaceAutoStart(t *testing.T, open func(context.Context, string, map[string]string) error) {
 	for _, tc := range []struct {
 		name   string
 		config string
@@ -3255,7 +3338,7 @@ func TestOpenNativeDoltStoreAtWithoutAmbientEnvHonoursTheWorkspaceAutoStart(t *t
 					getConfig: func(context.Context, string) (string, error) { return "gcg", nil },
 				}, nil
 			}
-			if _, err := OpenNativeDoltStoreAtWithoutAmbientEnv(context.Background(), scope); err != nil {
+			if err := open(context.Background(), scope, nil); err != nil {
 				t.Fatalf("open: %v", err)
 			}
 			if seen != tc.want {
