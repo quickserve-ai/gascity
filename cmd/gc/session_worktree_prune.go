@@ -31,7 +31,6 @@ type gitProbe interface {
 	HasUncommittedWork() bool
 	StatusPorcelain() (string, error)
 	HasUnpushedCommitsResult() (bool, error)
-	StatusPorcelain() (string, error)
 	WorktreeRemove(path string, force bool) error
 }
 
@@ -70,8 +69,6 @@ const (
 	worktreeStaleReasonUncommittedWork = "uncommitted-work"
 	worktreeStaleReasonUnpushedCommits = "unpushed-commits"
 )
-
-// writeWorktreeStaleMarker records why workerDir was left in place instead of
 
 // workerDirHasAuthoredChanges reports whether workerDir holds uncommitted work
 // other than gc's own provisioning sediment, using the closed-bead reaper's

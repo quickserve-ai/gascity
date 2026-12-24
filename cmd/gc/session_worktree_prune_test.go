@@ -25,22 +25,20 @@ import (
 // can assert which directory the removal targeted. gitDir is the private
 // git directory the prune reads worktree provenance from.
 type fakeGitProbe struct {
-	isRepo             bool
-	gitDir             string
-	gitDirErr          error
-	currentBranch      string
-	currentBranchErr   error
-	hasUncommitted     bool
-	porcelain          string
-	porcelainErr       error
-	hasUnpushed        bool
-	unpushedErr        error
-	statusPorcelain    string
-	statusPorcelainErr error
-	worktreeRemove     func(path string, force bool) error
-	removedPath        string
-	removedForce       bool
-	removeInvoked      bool
+	isRepo           bool
+	gitDir           string
+	gitDirErr        error
+	currentBranch    string
+	currentBranchErr error
+	hasUncommitted   bool
+	porcelain        string
+	porcelainErr     error
+	hasUnpushed      bool
+	unpushedErr      error
+	worktreeRemove   func(path string, force bool) error
+	removedPath      string
+	removedForce     bool
+	removeInvoked    bool
 }
 
 func (f *fakeGitProbe) IsRepo() bool { return f.isRepo }
@@ -72,10 +70,6 @@ func (f *fakeGitProbe) StatusPorcelain() (string, error) {
 
 func (f *fakeGitProbe) HasUnpushedCommitsResult() (bool, error) {
 	return f.hasUnpushed, f.unpushedErr
-}
-
-func (f *fakeGitProbe) StatusPorcelain() (string, error) {
-	return f.statusPorcelain, f.statusPorcelainErr
 }
 
 func (f *fakeGitProbe) WorktreeRemove(path string, force bool) error {
@@ -724,10 +718,10 @@ func TestPruneAgentHomeWorktreeIfSafe_NilConfig(t *testing.T) {
 func TestWriteWorktreeStaleMarker_UncommittedWorkListsDirtyPaths(t *testing.T) {
 	fx := newPruneFixture(t)
 	fx.setProbe(fx.workerDir, &fakeGitProbe{
-		isRepo:          true,
-		hasUncommitted:  true,
-		currentBranch:   "builder/ga-abc123",
-		statusPorcelain: " M cmd/gc/foo.go\n?? cmd/gc/bar_test.go\n",
+		isRepo:         true,
+		hasUncommitted: true,
+		currentBranch:  "builder/ga-abc123",
+		porcelain:      " M cmd/gc/foo.go\n?? cmd/gc/bar_test.go\n",
 	})
 
 	var stderr bytes.Buffer
@@ -1004,9 +998,9 @@ func TestWorktreeStaleGuidance_CapsDirtyPathList(t *testing.T) {
 func TestWriteWorktreeStaleMarker_StatusErrorIsLoggedAndMarkerStillWritten(t *testing.T) {
 	dir := t.TempDir()
 	gp := &fakeGitProbe{
-		isRepo:             true,
-		currentBranch:      "builder/ga-abc123",
-		statusPorcelainErr: errors.New("status exploded"),
+		isRepo:        true,
+		currentBranch: "builder/ga-abc123",
+		porcelainErr:  errors.New("status exploded"),
 	}
 	var stderr bytes.Buffer
 	writeWorktreeStaleMarker(gp, dir, worktreeStaleReasonUncommittedWork, &stderr)
