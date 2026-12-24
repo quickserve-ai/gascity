@@ -421,6 +421,7 @@ type readyOutcomeFanoutListStorage struct {
 	listIDs    []string
 	listLimits []*int
 	listReqs   []issueops.ListRequest
+	listErr    error // answered by the second List call
 	getCalls   int
 }
 
@@ -476,8 +477,12 @@ func (r *readyOutcomeFanoutListIssueReader) List(_ context.Context, req issueops
 	p.listIDs = append(p.listIDs, req.IDFilter)
 	p.listLimits = append(p.listLimits, req.Limit)
 	p.listReqs = append(p.listReqs, req)
+	calls := p.listCalls
 	p.mu.Unlock()
 	var page issueops.IssuePage
+	if p.listErr != nil && calls == 2 {
+		return page, p.listErr
+	}
 	if req.IDFilter == "" {
 		return page, nil
 	}
@@ -615,6 +620,32 @@ func TestNativeDoltStoreReadyWorkOutcomeListBlockersAsksForNoLabelsCountsOrText(
 	}
 	if req := storage.listReqs[0]; !req.SkipLabels || !req.SkipCounts || !req.Brief {
 		t.Errorf("SkipLabels=%v SkipCounts=%v Brief=%v, want all true", req.SkipLabels, req.SkipCounts, req.Brief)
+	}
+}
+
+// TestNativeDoltStoreReadyWorkOutcomeOneFailedBlockerListFailsTheRead pins
+// that a blocker list which fails is never read as "no blockers": the whole
+// read fails, though an earlier list answered, and no single reads run.
+func TestNativeDoltStoreReadyWorkOutcomeOneFailedBlockerListFailsTheRead(t *testing.T) {
+	edges := make(map[string][]*beadslib.Dependency)
+	issues := make(map[string]*beadslib.Issue)
+	var candidates []Bead
+	for i := 0; i < nativeReadyVetoListChunkSize+1; i++ {
+		candID, blockerID := fmt.Sprintf("gc-cand-%03d", i), fmt.Sprintf("gc-blocker-%03d", i)
+		candidates = append(candidates, Bead{ID: candID})
+		edges[candID] = []*beadslib.Dependency{fanoutEdge(candID, blockerID)}
+		issues[blockerID] = fanoutIssue(blockerID, beadslib.StatusOpen, "")
+	}
+	listErr := errors.New("connection reset")
+	storage := &readyOutcomeFanoutListStorage{edges: edges, issues: issues, listErr: listErr}
+	store := newNativeDoltStoreForTest(storage)
+
+	got, err := store.filterReadyByWorkOutcome(context.Background(), storage, candidates)
+	if !errors.Is(err, listErr) || got != nil {
+		t.Errorf("filterReadyByWorkOutcome = %d beads, %v; want none and the list's error", len(got), err)
+	}
+	if storage.listCalls != 2 || storage.getCalls != 0 {
+		t.Errorf("List called %d times and Get %d, want 2 and 0", storage.listCalls, storage.getCalls)
 	}
 }
 
