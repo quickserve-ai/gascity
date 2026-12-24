@@ -38,7 +38,9 @@ func startFenceKey(sp runtime.Provider) (any, bool) {
 	if sp == nil {
 		return nil, false
 	}
-	if !reflect.TypeOf(sp).Comparable() {
+	// The value, not its type: a struct wrapper whose interface field holds an
+	// unhashable provider has a comparable type and still panics as a map key.
+	if !reflect.ValueOf(sp).Comparable() {
 		return nil, false
 	}
 	return sp, true
