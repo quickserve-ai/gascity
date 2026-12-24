@@ -342,6 +342,7 @@ func withWorkspaceAutoStart(scopeRoot string, env map[string]string) map[string]
 // the selected scoped values are projected, and both restorations happen
 // before the lock is released.
 func openNativeStorageWithoutAmbientEnvWithCredentialCommand(ctx context.Context, scopeRoot, credentialCommand string, readPrefix bool) (beadslib.Storage, string, error) {
+	env := withWorkspaceAutoStart(scopeRoot, nil) // reads a file, so before the lock
 	nativeDoltOpenEnvMu.Lock()
 	defer nativeDoltOpenEnvMu.Unlock()
 
@@ -351,7 +352,7 @@ func openNativeStorageWithoutAmbientEnvWithCredentialCommand(ctx context.Context
 	}
 	defer restoreNamespace()
 
-	restoreEnv, err := withNativeDoltOpenEnvAndCredentialCommandLocked(withWorkspaceAutoStart(scopeRoot, nil), credentialCommand)
+	restoreEnv, err := withNativeDoltOpenEnvAndCredentialCommandLocked(env, credentialCommand)
 	if err != nil {
 		return nil, "", err
 	}

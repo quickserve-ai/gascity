@@ -3217,11 +3217,15 @@ func TestOpenNativeDoltStoreAtWithoutAmbientEnvWithholdsTheWholeNamespace(t *tes
 var autoStartOpeners = []struct {
 	name string
 	open func(ctx context.Context, scope string, env map[string]string) error
-	// takesEnv is false for the withheld-env open, which has no caller env.
+	// takesEnv is false for the withheld-env opens, which have no caller env.
 	takesEnv bool
 }{
 	{"withheld-env store", func(ctx context.Context, scope string, _ map[string]string) error {
 		_, err := OpenNativeDoltStoreAtWithoutAmbientEnv(ctx, scope)
+		return err
+	}, false},
+	{"withheld-env storage", func(ctx context.Context, scope string, _ map[string]string) error {
+		_, err := OpenNativeStorageAtWithoutAmbientEnvWithCredentialCommand(ctx, scope, "/bin/true")
 		return err
 	}, false},
 	{"direct store", func(ctx context.Context, scope string, env map[string]string) error {
@@ -3230,6 +3234,10 @@ var autoStartOpeners = []struct {
 	}, true},
 	{"direct storage", func(ctx context.Context, scope string, env map[string]string) error {
 		_, err := OpenNativeStorage(ctx, scope, env)
+		return err
+	}, true},
+	{"proxied store", func(ctx context.Context, scope string, env map[string]string) error {
+		_, err := OpenNativeDoltStoreAtProxied(ctx, scope, env)
 		return err
 	}, true},
 	{"proxied storage", func(ctx context.Context, scope string, env map[string]string) error {
