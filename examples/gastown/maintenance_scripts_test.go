@@ -8259,6 +8259,140 @@ func TestJsonlExportFlatCopyMatchesSnapshotWithAndWithoutClone(t *testing.T) {
 	}
 }
 
+// interruptExports puts a shim in front of the stub gc in binDir. With
+// KILL_EXPORT set, an export writes part of its output, and the temp file bd
+// itself writes beside it, and then the whole run dies as a timeout kills it:
+// SIGKILL to its process group, so no trap runs.
+func interruptExports(t *testing.T, binDir string) {
+	t.Helper()
+	gc := filepath.Join(binDir, "gc")
+	if err := os.Rename(gc, gc+"-stub"); err != nil {
+		t.Fatal(err)
+	}
+	shim := `#!/bin/sh
+case " $* " in *" export "*)
+    if [ -n "$KILL_EXPORT" ]; then
+        while [ "$1" != "-o" ]; do shift; done
+        echo '{"half' > "$2"
+        echo '{"half' > "$(dirname "$2")/.~$(basename "$2").123"
+        kill -9 0
+    fi ;;
+esac
+exec "$0-stub" "$@"
+`
+	if err := os.WriteFile(gc, []byte(shim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A run killed mid-export leaves its temp files behind, and the raw one holds
+// the rows the archive filters out. The next run must not commit them, and
+// they must not stay on disk for good (ga-wezwiy: 1.1 GiB in 11 files, all of
+// them committed).
+func TestJsonlExportKilledRunLeavesNothingInTheArchive(t *testing.T) {
+	cityDir := t.TempDir()
+	binDir := t.TempDir()
+	stateDir := t.TempDir()
+	gcLog := filepath.Join(t.TempDir(), "gc.log")
+	mailLog := filepath.Join(t.TempDir(), "gc-mail.log")
+	archiveRepo := filepath.Join(cityDir, "archive")
+	script := coreScriptPath("jsonl-export.sh")
+
+	writeJsonlExportGCStub(t, binDir)
+	interruptExports(t, binDir)
+	env := jsonlExportEnv(t, cityDir, binDir, stateDir, archiveRepo, gcLog, mailLog)
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", archiveRepo}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	leftovers := func() (found []string) {
+		t.Helper()
+		err := filepath.WalkDir(archiveRepo, func(path string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			if strings.Contains(d.Name(), ".jsonl.tmp.") {
+				found = append(found, path)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found
+	}
+	writeMultiRecordDoltStub(t, binDir, 3)
+	runScript(t, script, env)
+	if got := leftovers(); len(got) != 0 {
+		t.Fatalf("a run that finished left temp files: %v", got)
+	}
+	flats, err := filepath.Glob(filepath.Join(archiveRepo, "*.jsonl"))
+	if err != nil || len(flats) != 1 {
+		t.Fatalf("expected exactly one flat <db>.jsonl, got %v (err %v)", flats, err)
+	}
+	dbDir := strings.TrimSuffix(flats[0], ".jsonl")
+
+	// What older versions of the script left in the database's own folder
+	// and committed, beside a file that is not the script's.
+	old := time.Now().Add(-time.Hour)
+	for _, name := range []string{"export.jsonl.tmp.old111", ".~export.jsonl.tmp.old111.9", "issues.jsonl.tmp.old222", "keep.txt"} {
+		path := filepath.Join(dbDir, name)
+		if err := os.WriteFile(path, []byte("old\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("add", "-A")
+	git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "leftovers")
+
+	// bash's monitor mode gives the run its own process group to die in.
+	killed := exec.Command("bash", "-c", `set -m; "$1" & wait $!`, "bash", script)
+	env["KILL_EXPORT"] = "1"
+	killed.Env = mergeTestEnv(env)
+	if out, err := killed.CombinedOutput(); err == nil {
+		t.Fatalf("the run was meant to be killed:\n%s", out)
+	}
+	left := leftovers()
+	if len(left) != 2 {
+		t.Fatalf("after the kill, want its two temp files and none of the old ones, got %v", left)
+	}
+
+	// The next run commits its rows and nothing else, and leaves the killed
+	// run's files alone while that run could still be alive.
+	delete(env, "KILL_EXPORT")
+	writeMultiRecordDoltStub(t, binDir, 4)
+	runScript(t, script, env)
+	if tree := git("ls-tree", "-r", "--name-only", "HEAD"); strings.Contains(tree, ".tmp.") || !strings.Contains(tree, "keep.txt") {
+		t.Errorf("HEAD must hold keep.txt and no temp file; it has:\n%s", tree)
+	}
+	if rows := git("show", "HEAD:"+filepath.Base(dbDir)+"/issues.jsonl"); !strings.Contains(rows, `"c3"`) {
+		t.Errorf("the next run's rows were not committed:\n%s", rows)
+	}
+	if got := leftovers(); len(got) != 2 {
+		t.Errorf("a young temp file may belong to a live run and must stay, got %v", got)
+	}
+
+	// Once the order's timeout has passed, they go.
+	for _, path := range left {
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runScript(t, script, env)
+	if got := leftovers(); len(got) != 0 {
+		t.Errorf("old temp files are still on disk: %v", got)
+	}
+}
+
 // A failing archive repack must never fail the export (the snapshot is
 // already committed) but must never be silent either: the streak is counted
 // in state, escalated once at GC_JSONL_MAX_REPACK_FAILURES, and cleared by the
