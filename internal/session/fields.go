@@ -443,6 +443,10 @@ var registry = slices.Concat([]Field{
 
 	// Launch configuration.
 	{Key: "session_key", Class: ClassLaunchConfig, Premise: true, Writers: sites(op(srcManager, "Manager.PersistSessionKey"))},
+	{Key: resumeSeededKey, Class: ClassLaunchConfig, Writers: sites(op("cmd/gc/cmd_session_history.go", "cmdSessionResume")), Clears: sites(legacyCommit)},
+	// The conversation a reset left behind: a pointer to its transcript that no
+	// lifecycle decision reads.
+	{Key: PriorSessionKeyMetadata, Class: ClassAdvisory, Writers: sites(legacy(srcTransition, "StampPriorSessionKey"))},
 	{Key: "alias", Class: ClassAssignmentIdentity, Writers: sites(legacy(srcPoolNames, "createPoolSessionBeadWithIdentifiers"), v2("cmd/gc/allocator_create_named.go", "createEffects.writeNamed"))},
 	// A requalified named session's prior bare identity is read from its alias
 	// history into the narrow release scope (gastownhall/gascity#5957).
@@ -470,6 +474,14 @@ var registry = slices.Concat([]Field{
 	{Key: "test_", Family: true, Class: ClassAdvisory, NoWriter: "fixture-only: tests write test_* keys; production never does"},
 	{Key: beadmeta.PerDispatchModelMetadataKey, Class: ClassAdvisory, NoWriter: "retired auto-stamp: no production writer; the work-option doctor clears the residue"},
 },
+	// The cloud wake binding (gc session bind-cloud) and how its last delivery
+	// went: the notify plane reads them, no lifecycle decision does.
+	same(ClassAdvisory, false, sites(op("cmd/gc/cmd_session_bind_cloud.go", "cmdSessionBindCloud")), MetadataCloudWakeSessionID,
+		MetadataCloudWakeAccountDir, MetadataCloudWakeBoundAt),
+	same(ClassAdvisory, false, sites(op("cmd/gc/cmd_session_bind_cloud.go", "cmdSessionBindCloud"), op("cmd/gc/cmd_nudge.go", "deliverClaudeCloudNotify")),
+		MetadataCloudWakeBindingSuspect, MetadataCloudWakeBindingSuspectAt, MetadataCloudWakeLastOutcome, MetadataCloudWakeLastOutcomeAt),
+	// A closed session's unfinished work release, retried until it lands.
+	same(ClassAdvisory, false, sites(legacy("cmd/gc/session_release_marker.go", "publishDeferredReleaseObligation")), beadmeta.ReleaseDeferredMetadataKey),
 	same(ClassBaseline, false, sites(legacyCommit), "started_provision_hash", "started_launch_hash", "started_live_hash", "live_hash", "core_hash_breakdown"),
 	same(ClassAssignmentIdentity, false, sites(legacy(srcPoolNames, "createPoolSessionBeadWithIdentifiers"), opCreate), "template", "session_name"),
 	same(ClassLaunchConfig, false, sites(legacyCreate), NamedSessionModeMetadata),
