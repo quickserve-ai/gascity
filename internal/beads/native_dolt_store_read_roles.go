@@ -674,8 +674,8 @@ func filterReadyByWorkOutcomeListBlockers(ctx context.Context, reader issueops.R
 		req.Limit = &unlimited
 		// Labels, counts and free text are NOT loaded here: on these rows they
 		// read as empty, whatever the store holds. The veto needs only status
-		// and metadata, and labels and counts are aggregated over the whole store
-		// on every call, which was most of a remote ready read (ga-cqgo2e).
+		// and metadata, and aggregating labels and counts for every chunk was
+		// most of a remote ready read (ga-cqgo2e).
 		req.SkipLabels, req.SkipCounts, req.Brief = true, true, true
 		page, err := reader.List(ctx, req)
 		if err != nil {
