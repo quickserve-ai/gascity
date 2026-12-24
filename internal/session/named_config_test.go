@@ -774,7 +774,7 @@ func TestLookupConfiguredNamedSession_ReportsEphemeralBackingTemplateConflict(t 
 		t.Fatalf("Create(shadow): %v", err)
 	}
 
-	lookup, err := LookupConfiguredNamedSession(store, spec)
+	lookup, err := LookupConfiguredNamedSession(beads.SessionStore{Store: store}, spec)
 	if err != nil {
 		t.Fatalf("LookupConfiguredNamedSession: %v", err)
 	}
@@ -806,7 +806,7 @@ func TestLookupConfiguredNamedSession_AllowsManualBackingTemplateSession(t *test
 		t.Fatalf("Create(manual): %v", err)
 	}
 
-	lookup, err := LookupConfiguredNamedSession(store, spec)
+	lookup, err := LookupConfiguredNamedSession(beads.SessionStore{Store: store}, spec)
 	if err != nil {
 		t.Fatalf("LookupConfiguredNamedSession: %v", err)
 	}
