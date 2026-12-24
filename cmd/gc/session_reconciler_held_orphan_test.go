@@ -11,6 +11,7 @@ import (
 	"github.com/gastownhall/gascity/internal/clock"
 	"github.com/gastownhall/gascity/internal/config"
 	"github.com/gastownhall/gascity/internal/runtime"
+	sessionpkg "github.com/gastownhall/gascity/internal/session"
 )
 
 // newUndesiredPoolSeat builds a live pool-managed seat that has no entry in
@@ -18,12 +19,16 @@ import (
 // stamps held_until if hold is non-zero.
 func newUndesiredPoolSeat(t *testing.T, hold time.Duration) (*reconcilerTestEnv, beads.Bead, string) {
 	t.Helper()
-	env := newReconcilerTestEnv()
+	env := newReconcilerTestEnv(t)
 	env.cfg = &config.City{Agents: []config.Agent{{Name: "other"}}}
 	_ = env.sp.Start(context.Background(), "worker", runtime.Config{})
 	session := env.createSessionBead("worker", "worker")
 	env.markSessionActive(&session)
-	meta := map[string]string{"pool_managed": "true"}
+	// Woken before the undesired-wake grace, which would defer any drain begin.
+	meta := map[string]string{
+		"pool_managed": "true",
+		"last_woke_at": env.clk.Now().Add(-wakeUndesiredGrace - time.Minute).UTC().Format(time.RFC3339),
+	}
 	heldUntil := ""
 	if hold != 0 {
 		heldUntil = env.clk.Now().Add(hold).UTC().Format(time.RFC3339)
@@ -166,7 +171,7 @@ func TestReconcileSessionBeads_HeartbeatHoldCancelsAckedOrphanDrain(t *testing.T
 	}
 
 	reconcileSessionBeadsAtPath(
-		context.Background(), "", []beads.Bead{got}, nil, nil, env.cfg, env.sp, env.store,
+		context.Background(), env.city, []beads.Bead{got}, nil, nil, env.cfg, env.sp, env.store,
 		newDrainOps(env.sp), nil, nil, nil, env.dt, map[string]int{}, false, nil, "",
 		nil, env.clk, env.rec, 0, 0, &env.stdout, &env.stderr,
 	)
@@ -213,7 +218,7 @@ func reconcileUndesiredSeatWithDrainOps(t *testing.T, env *reconcilerTestEnv, id
 		t.Fatalf("Get(%s): %v", id, err)
 	}
 	reconcileSessionBeadsAtPath(
-		context.Background(), "", []beads.Bead{got}, nil, nil, env.cfg, env.sp, env.store,
+		context.Background(), env.city, []beads.Bead{got}, nil, nil, env.cfg, env.sp, env.store,
 		newDrainOps(env.sp), nil, nil, nil, env.dt, map[string]int{}, storeQueryPartial, nil, "",
 		nil, env.clk, env.rec, 0, 0, &env.stdout, &env.stderr,
 	)
@@ -342,7 +347,7 @@ func TestAdvanceSessionDrains_HeartbeatHeldPoolSeatSurvivesOrphanDeadline(t *tes
 		return &got
 	})
 
-	advanceSessionDrainsWithSessionsTraced(dt, sp, store, lookup, map[string]wakeEvaluation{}, &config.City{}, clk, nil)
+	advanceSessionDrainsWithSessionsTraced(t.TempDir(), dt, sp, store, lookup, map[string]wakeEvaluation{}, &config.City{}, clk, nil)
 
 	if !sp.IsRunning("worker") {
 		t.Fatal("heartbeat-held pool seat was force-stopped by the drain scan past an orphan deadline")
@@ -353,18 +358,20 @@ func TestAdvanceSessionDrains_HeartbeatHeldPoolSeatSurvivesOrphanDeadline(t *tes
 
 	// Same seat, but the agent acked the drain: the hold yields and the
 	// deadline force-stop proceeds as before.
+	info, _ := lookup(b.ID)
 	dt.set(b.ID, &drainState{
 		startedAt:  now.Add(-60 * time.Second),
 		deadline:   now.Add(-10 * time.Second),
 		reason:     "orphaned",
 		generation: 3,
+		basis:      sessionpkg.Decide(info, sessionpkg.FactsLegacyStopPending),
 	})
 	for key, value := range map[string]string{reconcilerDrainAckSourceKey: drainAckSourceAgentValue, "GC_DRAIN_ACK": "1"} {
 		if err := sp.SetMeta("worker", key, value); err != nil {
 			t.Fatalf("SetMeta(%s): %v", key, err)
 		}
 	}
-	advanceSessionDrainsWithSessionsTraced(dt, sp, store, lookup, map[string]wakeEvaluation{}, &config.City{}, clk, nil)
+	advanceSessionDrainsWithSessionsTraced(t.TempDir(), dt, sp, store, lookup, map[string]wakeEvaluation{}, &config.City{}, clk, nil)
 	if sp.IsRunning("worker") {
 		t.Fatal("agent-acked orphan drain must still force-stop past its deadline despite the hold")
 	}
@@ -406,7 +413,7 @@ func TestReconcileSessionBeads_HeartbeatHoldLeavesAckWhenProvenanceUnreadable(t 
 		t.Fatalf("Get: %v", err)
 	}
 	reconcileSessionBeadsAtPath(
-		context.Background(), "", []beads.Bead{got}, nil, nil, env.cfg, sp, env.store,
+		context.Background(), env.city, []beads.Bead{got}, nil, nil, env.cfg, sp, env.store,
 		newDrainOps(sp), nil, nil, nil, env.dt, map[string]int{}, false, nil, "",
 		nil, env.clk, env.rec, 0, 0, &env.stdout, &env.stderr,
 	)
@@ -423,8 +430,9 @@ func TestReconcileSessionBeads_HeartbeatHoldLeavesAckWhenProvenanceUnreadable(t 
 		deadline:   env.clk.Now().Add(-time.Minute),
 		reason:     "orphaned",
 		generation: 1,
+		basis:      sessionpkg.Decide(env.sessionInfo(session.ID), sessionpkg.FactsLegacyStopPending),
 	})
-	advanceSessionDrainsWithSessionsTraced(env.dt, sp, env.store, infoLookupFromBeadLookup(func(id string) *beads.Bead {
+	advanceSessionDrainsWithSessionsTraced(env.city, env.dt, sp, env.store, infoLookupFromBeadLookup(func(id string) *beads.Bead {
 		b, _ := env.store.Get(id)
 		return &b
 	}), map[string]wakeEvaluation{}, env.cfg, env.clk, nil)
