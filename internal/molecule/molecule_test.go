@@ -4645,7 +4645,7 @@ func TestInstantiateDoesNotReapplyAfterItsOwnDeadlineExhausted(t *testing.T) {
 		},
 	}
 
-	_, err := Instantiate(context.Background(), store, recipe, Options{})
+	_, err := Instantiate(context.Background(), beadstest.GraphMolecule(store), recipe, Options{})
 
 	if store.calls != 1 {
 		t.Errorf("ApplyGraphPlan calls = %d, want 1 (a spent budget must not be re-applied)", store.calls)
@@ -4707,7 +4707,7 @@ func TestInstantiateStillRetriesAStatementDeadlineWhileBothContextsLive(t *testi
 			},
 		}
 
-		result, err := Instantiate(context.Background(), store, recipe, Options{})
+		result, err := Instantiate(context.Background(), beadstest.GraphMolecule(store), recipe, Options{})
 		if err != nil {
 			t.Fatalf("Instantiate: %v", err)
 		}
