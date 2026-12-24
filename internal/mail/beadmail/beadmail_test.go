@@ -3433,7 +3433,7 @@ var (
 
 func TestMarkUnreadReopensClosedMessage(t *testing.T) {
 	store := beads.NewMemStore()
-	p := New(store)
+	p := newTestProvider(store)
 
 	b, err := store.Create(beads.Bead{
 		Title:    "HANDOFF: test",
