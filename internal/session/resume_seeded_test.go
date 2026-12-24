@@ -48,7 +48,7 @@ func TestStampPriorSessionKey(t *testing.T) {
 func TestResumeSeededClearedByResetPaths(t *testing.T) {
 	now := time.Now()
 	cases := map[string]MetadataPatch{
-		"ConversationResetPatch":     ConversationResetPatch(true),
+		"ConversationResetPatch":     ConversationResetPatch(true, now),
 		"RestartRequestPatch":        RestartRequestPatch("rotated", now),
 		"ContinuationResetWakePatch": ContinuationResetWakePatch(now),
 		"ConfigDriftResetPatch":      ConfigDriftResetPatch(StateAsleep, "rotated", now),
