@@ -79,9 +79,9 @@ func TestManagerStartRuntime_FenceEndsOnPanicAndError(t *testing.T) {
 					t.Fatal("RegisterStartFence refused a pointer provider")
 				}
 				defer unregister()
-				m = NewManagerWithOptions(beads.NewMemStore(), sp)
+				m = NewManagerWithOptions(beads.SessionStore{Store: beads.NewMemStore()}, sp)
 			} else {
-				m = NewManagerWithOptions(beads.NewMemStore(), sp, WithStartFence(fence))
+				m = NewManagerWithOptions(beads.SessionStore{Store: beads.NewMemStore()}, sp, WithStartFence(fence))
 			}
 			func() {
 				defer func() { _ = recover() }()
