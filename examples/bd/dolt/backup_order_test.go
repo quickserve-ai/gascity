@@ -51,7 +51,10 @@ state=%s
 printf 'gc %%s\n' "$*" >> "$log"
 if [ "${1:-}" = "rig" ] && [ "${2:-}" = "list" ]; then
   if [ -n "${FAKE_RIG_LIST_FAIL:-}" ]; then exit 1; fi
-  printf '%%s\n' "${FAKE_RIG_LIST_JSON:-{\"rigs\":[]\}}"
+  # No default inside ${...:-}: macOS bash 3.2 keeps the backslash of an escaped "}".
+  rig_list='{"rigs":[]}'
+  if [ -n "${FAKE_RIG_LIST_JSON:-}" ]; then rig_list=$FAKE_RIG_LIST_JSON; fi
+  printf '%%s\n' "$rig_list"
   exit 0
 fi
 if [ "${1:-}" != "bd" ]; then
