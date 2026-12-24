@@ -514,9 +514,11 @@ fi
 # operator can finish this, so it escalates like every other operator path
 # in this script, carrying the close's own refusal: bd's names the assignee
 # and the actor it compared.
-gc bd update "$WORK_BEAD" --set-metadata gc.outcome=pass
+# The outcome write sits under the same guard: it is the first write to need the
+# store, so an unreachable store fails there, before the close.
 CLOSE_FILE="$TMP_DIR/close.log"
-if ! BEADS_ACTOR="${GC_ALIAS:-${GC_SESSION_ID:-${BEADS_ACTOR:-${GC_AGENT:-${GC_SESSION_NAME:-}}}}}" gc bd close "$WORK_BEAD" --reason "Stale DB scan complete (orphans=${ORPHAN_TOTAL}, applied=${APPLIED}, escalated=${ESCALATED})" > "$CLOSE_FILE" 2>&1; then
+if ! { gc bd update "$WORK_BEAD" --set-metadata gc.outcome=pass &&
+  BEADS_ACTOR="${GC_ALIAS:-${GC_SESSION_ID:-${BEADS_ACTOR:-${GC_AGENT:-${GC_SESSION_NAME:-}}}}}" gc bd close "$WORK_BEAD" --reason "Stale DB scan complete (orphans=${ORPHAN_TOTAL}, applied=${APPLIED}, escalated=${ESCALATED})"; } > "$CLOSE_FILE" 2>&1; then
   cat "$CLOSE_FILE" >&2
   run_or_warn "withdraw pass outcome" gc bd update "$WORK_BEAD" --unset-metadata gc.outcome
   CLOSE_REFUSAL="$(tr '\n' ' ' < "$CLOSE_FILE")"
@@ -524,10 +526,10 @@ if ! BEADS_ACTOR="${GC_ALIAS:-${GC_SESSION_ID:-${BEADS_ACTOR:-${GC_AGENT:-${GC_S
   # above). These are the texts bd and gc print for a missing store, a Dolt
   # server that cannot be reached (seen live on 2026-11-18) and a connection
   # lost mid-call (the availability family internal/dispatch/control.go treats
-  # as retryable, never as a refusal). Any
-  # OTHER close failure still takes the HIGH route below (ga-7ws7gu).
+  # as retryable, never as a refusal). Any OTHER
+  # close failure still takes the HIGH route below (ga-7ws7gu).
   case "$CLOSE_REFUSAL" in
-    *"no beads database found"*|*"failed to open database"*|*"circuit breaker is open"*|*"server unreachable"*|*"connection refused"*|*"i/o timeout"*|*"bad connection"*|*"connection reset by peer"*)
+    *"no beads database found"*|*"not in a city directory"*|*"failed to open database"*|*"circuit breaker is open"*|*"server unreachable"*|*"connection refused"*|*"i/o timeout"*|*"bad connection"*|*"connection reset by peer"*)
       store_unresolved "stale-db: terminal close could not reach a bead store for ${WORK_BEAD}" \
         "terminal close for ${WORK_BEAD} could not reach a bead store from $(pwd): ${CLOSE_REFUSAL}"
       ;;
