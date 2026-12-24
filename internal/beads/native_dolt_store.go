@@ -311,19 +311,29 @@ func withWithheldPrefixesLocked(prefixes ...string) (func(), error) {
 	}, nil
 }
 
-// workspaceAutoStartOpenEnv is the one setting a withheld-env open carries over
-// from the workspace itself. The library reads dolt.auto-start only on bd's CLI
-// path, so with the ambient BEADS_DOLT_AUTO_START withheld, an open of a
-// workspace saying false still starts a dolt sql-server beside it when none is
-// listening (ga-y7lmi0). A config that exists but cannot be read leaves the
-// policy unknown, and unknown does not start a server: the open itself still
-// proceeds, as it did.
-func workspaceAutoStartOpenEnv(scopeRoot string) map[string]string {
+// withWorkspaceAutoStart returns env carrying the one setting every open takes
+// from the workspace itself when its caller passed none. The library reads
+// dolt.auto-start only on bd's CLI path, and no open lets the ambient
+// BEADS_DOLT_AUTO_START through, so without this an open of a workspace saying
+// false starts a dolt sql-server beside it when none is listening (ga-y7lmi0,
+// ga-b1ykk3). A value the caller passes stands. A config that exists but cannot
+// be read leaves the policy unknown, and unknown does not start a server: the
+// open itself still proceeds. env is never modified.
+func withWorkspaceAutoStart(scopeRoot string, env map[string]string) map[string]string {
+	const key = "BEADS_DOLT_AUTO_START"
+	if strings.TrimSpace(env[key]) != "" {
+		return env
+	}
 	disabled, err := contract.ReadAutoStartDisabled(fsys.OSFS{}, filepath.Join(scopeRoot, ".beads", "config.yaml"))
 	if err == nil && !disabled {
-		return nil
+		return env
 	}
-	return map[string]string{"BEADS_DOLT_AUTO_START": "0"}
+	scoped := make(map[string]string, len(env)+1)
+	for k, v := range env {
+		scoped[k] = v
+	}
+	scoped[key] = "0"
+	return scoped
 }
 
 // openNativeStorageWithoutAmbientEnvWithCredentialCommand opens native
@@ -341,7 +351,7 @@ func openNativeStorageWithoutAmbientEnvWithCredentialCommand(ctx context.Context
 	}
 	defer restoreNamespace()
 
-	restoreEnv, err := withNativeDoltOpenEnvAndCredentialCommandLocked(workspaceAutoStartOpenEnv(scopeRoot), credentialCommand)
+	restoreEnv, err := withNativeDoltOpenEnvAndCredentialCommandLocked(withWorkspaceAutoStart(scopeRoot, nil), credentialCommand)
 	if err != nil {
 		return nil, "", err
 	}
@@ -792,7 +802,7 @@ func openNativeStorage(ctx context.Context, scopeRoot string, env map[string]str
 }
 
 func openNativeStorageWithCredentialCommand(ctx context.Context, scopeRoot string, env map[string]string, credentialCommand string, readPrefix bool) (beadslib.Storage, string, error) {
-	restoreEnv, err := withNativeDoltOpenEnvAndCredentialCommand(env, credentialCommand)
+	restoreEnv, err := withNativeDoltOpenEnvAndCredentialCommand(withWorkspaceAutoStart(scopeRoot, env), credentialCommand)
 	if err != nil {
 		return nil, "", err
 	}

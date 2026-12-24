@@ -151,7 +151,7 @@ func openNativeStorageProxied(ctx context.Context, scopeRoot string, env map[str
 	}
 	defer restoreNamespaces()
 
-	restoreEnv, err := withProjectedOpenEnvLocked(proxiedNativeOpenEnvKeys, env, "")
+	restoreEnv, err := withProjectedOpenEnvLocked(proxiedNativeOpenEnvKeys, withWorkspaceAutoStart(scopeRoot, env), "")
 	if err != nil {
 		return nil, "", err
 	}
