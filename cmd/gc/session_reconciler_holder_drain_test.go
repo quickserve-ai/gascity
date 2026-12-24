@@ -13,7 +13,7 @@ import (
 // that the awake set has no reason to keep awake: no pool demand, no hold.
 func newDesiredPoolSeatWithNoWakeReason(t *testing.T) (*reconcilerTestEnv, beads.Bead) {
 	t.Helper()
-	env := newReconcilerTestEnv()
+	env := newReconcilerTestEnv(t)
 	env.cfg = &config.City{Agents: []config.Agent{{Name: "worker"}}}
 	env.addDesired("worker", "worker", true)
 	session := env.createSessionBead("worker", "worker")
@@ -23,8 +23,9 @@ func newDesiredPoolSeatWithNoWakeReason(t *testing.T) (*reconcilerTestEnv, beads
 }
 
 func reconcileDesiredPoolSeat(env *reconcilerTestEnv, session beads.Bead, work []beads.Bead) {
-	reconcileSessionBeads(
+	reconcileSessionBeadsAtPath(
 		context.Background(),
+		env.city,
 		[]beads.Bead{session},
 		env.desiredState,
 		nil,
@@ -33,6 +34,7 @@ func reconcileDesiredPoolSeat(env *reconcilerTestEnv, session beads.Bead, work [
 		env.store,
 		newDrainOps(env.sp),
 		work,
+		nil,
 		nil,
 		env.dt,
 		nil,
