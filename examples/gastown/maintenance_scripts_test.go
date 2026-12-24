@@ -8365,6 +8365,11 @@ func TestJsonlExportKilledRunLeavesNothingInTheArchive(t *testing.T) {
 	if len(left) != 2 {
 		t.Fatalf("after the kill, want its two temp files and none of the old ones, got %v", left)
 	}
+	for _, path := range left {
+		if filepath.Dir(path) != filepath.Join(archiveRepo, ".export-tmp") {
+			t.Fatalf("temp file %s is not in the folder that is never staged", path)
+		}
+	}
 
 	// The next run commits its rows and nothing else, and leaves the killed
 	// run's files alone while that run could still be alive.
@@ -8377,8 +8382,8 @@ func TestJsonlExportKilledRunLeavesNothingInTheArchive(t *testing.T) {
 	if rows := git("show", "HEAD:"+filepath.Base(dbDir)+"/issues.jsonl"); !strings.Contains(rows, `"c3"`) {
 		t.Errorf("the next run's rows were not committed:\n%s", rows)
 	}
-	if got := leftovers(); len(got) != 2 {
-		t.Errorf("a young temp file may belong to a live run and must stay, got %v", got)
+	if got := leftovers(); strings.Join(got, " ") != strings.Join(left, " ") {
+		t.Errorf("a young temp file may belong to a live run and must stay: want %v, got %v", left, got)
 	}
 
 	// Once the order's timeout has passed, they go.
