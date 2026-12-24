@@ -147,6 +147,7 @@ func OpenNativeStorageAtProxied(ctx context.Context, scopeRoot string, env map[s
 }
 
 func openNativeStorageProxied(ctx context.Context, scopeRoot string, env map[string]string, readPrefix bool) (beadslib.Storage, string, error) {
+	env = withWorkspaceAutoStart(scopeRoot, env) // reads a file, so before the window
 	exit, err := execenv.EnterProjectionWindow(ctx)
 	if err != nil {
 		return nil, "", fmt.Errorf("entering proxied native Dolt open window: %w", err)
@@ -159,7 +160,7 @@ func openNativeStorageProxied(ctx context.Context, scopeRoot string, env map[str
 	}
 	defer restoreNamespaces()
 
-	restoreEnv, err := withProjectedOpenEnvLocked(proxiedNativeOpenEnvKeys, withWorkspaceAutoStart(scopeRoot, env), "")
+	restoreEnv, err := withProjectedOpenEnvLocked(proxiedNativeOpenEnvKeys, env, "")
 	if err != nil {
 		return nil, "", err
 	}

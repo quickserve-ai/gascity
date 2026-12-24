@@ -352,6 +352,7 @@ func withWorkspaceAutoStart(scopeRoot string, env map[string]string) map[string]
 // closes. It fails with an error wrapping ctx's if ctx ends while another open
 // holds the window.
 func openNativeStorageWithoutAmbientEnvWithCredentialCommand(ctx context.Context, scopeRoot, credentialCommand string, readPrefix bool) (beadslib.Storage, string, error) {
+	env := withWorkspaceAutoStart(scopeRoot, nil) // reads a file, so before the window
 	exit, err := execenv.EnterProjectionWindow(ctx)
 	if err != nil {
 		return nil, "", fmt.Errorf("entering native Dolt open window: %w", err)
@@ -364,7 +365,7 @@ func openNativeStorageWithoutAmbientEnvWithCredentialCommand(ctx context.Context
 	}
 	defer restoreNamespace()
 
-	restoreEnv, err := withNativeDoltOpenEnvAndCredentialCommandLocked(withWorkspaceAutoStart(scopeRoot, nil), credentialCommand)
+	restoreEnv, err := withNativeDoltOpenEnvAndCredentialCommandLocked(env, credentialCommand)
 	if err != nil {
 		return nil, "", err
 	}
