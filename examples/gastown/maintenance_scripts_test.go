@@ -8303,11 +8303,7 @@ func TestJsonlExportKilledRunLeavesNothingInTheArchive(t *testing.T) {
 	env := jsonlExportEnv(t, cityDir, binDir, stateDir, archiveRepo, gcLog, mailLog)
 	git := func(args ...string) string {
 		t.Helper()
-		out, err := exec.Command("git", append([]string{"-C", archiveRepo}, args...)...).CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-		return string(out)
+		return runGitOut(t, archiveRepo, args...)
 	}
 	leftovers := func() (found []string) {
 		t.Helper()
@@ -8355,10 +8351,15 @@ func TestJsonlExportKilledRunLeavesNothingInTheArchive(t *testing.T) {
 	git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "leftovers")
 
 	// bash's monitor mode gives the run its own process group to die in.
-	killed := exec.Command("bash", "-c", `set -m; "$1" & wait $!`, "bash", script)
+	ownGroup := filepath.Join(t.TempDir(), "own-group.sh")
+	writeExecutable(t, ownGroup, "#!/usr/bin/env bash\nset -m\n\"$EXPORT_SCRIPT\" &\nwait $!\n")
+	absScript, err := filepath.Abs(script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env["EXPORT_SCRIPT"] = absScript
 	env["KILL_EXPORT"] = "1"
-	killed.Env = mergeTestEnv(env)
-	if out, err := killed.CombinedOutput(); err == nil {
+	if out, err := runScriptResult(t, ownGroup, env); err == nil {
 		t.Fatalf("the run was meant to be killed:\n%s", out)
 	}
 	left := leftovers()
