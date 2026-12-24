@@ -259,7 +259,7 @@ func TestNonSeatSessionAnsweringToMailbox(t *testing.T) {
 	t.Run("label-lost alias holder is found", func(t *testing.T) {
 		store := beads.NewMemStore()
 		holder := create(t, store, nil, map[string]string{"alias": spec.Identity, "session_name": "rogue", "state": "active"})
-		got, ok, err := NonSeatSessionAnsweringToMailbox(store, spec, beads.Bead{})
+		got, ok, err := NonSeatSessionAnsweringToMailbox(beads.SessionStore{Store: store}, spec, beads.Bead{})
 		if err != nil || !ok || got.ID != holder.ID {
 			t.Fatalf("got (%q, %v, %v), want the label-lost holder %q", got.ID, ok, err, holder.ID)
 		}
@@ -275,7 +275,7 @@ func TestNonSeatSessionAnsweringToMailbox(t *testing.T) {
 			"state":                      "archived",
 		})
 		create(t, store, []string{LabelSession}, map[string]string{"session_name": spec.SessionName, "template": "other", "state": "asleep"})
-		if got, ok, err := NonSeatSessionAnsweringToMailbox(store, spec, beads.Bead{}); err != nil || ok {
+		if got, ok, err := NonSeatSessionAnsweringToMailbox(beads.SessionStore{Store: store}, spec, beads.Bead{}); err != nil || ok {
 			t.Fatalf("got (%q, %v, %v), want no answer: the archived bead IS the seat", got.ID, ok, err)
 		}
 	})
@@ -284,7 +284,7 @@ func TestNonSeatSessionAnsweringToMailbox(t *testing.T) {
 		store := beads.NewMemStore()
 		// Not in the store at all: only the caller's lookup saw it.
 		conflict := beads.Bead{ID: "gc-ghost", Type: BeadType, Metadata: map[string]string{"alias": spec.Identity}}
-		got, ok, err := NonSeatSessionAnsweringToMailbox(store, spec, conflict)
+		got, ok, err := NonSeatSessionAnsweringToMailbox(beads.SessionStore{Store: store}, spec, conflict)
 		if err != nil || !ok || got.ID != conflict.ID {
 			t.Fatalf("got (%q, %v, %v), want the reported conflict", got.ID, ok, err)
 		}
@@ -296,7 +296,7 @@ func TestNonSeatSessionAnsweringToMailbox(t *testing.T) {
 		if err := store.Close(b.ID); err != nil {
 			t.Fatalf("Close: %v", err)
 		}
-		if got, ok, err := NonSeatSessionAnsweringToMailbox(store, spec, beads.Bead{}); err != nil || ok {
+		if got, ok, err := NonSeatSessionAnsweringToMailbox(beads.SessionStore{Store: store}, spec, beads.Bead{}); err != nil || ok {
 			t.Fatalf("got (%q, %v, %v), want no answer from a closed bead", got.ID, ok, err)
 		}
 	})
