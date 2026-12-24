@@ -420,6 +420,7 @@ type readyOutcomeFanoutListStorage struct {
 	listCalls  int
 	listIDs    []string
 	listLimits []*int
+	listReqs   []issueops.ListRequest
 	getCalls   int
 }
 
@@ -474,6 +475,7 @@ func (r *readyOutcomeFanoutListIssueReader) List(_ context.Context, req issueops
 	p.listCalls++
 	p.listIDs = append(p.listIDs, req.IDFilter)
 	p.listLimits = append(p.listLimits, req.Limit)
+	p.listReqs = append(p.listReqs, req)
 	p.mu.Unlock()
 	var page issueops.IssuePage
 	if req.IDFilter == "" {
@@ -586,6 +588,33 @@ func TestNativeDoltStoreReadyWorkOutcomeListBlockersSetsAnExplicitUnlimitedLimit
 		if *limit != 0 {
 			t.Errorf("List call %d: Limit = %d, want 0 (explicit unlimited, per issueops.ListRequest.Limit's own doc)", i, *limit)
 		}
+	}
+}
+
+// TestNativeDoltStoreReadyWorkOutcomeListBlockersAsksForNoLabelsCountsOrText
+// pins what the blocker List leaves out (ga-cqgo2e). The veto reads a blocker's
+// status and metadata only. Labels and counts are aggregated over the whole
+// store on every call, so a frontier with thousands of blockers paid for them
+// once per hundred ids.
+func TestNativeDoltStoreReadyWorkOutcomeListBlockersAsksForNoLabelsCountsOrText(t *testing.T) {
+	storage := &readyOutcomeFanoutListStorage{
+		edges:  map[string][]*beadslib.Dependency{"gc-a": {fanoutEdge("gc-a", "gc-blocker")}},
+		issues: map[string]*beadslib.Issue{"gc-blocker": fanoutIssue("gc-blocker", beadslib.StatusClosed, fanoutBlockedMeta)},
+	}
+	store := newNativeDoltStoreForTest(storage)
+
+	got, err := store.filterReadyByWorkOutcome(context.Background(), storage, []Bead{{ID: "gc-a"}})
+	if err != nil {
+		t.Fatalf("filterReadyByWorkOutcome: %v", err)
+	}
+	if len(got) != 0 {
+		t.Errorf("filtered = %v, want none (the blocker is closed+blocked)", readyOutcomeFanoutIDs(got))
+	}
+	if len(storage.listReqs) != 1 {
+		t.Fatalf("List called %d times, want 1", len(storage.listReqs))
+	}
+	if req := storage.listReqs[0]; !req.SkipLabels || !req.SkipCounts || !req.Brief {
+		t.Errorf("SkipLabels=%v SkipCounts=%v Brief=%v, want all true", req.SkipLabels, req.SkipCounts, req.Brief)
 	}
 }
 
