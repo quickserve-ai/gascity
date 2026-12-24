@@ -166,7 +166,7 @@ func TestReconcileSessionBeads_AgentAckInsideHoldCancelKeepsProvenanceAndFinaliz
 			if err != nil {
 				t.Fatal(err)
 			}
-			reconcileSessionBeadsAtPath(context.Background(), "", []beads.Bead{got}, nil, nil, env.cfg, provider, env.store,
+			reconcileSessionBeadsAtPath(context.Background(), env.city, []beads.Bead{got}, nil, nil, env.cfg, provider, env.store,
 				newDrainOps(provider), nil, nil, nil, env.dt, map[string]int{}, false, nil, "", nil, env.clk, env.rec, 0, 0, &env.stdout, &env.stderr)
 			if !provider.fired || provider.ackErr != nil {
 				t.Fatalf("agent ack did not complete inside the cancel: fired=%v err=%v", provider.fired, provider.ackErr)
