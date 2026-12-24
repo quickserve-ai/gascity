@@ -202,9 +202,9 @@ func (s *Store) ExtmsgHandleSource(id string) (string, bool) {
 // alias) are the seat, not squatters. Alias history is a list no exact
 // metadata query can match, hence the scan; callers use it only on the rare
 // squat path.
-func NonSeatSessionAnsweringToMailbox(store beads.Store, spec NamedSessionSpec, conflict beads.Bead) (beads.Bead, bool, error) {
+func NonSeatSessionAnsweringToMailbox(store beads.SessionStore, spec NamedSessionSpec, conflict beads.Bead) (beads.Bead, bool, error) {
 	target := NormalizeNamedSessionTarget(spec.Identity)
-	if store == nil || target == "" {
+	if store.Store == nil || target == "" {
 		return beads.Bead{}, false, nil
 	}
 	items, err := ListAllSessionBeads(store, beads.ListQuery{})
