@@ -71,7 +71,7 @@ func TestSendFailsLoudlyWhenMessageBeadIsVerifiedAbsent(t *testing.T) {
 		Store:   beads.NewMemStore(),
 		getErrs: []error{beads.ErrNotFound},
 	}
-	p := New(store)
+	p := newTestProvider(store)
 
 	_, err := p.Send("woodhouse", "katya", "subject", "body")
 	if err == nil {
@@ -96,7 +96,7 @@ func TestSendReportsUnconfirmedRatherThanLostWhenVerificationCannotComplete(t *t
 		Store:   beads.NewMemStore(),
 		getErrs: []error{beads.ErrVerifyIndeterminate},
 	}
-	p := New(store)
+	p := newTestProvider(store)
 
 	_, err := p.Send("woodhouse", "katya", "subject", "body")
 	if !errors.Is(err, ErrUnconfirmed) {
@@ -116,7 +116,7 @@ func TestSendToleratesReadVisibilityLag(t *testing.T) {
 		Store:   beads.NewMemStore(),
 		getErrs: []error{beads.ErrNotFound, nil},
 	}
-	p := New(store)
+	p := newTestProvider(store)
 
 	m, err := p.Send("woodhouse", "katya", "subject", "body")
 	if err != nil {
@@ -136,13 +136,13 @@ func TestSendSucceedsWhenVerificationSeesTheRow(t *testing.T) {
 	fastVerify(t)
 	baseline := &verifyStore{Store: beads.NewMemStore()}
 	t.Setenv("GC_MAIL_VERIFY", "0")
-	if _, err := New(baseline).Send("woodhouse", "katya", "subject", "body"); err != nil {
+	if _, err := newTestProvider(baseline).Send("woodhouse", "katya", "subject", "body"); err != nil {
 		t.Fatalf("baseline send: %v", err)
 	}
 	t.Setenv("GC_MAIL_VERIFY", "")
 
 	store := &verifyStore{Store: beads.NewMemStore()}
-	p := New(store)
+	p := newTestProvider(store)
 
 	m, err := p.Send("woodhouse", "katya", "subject", "body")
 	if err != nil {
@@ -163,20 +163,20 @@ func TestSendSucceedsWhenVerificationSeesTheRow(t *testing.T) {
 func TestReplyAndHandoffAreGuardedToo(t *testing.T) {
 	fastVerify(t)
 	base := beads.NewMemStore()
-	seed := New(base)
+	seed := newTestProvider(base)
 	original, err := seed.Send("katya", "woodhouse", "original", "body")
 	if err != nil {
 		t.Fatalf("seed send: %v", err)
 	}
 
 	store := &verifyStore{Store: base, getErrs: []error{beads.ErrNotFound}}
-	p := New(store)
+	p := newTestProvider(store)
 	if _, err := p.Reply(original.ID, "woodhouse", "re", "body"); !errors.Is(err, ErrNotPersisted) {
 		t.Errorf("Reply err = %v, want ErrNotPersisted", err)
 	}
 	// SendHandoff funnels through the same edge (review round 1, finding 4:
 	// the test used to exercise only Reply).
-	if _, err := p.SendHandoff(mail.HandoffIntent{From: "woodhouse", To: "woodhouse", Subject: "HANDOFF", Body: "note", ThreadID: "handoff-t"}); !errors.Is(err, ErrNotPersisted) {
+	if _, _, err := p.SendHandoff(mail.HandoffIntent{From: "woodhouse", To: "woodhouse", Subject: "HANDOFF", Body: "note", ThreadID: "handoff-t"}); !errors.Is(err, ErrNotPersisted) {
 		t.Errorf("SendHandoff err = %v, want ErrNotPersisted", err)
 	}
 }
@@ -188,7 +188,7 @@ func TestUnconfirmedVerdictCarriesTheMessageID(t *testing.T) {
 	fastVerify(t)
 	base := beads.NewMemStore()
 	store := &verifyStore{Store: base, getErrs: []error{beads.ErrVerifyIndeterminate}}
-	p := New(store)
+	p := newTestProvider(store)
 
 	_, err := p.Send("woodhouse", "katya", "subject", "body")
 	if !errors.Is(err, ErrUnconfirmed) {
@@ -202,14 +202,14 @@ func TestUnconfirmedVerdictCarriesTheMessageID(t *testing.T) {
 		t.Fatalf("the named ID %q is not the bead the send created: %v", id, getErr)
 	}
 	for _, intent := range []mail.HandoffIntent{{From: "woodhouse", To: "woodhouse", Subject: "HANDOFF", Body: "note", ThreadID: "handoff-u"}} {
-		_, err := p.SendHandoff(intent)
+		_, _, err := p.SendHandoff(intent)
 		if hid, ok := mail.UnconfirmedMessageID(err); !ok || hid == "" {
 			t.Fatalf("SendHandoff unconfirmed err = %v; want it to carry the note's ID", err)
 		}
 	}
 	// A verified-absent write is NOT unconfirmed: the ID must not be offered
 	// as something to check.
-	lost := New(&verifyStore{Store: beads.NewMemStore(), getErrs: []error{beads.ErrNotFound}})
+	lost := newTestProvider(&verifyStore{Store: beads.NewMemStore(), getErrs: []error{beads.ErrNotFound}})
 	if _, err := lost.Send("woodhouse", "katya", "s", "b"); errors.Is(err, ErrNotPersisted) {
 		if _, ok := mail.UnconfirmedMessageID(err); ok {
 			t.Fatalf("a verified-absent write reported an unconfirmed ID: %v", err)
@@ -245,7 +245,7 @@ func TestSendCatchesLostWriteThroughCachingStore(t *testing.T) {
 	fastVerify(t)
 	backing := lostWriteStore{Store: beads.NewMemStore()}
 	cached := beads.NewCachingStoreForTest(backing, nil)
-	p := New(cached)
+	p := newTestProvider(cached)
 
 	_, err := p.Send("woodhouse", "katya", "subject", "body")
 	if err == nil {
@@ -261,7 +261,7 @@ func TestSendCatchesLostWriteThroughCachingStore(t *testing.T) {
 // is not a verified one.
 func TestSendRejectsCreateWithNoID(t *testing.T) {
 	fastVerify(t)
-	p := New(noIDStore{Store: beads.NewMemStore()})
+	p := newTestProvider(noIDStore{Store: beads.NewMemStore()})
 
 	if _, err := p.Send("woodhouse", "katya", "subject", "body"); !errors.Is(err, ErrUnconfirmed) {
 		t.Errorf("err = %v, want ErrUnconfirmed", err)
@@ -285,7 +285,7 @@ func (s noIDStore) Create(b beads.Bead) (beads.Bead, error) {
 func TestSendReadsAnIDCollisionAsUnconfirmedNotLost(t *testing.T) {
 	fastVerify(t)
 	store := &verifyStore{Store: beads.NewMemStore(), getErrs: []error{fmt.Errorf("getting bead %q (resolved to %q): %w", "x", "y", beads.ErrIDCollision)}}
-	_, err := New(store).Send("woodhouse", "katya", "subject", "body")
+	_, err := newTestProvider(store).Send("woodhouse", "katya", "subject", "body")
 	if !errors.Is(err, ErrUnconfirmed) || errors.Is(err, ErrNotPersisted) {
 		t.Fatalf("err = %v, want ErrUnconfirmed and not ErrNotPersisted", err)
 	}
@@ -313,12 +313,12 @@ func TestGetSaysAbsenceUnprovenWhenTheLookupDidNotFinish(t *testing.T) {
 		"indeterminate": fmt.Errorf("getting bead %q: %w", "gc-1", beads.ErrVerifyIndeterminate),
 		"collision":     fmt.Errorf("getting bead %q (resolved to %q): %w", "gc-1", "gc-11", beads.ErrIDCollision),
 	} {
-		_, err := New(getErrStore{Store: beads.NewMemStore(), err: cause}).Get("gc-1")
+		_, err := newTestProvider(getErrStore{Store: beads.NewMemStore(), err: cause}).Get("gc-1")
 		if !errors.Is(err, mail.ErrNotFound) || errors.Is(err, beads.ErrNotFound) || !strings.Contains(err.Error(), "absence unproven") {
 			t.Errorf("%s: Get err = %v; want mail.ErrNotFound saying absence unproven, without beads.ErrNotFound", name, err)
 		}
 	}
-	_, err := New(getErrStore{Store: beads.NewMemStore(), err: fmt.Errorf("getting bead %q: %w", "gc-1", beads.ErrNotFound)}).Get("gc-1")
+	_, err := newTestProvider(getErrStore{Store: beads.NewMemStore(), err: fmt.Errorf("getting bead %q: %w", "gc-1", beads.ErrNotFound)}).Get("gc-1")
 	if !errors.Is(err, mail.ErrNotFound) || strings.Contains(err.Error(), "unproven") {
 		t.Errorf("definite absence: Get err = %v; want a plain mail.ErrNotFound", err)
 	}
