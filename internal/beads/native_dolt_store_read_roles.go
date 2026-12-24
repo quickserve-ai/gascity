@@ -672,6 +672,10 @@ func filterReadyByWorkOutcomeListBlockers(ctx context.Context, reader issueops.R
 		req := nativeListReadRequest()
 		req.IDFilter = strings.Join(blockerIDs[chunkStart:chunkEnd], ",")
 		req.Limit = &unlimited
+		// The veto reads status and metadata. Labels and counts are aggregated
+		// over the whole store on every call: on a remote store that was most of
+		// the time of a ready read with thousands of blockers (ga-cqgo2e).
+		req.SkipLabels, req.SkipCounts, req.Brief = true, true, true
 		page, err := reader.List(ctx, req)
 		if err != nil {
 			return nil, nil, err
