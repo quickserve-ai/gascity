@@ -282,7 +282,7 @@ func (c *OrderFiringCurrentCheck) run(ctx *CheckContext) *CheckResult {
 			// already saw are then in a file neither read covers.
 			evidence = append(append(make([]events.Event, 0, len(fired)+len(firedEvents)), fired...), firedEvents...)
 			activeWhole = true
-			pending = c.pendingLastRunOrders(allOrders, evidence, suspendedRigs, cronIntervals, now)
+			pending = c.pendingLastRunOrders(allOrders, evidence, suspendedRigs, cronIntervals, floor, now)
 		}
 	}
 	// With the whole active log's firings in hand, orders still pending are
