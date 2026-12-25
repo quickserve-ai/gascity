@@ -1699,6 +1699,22 @@ should_halt_for_jsonl_spike() {
     return 0
 }
 
+# Temp files live here, on the archive's own disk so the final rename stays
+# atomic, and never in <db>/: that folder is staged whole, so a killed run's
+# half-written files, the unfiltered export among them, would be committed.
+EXPORT_TMP_DIR="$ARCHIVE_REPO/.export-tmp"
+
+# sweep_stale_export_temps removes the temp files of runs that were killed: no
+# trap runs then. One older than the order's timeout plus five minutes has no
+# live writer. <db>/ is where earlier versions kept them; the commit that
+# follows drops the ones they committed.
+sweep_stale_export_temps() {
+    find "$EXPORT_TMP_DIR" "$1" -maxdepth 1 -type f \
+        \( -name 'export.jsonl.tmp.*' -o -name '.~export.jsonl.tmp.*' -o -name 'issues.jsonl.tmp.*' \) \
+        -mmin "+$ARCHIVE_PRUNE_GRACE_MIN_MINUTES" -exec rm -f {} + \
+        || echo "jsonl-export: could not remove every stale temp file" >&2
+}
+
 # export_scope exports the current scope into <archive>/<db>/issues.jsonl
 # (plus the flat <db>.jsonl mirror). Returns 1 when the scope failed; its
 # outputs are then restored to HEAD.
@@ -1714,10 +1730,11 @@ export_scope() {
         discard_failed_db_outputs "$DB"
         return 1
     fi
-    mkdir -p "$db_dir"
+    mkdir -p "$db_dir" "$EXPORT_TMP_DIR"
+    sweep_stale_export_temps "$db_dir"
 
     # Step 1: gc bd export of the whole scope (read-only; one consistent snapshot).
-    raw_tmp=$(mktemp "$db_dir/export.jsonl.tmp.XXXXXX")
+    raw_tmp=$(mktemp "$EXPORT_TMP_DIR/export.jsonl.tmp.XXXXXX")
     if ! out=$(scope_bd export --all -o "$raw_tmp" 2>&1); then
         echo "jsonl-export: gc bd export failed for $SCOPE_LABEL ($DB): $out" >&2
         rm -f "$raw_tmp"
@@ -1727,7 +1744,7 @@ export_scope() {
 
     # Step 2: keep the archived records (see select_archived_records). A
     # malformed export fails the scope so it cannot become the new baseline.
-    filtered_tmp=$(mktemp "$db_dir/issues.jsonl.tmp.XXXXXX")
+    filtered_tmp=$(mktemp "$EXPORT_TMP_DIR/issues.jsonl.tmp.XXXXXX")
     if ! select_archived_records "$SCRUB" <"$raw_tmp" >"$filtered_tmp"; then
         echo "jsonl-export: gc bd export for $SCOPE_LABEL ($DB) is not valid JSONL" >&2
         rm -f "$raw_tmp" "$filtered_tmp"
