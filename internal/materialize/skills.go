@@ -395,11 +395,13 @@ func LoadCityCatalog(packSkillsDir string, imported ...config.DiscoveredSkillCat
 		if abs, err := filepath.Abs(source); err == nil {
 			source = abs
 		}
+		fm := readSkillFrontmatter(filepath.Join(source, "SKILL.md"))
 		cat.OptIn = append(cat.OptIn, SkillEntry{
-			Name:        s.Name,
-			Source:      source,
-			Origin:      s.Origin,
-			Description: readSkillDescription(filepath.Join(source, "SKILL.md")),
+			Name:            s.Name,
+			Source:          source,
+			Origin:          s.Origin,
+			Description:     fm.Description,
+			FrontmatterName: fm.Name,
 		})
 	}
 
