@@ -73,11 +73,12 @@ func TestOrderFiringCurrent_StalenessIsJudgedAgainstTheDispatchFloor(t *testing.
 	}
 	writeOrderFiringTestEvents(t, cityPath, evts...)
 
-	result := runOrderFiringCurrentTest(t, cfg, cityPath, now)
+	result, routine := runOrderFiringCurrentTestRoutine(t, cfg, cityPath, now)
 	if result.Status != StatusOK {
 		t.Fatalf("status = %v, want OK; msg = %s; details = %v", result.Status, result.Message, result.Details)
 	}
-	detail := orderFiringDetail(t, result, "beads-health")
+	// A current order is counted, not listed (ga-k3ieg3): its line is routine.
+	detail := orderFiringDetail(t, &CheckResult{Details: routine}, "beads-health")
 	if !strings.Contains(detail, "interval 30s") || !strings.Contains(detail, "1m30s dispatch floor") {
 		t.Fatalf("beads-health detail = %q, want the interval and the dispatch floor named", detail)
 	}
