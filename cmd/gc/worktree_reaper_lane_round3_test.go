@@ -216,7 +216,7 @@ func TestWorktreeReaperLane_InProcessAPIWakeAfterScanIsProtected(t *testing.T) {
 	t.Cleanup(func() { cr.retireSessionStartFences() })
 
 	sessionStore := beads.NewMemStore()
-	mgr := sessionpkg.NewManagerWithOptions(sessionStore, sp)
+	mgr := sessionpkg.NewManagerWithOptions(beads.SessionStore{Store: sessionStore}, sp)
 	info, err := mgr.CreateSession(context.Background(), sessionpkg.CreateOptions{BeadOnly: true, Template: "worker", Title: "Worker", Command: "claude", WorkDir: t.TempDir(), Provider: "claude"})
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)

@@ -244,7 +244,7 @@ func TestNamedSessionPoolShadowConverges(t *testing.T) {
 
 			// Resolver agreement: the store-level lookup the CLI resolver
 			// uses must see the converged bead as canonical with no conflict.
-			lookup, err := sessionpkg.LookupConfiguredNamedSession(store, spec)
+			lookup, err := sessionpkg.LookupConfiguredNamedSession(beads.SessionStore{Store: store}, spec)
 			if err != nil {
 				t.Fatalf("LookupConfiguredNamedSession: %v", err)
 			}
@@ -386,7 +386,7 @@ func TestAlwaysNamedCustomCheckMintStaysDesiredAcrossTicks(t *testing.T) {
 		if canonical.Ephemeral {
 			t.Errorf("tick %d: canonical bead is on the wisp tier, want durable", tick)
 		}
-		lookup, err := sessionpkg.LookupConfiguredNamedSession(store, spec)
+		lookup, err := sessionpkg.LookupConfiguredNamedSession(beads.SessionStore{Store: store}, spec)
 		if err != nil {
 			t.Fatalf("tick %d: LookupConfiguredNamedSession: %v", tick, err)
 		}
@@ -406,7 +406,7 @@ func TestAlwaysNamedCustomCheckMintStaysDesiredAcrossTicks(t *testing.T) {
 				t.Fatalf("tick 2: loadSessionBeadSnapshot: %v", err)
 			}
 			openInfos := snap.OpenInfos()
-			poolWork := filterAssignedWorkBeadsForPoolDemand(cfg, cityPath, store, openInfos, dsResult.AssignedWorkBeads, dsResult.AssignedWorkStoreRefs, dsResult.PoolWakeReadiness)
+			poolWork, _ := filterAssignedWorkBeadsForPoolDemand(cfg, cityPath, store, openInfos, dsResult.AssignedWorkBeads, dsResult.AssignedWorkStoreRefs, dsResult.PoolWakeReadiness)
 			poolDesired := retainScaleCheckPartialPoolDesired(
 				cfg,
 				PoolDesiredCounts(ComputePoolDesiredStatesAt(cfg, poolWork, openInfos, dsResult.ScaleCheckCounts, clk.Now().UTC())),
@@ -598,7 +598,7 @@ func TestNamedSessionAliasShadowWithDistinctIdentityConverges(t *testing.T) {
 
 	// Resolver agreement: the store-level lookup the CLI resolver uses must see
 	// the converged bead as canonical with no conflict.
-	lookup, err := sessionpkg.LookupConfiguredNamedSession(store, spec)
+	lookup, err := sessionpkg.LookupConfiguredNamedSession(beads.SessionStore{Store: store}, spec)
 	if err != nil {
 		t.Fatalf("LookupConfiguredNamedSession: %v", err)
 	}

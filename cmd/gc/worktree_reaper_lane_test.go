@@ -82,7 +82,7 @@ type countingWispGC struct{ runs atomic.Int32 }
 
 func (g *countingWispGC) shouldRun(time.Time) bool { return true }
 
-func (g *countingWispGC) runGC(beads.GraphStore, beads.SessionStore, beads.MailStore, time.Time) (int, error) {
+func (g *countingWispGC) runGC(wispGCRoots, wispGCLegs, beads.GraphStore, beads.SessionStore, beads.MailStore, time.Time) (int, error) {
 	g.runs.Add(1)
 	return 0, nil
 }

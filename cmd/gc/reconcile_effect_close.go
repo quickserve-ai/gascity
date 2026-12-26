@@ -442,13 +442,10 @@ type closeReleases struct {
 	stores   map[string]beads.Store // by census leg
 	cityPath string
 	cfg      *config.City
-	sp       runtime.Provider // for the prune's last liveness look; nil when the pass holds none
+	sp       runtime.Provider // read only by the worktree prune's last liveness look (ga-1xiv); nil when the pass holds none
 	now      time.Time
 	alerts   *strandedClaimAlerts
 	stderr   io.Writer
-	// sp is the pass's provider, read only by the cascade's worktree prune for
-	// its liveness veto (ga-1xiv); no provider verb runs through it here.
-	sp runtime.Provider
 }
 
 // release is a work branch's release over the seat's legs, read live.

@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/config"
 	"github.com/gastownhall/gascity/internal/fsys"
 	"github.com/gastownhall/gascity/internal/mail/beadmail"
@@ -279,7 +280,7 @@ func openCityNudgeDeadLetterMailer(cityPath string, cfg *config.City) (nudgeDead
 		return nil, nil, fmt.Errorf("opening the city store at %q: %w", cityPath, err)
 	}
 	msgStore := resolveMailMessagesStore(cliStorageRoutes(cityPath), store, cfg, cityPath, nil)
-	mp := beadmail.NewWithSessionDirectory(msgStore, nil)
+	mp := beadmail.NewWithSessionDirectory(beads.MailStore{Store: msgStore}, nil)
 	send := func(to, subject, body string) error {
 		_, err := mp.Send(nudgeDeadLetterBounceFrom, to, subject, body)
 		return err

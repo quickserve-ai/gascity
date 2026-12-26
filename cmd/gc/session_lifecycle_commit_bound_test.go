@@ -207,7 +207,7 @@ func enqueueCommitPhaseStartShaped(ctx context.Context, t *testing.T, city strin
 		}},
 		city, sp, store, nil, clk, run.rec, postStartTimeout, 1, ioDiscard{}, run.stderr, nil,
 		func() { run.followUps.Add(1) },
-		waiter, immediateSessionStaleKeyDetectionWaiter, nil,
+		waiter, immediateSessionStaleKeyDetectionWaiter, nil, nil,
 	)
 	return run
 }

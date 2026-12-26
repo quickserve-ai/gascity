@@ -3,11 +3,12 @@ package main
 import (
 	"errors"
 	"fmt"
-	"github.com/gastownhall/gascity/internal/platform/filelock"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/gastownhall/gascity/internal/platform/filelock"
 )
 
 func openManagedDoltLifecycleLock(cityPath string) (*os.File, managedDoltRuntimeLayout, error) {
@@ -98,7 +99,7 @@ func acquireStartManagedLifecycleLock(cityPath string, heldFD int) (func(), erro
 		_ = held.Close()
 		return nil, fmt.Errorf("lifecycle lock fd %d: %w", heldFD, err)
 	}
-	syscall.CloseOnExec(heldFD)
+	platformCloseOnExec(heldFD)
 	wantInfo, err := os.Stat(layout.LockFile)
 	if err != nil || !os.SameFile(heldInfo, wantInfo) {
 		_ = held.Close()

@@ -334,15 +334,18 @@ func newWorkerSessionHandleForResolvedRuntimeWithConfig(
 	if err != nil {
 		return nil, err
 	}
-	applyWorkerCreateRuntimeInputs(&sessionCfg, cfg, cityPath, template, transport, resolved)
+	if err := applyWorkerCreateRuntimeInputs(&sessionCfg, cfg, cityPath, template, transport, resolved); err != nil {
+		return nil, err
+	}
 	return factory.SessionForResolvedRuntime(sessionCfg)
 }
 
 // applyWorkerCreateRuntimeInputs layers the city-config-derived inputs onto a
 // direct CLI create's runtime: the session environment, the provider-overlay
-// staging hints, and the program-status capture arm. Direct creates build
+// staging hints, and the program-status capture arm. It refuses a
+// claude-family session with no declared account. Direct creates build
 // runtime.Config here rather than through resolveTemplate.
-func applyWorkerCreateRuntimeInputs(sessionCfg *worker.ResolvedSessionConfig, cfg *config.City, cityPath, template, transport string, resolved *config.ResolvedProvider) {
+func applyWorkerCreateRuntimeInputs(sessionCfg *worker.ResolvedSessionConfig, cfg *config.City, cityPath, template, transport string, resolved *config.ResolvedProvider) error {
 	// Project the workspace environment here before handing the runtime to the
 	// worker factory. In particular, workspace.env BD_BIN must follow the same
 	// schema-compatible executable as the controller and resumed sessions.
@@ -353,7 +356,7 @@ func applyWorkerCreateRuntimeInputs(sessionCfg *worker.ResolvedSessionConfig, cf
 	// env the session actually launches with, so an account declared only in
 	// [workspace.env] satisfies it.
 	if err := processenv.RequireDeclaredClaudeAccount(sessionCfg.Runtime.Provider, resolved.AccountFamily(), sessionEnv); err != nil {
-		return nil, err
+		return err
 	}
 	sessionCfg.Runtime.SessionEnv = sessionEnv
 	sessionCfg.Runtime.Hints.Env = sessionEnv
@@ -364,6 +367,7 @@ func applyWorkerCreateRuntimeInputs(sessionCfg *worker.ResolvedSessionConfig, cf
 	// runtime.Config directly and never routes through resolveTemplate
 	// (gc-6bw8o).
 	applyWorkerOverlayHints(&sessionCfg.Runtime.Hints, cfg, cityPath, template, resolved)
+	return nil
 }
 
 func resolvedWorkerSessionConfigWithConfig(

@@ -13,7 +13,6 @@ import (
 	"github.com/gastownhall/gascity/internal/config"
 	"github.com/gastownhall/gascity/internal/events"
 	"github.com/gastownhall/gascity/internal/mail"
-	"github.com/gastownhall/gascity/internal/mail/beadmail"
 	"github.com/gastownhall/gascity/internal/session"
 )
 
@@ -294,7 +293,7 @@ func TestRemoteMailIdentity_FallsBackToOrder(t *testing.T) {
 // send does (cross-family review of #199, finding 2).
 func TestMailSendAllRecordsOrderRun(t *testing.T) {
 	store := beads.NewMemStore()
-	mp := beadmail.New(store)
+	mp := newTestBeadMail(store)
 	recipients := map[string]bool{"human": true, "committer": true, "tester": true}
 	run := map[string]string{mail.FromOrderRunMetadataKey: "pc-run1"}
 

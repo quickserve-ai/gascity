@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/gastownhall/gascity/internal/beads"
-	beadmail "github.com/gastownhall/gascity/internal/mail/beadmail"
 )
 
 // The rendered roster for town "alex" as the bridge ships it: crew seats
@@ -198,7 +197,7 @@ func TestCmdMailReplyCrossCityRosterMismatchWarnsAndSends(t *testing.T) {
 	if err != nil {
 		t.Fatalf("openCityStoreAt: %v", err)
 	}
-	seeded, err := beadmail.New(store).Send("qlandia/qcore/lyft", "human", "cutover", "leg is green")
+	seeded, err := newTestBeadMail(store).Send("qlandia/qcore/lyft", "human", "cutover", "leg is green")
 	if err != nil {
 		t.Fatalf("seed Send: %v", err)
 	}
@@ -351,7 +350,7 @@ func TestCmdMailReplyCrossCityRosterWarningWording(t *testing.T) {
 	if err != nil {
 		t.Fatalf("openCityStoreAt: %v", err)
 	}
-	seeded, err := beadmail.New(store).Send("qlandia/qcore/lyft", "human", "cutover", "leg is green")
+	seeded, err := newTestBeadMail(store).Send("qlandia/qcore/lyft", "human", "cutover", "leg is green")
 	if err != nil {
 		t.Fatalf("seed Send: %v", err)
 	}

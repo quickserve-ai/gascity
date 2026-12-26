@@ -690,7 +690,7 @@ func hookDiscoveryPoolSeat(front sessionFrontGetter, cityPath, cityName string, 
 	if sessionID == "" || token == "" {
 		return hookPoolSeat{}
 	}
-	verdict, reason, info := classifyHookClaimSessionVia(front, sessionID, token)
+	verdict, reason, info, _ := classifyHookClaimSessionVia(front, sessionID, token)
 	if verdict == hookClaimSessionStoreUnavailable {
 		fmt.Fprintf(stderr, "gc hook: session row unavailable for %s: %s; listing work the claim would leave to another session unfiltered\n", sessionID, reason) //nolint:errcheck
 	}

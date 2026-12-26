@@ -636,20 +636,20 @@ func TestDrainAckTeardown_AliasHeldCertParkIsRetained(t *testing.T) {
 	}
 }
 
-// listHidingStore is a store whose lists never return hiddenID, while Get and
+// teardownHidingStore is a store whose lists never return hiddenID, while Get and
 // every write still reach it: the seat's release sweep cannot see that bead,
 // the shape in which the caller's finder and the sweep disagree. It embeds the
 // concrete MemStore so its conditional-write capabilities (which the release
 // asserts on the store) stay promoted. With armed set, it hides the bead only
 // while *armed is true, so a read taken before arming (the caller's
 // observation) still sees it.
-type listHidingStore struct {
+type teardownHidingStore struct {
 	*beads.MemStore
 	hiddenID string
 	armed    *bool
 }
 
-func (s listHidingStore) List(q beads.ListQuery) ([]beads.Bead, error) {
+func (s teardownHidingStore) List(q beads.ListQuery) ([]beads.Bead, error) {
 	rows, err := s.MemStore.List(q)
 	if s.armed != nil && !*s.armed {
 		return rows, err
@@ -691,7 +691,7 @@ func TestDrainAckTeardown_SweepMissesObservedKeepsSeat(t *testing.T) {
 	if !ok {
 		t.Fatalf("fixture store is %T, want *beads.MemStore", f.store)
 	}
-	store := listHidingStore{MemStore: mem, hiddenID: observed.ID}
+	store := teardownHidingStore{MemStore: mem, hiddenID: observed.ID}
 
 	var stderr bytes.Buffer
 	outcome := tearDownDrainAckedPoolSeat(store, testSeatWork(f.cityDir, f.cfg, store, nil), seedSessionInfo(mustGetBead(t, f.store, seat.ID)), observed.ID, f.now, &stderr)
@@ -866,7 +866,7 @@ func TestDrainAckTeardown_TwoStoreObservedMissedKeepsSeat(t *testing.T) {
 		t.Fatalf("fixture store is %T, want *beads.MemStore", f.store)
 	}
 	armed := false
-	store := listHidingStore{MemStore: mem, hiddenID: observed.ID, armed: &armed}
+	store := teardownHidingStore{MemStore: mem, hiddenID: observed.ID, armed: &armed}
 	sw := testSeatWork(f.cityDir, cfg, store, map[string]beads.Store{"repo": rig})
 	info := seedSessionInfo(mustGetBead(t, f.store, seat.ID))
 

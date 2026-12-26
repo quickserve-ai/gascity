@@ -1242,11 +1242,11 @@ func TestResolvePreparedTaskWorkDir_ConfiguredNamedSessionIgnoresTaskWorkDir(t *
 	}}
 	// Both legs that can name a task work dir: the live lookup of the seat's
 	// in-progress tasks, and the snapshot resolver that answers ahead of it.
-	if got := resolvePreparedTaskWorkDir(candidate, "", nil, store, nil); got != "" {
+	if got := resolvePreparedTaskWorkDir(candidate, "", nil, store, nil, nil); got != "" {
 		t.Fatalf("resolvePreparedTaskWorkDir = %q from the task lookup for a configured named session, want no task work dir", got)
 	}
 	resolver := func(startCandidate, *config.City) string { return poolWorktree }
-	if got := resolvePreparedTaskWorkDir(candidate, "", nil, beads.NewMemStore(), resolver); got != "" {
+	if got := resolvePreparedTaskWorkDir(candidate, "", nil, beads.NewMemStore(), resolver, nil); got != "" {
 		t.Fatalf("resolvePreparedTaskWorkDir = %q from the resolver for a configured named session, want no task work dir", got)
 	}
 }
@@ -1264,7 +1264,7 @@ func TestResolvePreparedTaskWorkDir_PoolSessionKeepsTaskWorkDir(t *testing.T) {
 		SessionNameMetadata: "rig--polecat-1",
 	}}
 
-	if got := resolvePreparedTaskWorkDir(candidate, "", nil, store, nil); got != poolWorktree {
+	if got := resolvePreparedTaskWorkDir(candidate, "", nil, store, nil, nil); got != poolWorktree {
 		t.Fatalf("resolvePreparedTaskWorkDir = %q for a pool session, want its task work_dir %q", got, poolWorktree)
 	}
 }
@@ -1282,7 +1282,7 @@ func TestFilterAssignedWorkBeadsForPoolDemandDropsDispatchHeldOpenAssignment(t *
 		{ID: "held-in-progress", Status: "in_progress", Assignee: "worker-dead", Labels: []string{beadmeta.HoldExternalLabel}, Metadata: route},
 		{ID: "plain-open", Status: "open", Assignee: "worker-dead", Metadata: route},
 	}
-	got := filterAssignedWorkBeadsForPoolDemand(cfg, "", nil, nil, work, []string{"", "", "", "", ""}, nil)
+	got, _ := filterAssignedWorkBeadsForPoolDemand(cfg, "", nil, nil, work, []string{"", "", "", "", ""}, nil)
 	var ids []string
 	for _, b := range got {
 		ids = append(ids, b.ID)
@@ -1306,13 +1306,13 @@ func TestFilterAssignedWorkBeadsForPoolDemandKeepsHeldOpenForLiveClaimantOrCusto
 		Metadata: map[string]string{"template": "worker", "session_name": "worker-session"},
 	}}
 	live := []beads.Bead{{ID: "held-live", Status: "open", Assignee: "session-1", Labels: held, Metadata: route}}
-	if got := filterAssignedWorkBeadsForPoolDemand(cfg, "", nil, sessionInfosFromBeads(sessions), live, []string{""}, nil); len(got) != 1 {
+	if got, _ := filterAssignedWorkBeadsForPoolDemand(cfg, "", nil, sessionInfosFromBeads(sessions), live, []string{""}, nil); len(got) != 1 {
 		t.Fatalf("live claimant: kept %#v, want the held row kept", got)
 	}
 
 	custom := &config.City{Agents: []config.Agent{{Name: "worker", WorkQuery: "printf '[]'"}}}
 	orphan := []beads.Bead{{ID: "held-custom", Status: "open", Assignee: "worker-dead", Labels: held, Metadata: route}}
-	if got := filterAssignedWorkBeadsForPoolDemand(custom, "", nil, nil, orphan, []string{""}, nil); len(got) != 1 {
+	if got, _ := filterAssignedWorkBeadsForPoolDemand(custom, "", nil, nil, orphan, []string{""}, nil); len(got) != 1 {
 		t.Fatalf("custom WorkQuery: kept %#v, want the held row kept", got)
 	}
 }

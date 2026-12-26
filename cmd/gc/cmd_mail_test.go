@@ -2648,11 +2648,11 @@ func TestMailReplyNotifyNudgeError(t *testing.T) {
 // guard held prints the held line naming the seat, not "nudge failed", keeps
 // the Replied line, and reports held (not notified) in JSON (ga-8xlls0).
 func TestMailReplyNotifyHeldTellsTheSender(t *testing.T) {
-	nf := func(_, _ string) error {
-		return &mailNotifyHeldError{Seat: "alice", Reason: "human_draft"}
+	nf := func(_, _ string) (string, error) {
+		return "", &mailNotifyHeldError{Seat: "alice", Reason: "human_draft"}
 	}
 	store := beads.NewMemStore()
-	mp := beadmail.New(store)
+	mp := newTestBeadMail(store)
 	mp.Send("alice", "bob", "Hello", "first") //nolint:errcheck
 	var stdout, stderr bytes.Buffer
 	if code := doMailReplyJSON(mp, events.Discard, "gc-1", "bob", "RE: Hello", "reply body", nf, false, &stdout, &stderr); code != 0 {
@@ -2667,7 +2667,7 @@ func TestMailReplyNotifyHeldTellsTheSender(t *testing.T) {
 	}
 
 	store = beads.NewMemStore()
-	mp = beadmail.New(store)
+	mp = newTestBeadMail(store)
 	mp.Send("alice", "bob", "Hello", "first") //nolint:errcheck
 	stdout.Reset()
 	stderr.Reset()

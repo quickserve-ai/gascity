@@ -454,13 +454,13 @@ func TestDivergenceWithAnUnreadableSessionRowIsUnknownAndLeavesTheDrainAlone(t *
 	ops.ReadSessionTrigger = func(string) (string, error) { return "", errors.New("session row read failed") }
 
 	var baseOut, baseErr bytes.Buffer
-	baseCode := writeHookClaimNoWork(divergenceOptions(), ops, false, "/rig", &baseOut, &baseErr)
+	baseCode := writeHookClaimNoWork(divergenceOptions(), ops, false, 0, "/rig", &baseOut, &baseErr)
 	if len(rec.Events) != 0 {
 		t.Fatalf("events = %+v, want none for the unmarked baseline", rec.Events)
 	}
 
 	var stdout, stderr bytes.Buffer
-	code := writeHookClaimNoWork(divergenceOptions(demandSpawnEnv()...), ops, false, "/rig", &stdout, &stderr)
+	code := writeHookClaimNoWork(divergenceOptions(demandSpawnEnv()...), ops, false, 0, "/rig", &stdout, &stderr)
 
 	if code != baseCode || stdout.String() != baseOut.String() {
 		t.Fatalf("drain = %d %q, want the unmarked seat's %d %q", code, stdout.String(), baseCode, baseOut.String())

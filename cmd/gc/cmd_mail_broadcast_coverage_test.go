@@ -9,7 +9,6 @@ import (
 
 	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/events"
-	"github.com/gastownhall/gascity/internal/mail/beadmail"
 	"github.com/gastownhall/gascity/internal/session"
 )
 
@@ -57,7 +56,7 @@ func TestUnreachedConfiguredSeatsNilCoverageIsSilent(t *testing.T) {
 // mailbox, and the under-delivery is printed on stderr and carried in --json.
 func TestMailSendAllWarnsAndReportsUnreachedSeats(t *testing.T) {
 	store := beads.NewMemStore()
-	mp := beadmail.New(store)
+	mp := newTestBeadMail(store)
 	recipients := map[string]bool{"human": true, "gastown.mayor": true, "woodhouse": true}
 	cov := &broadcastCoverage{
 		configured: []string{"woodhouse", "qcore/archer", "gastown.mayor"},
@@ -98,7 +97,7 @@ func TestMailSendAllWarnsAndReportsUnreachedSeats(t *testing.T) {
 // Full coverage stays exactly as quiet as before.
 func TestMailSendAllFullCoverageIsQuiet(t *testing.T) {
 	store := beads.NewMemStore()
-	mp := beadmail.New(store)
+	mp := newTestBeadMail(store)
 	recipients := map[string]bool{"human": true, "gastown.mayor": true, "woodhouse": true}
 	cov := &broadcastCoverage{
 		configured: []string{"woodhouse", "gastown.mayor"},

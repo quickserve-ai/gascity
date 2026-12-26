@@ -1682,11 +1682,11 @@ func mailNamedSessionSquatRefusal(cityPath string, cfg *config.City, sessStore b
 	if specErr != nil || !ok {
 		return err
 	}
-	lookup, lookupErr := session.LookupConfiguredNamedSession(sessStore, spec)
+	lookup, lookupErr := session.LookupConfiguredNamedSession(beads.SessionStore{Store: sessStore}, spec)
 	if lookupErr != nil || !lookup.HasConflict {
 		return err
 	}
-	answering, answered, scanErr := session.NonSeatSessionAnsweringToMailbox(sessStore, spec, lookup.Conflict)
+	answering, answered, scanErr := session.NonSeatSessionAnsweringToMailbox(beads.SessionStore{Store: sessStore}, spec, lookup.Conflict)
 	if scanErr != nil {
 		return fmt.Errorf("%w (and checking which sessions read mailbox %q failed: %w)", err, spec.Identity, scanErr)
 	}

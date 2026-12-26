@@ -11621,8 +11621,13 @@ func killFakeDoltServersForTest(pidFile, owner string) {
 		return false
 	}
 	for _, field := range strings.Fields(string(data)) {
-		if pid, convErr := strconv.Atoi(field); convErr == nil && pid > 1 && pidutil.AliveWithCmdline(pid, stillTheFake) {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
+		if pid, convErr := strconv.Atoi(field); convErr == nil && pid > 1 {
+			if alive, _ := pidutil.AliveWithCmdline(pid, stillTheFake); !alive {
+				continue
+			}
+			if fake, findErr := os.FindProcess(pid); findErr == nil {
+				_ = fake.Kill()
+			}
 		}
 	}
 }

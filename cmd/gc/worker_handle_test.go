@@ -3187,7 +3187,7 @@ func TestResolvedWorkerSessionEnvWithConfigMergesWorkspaceEnv(t *testing.T) {
 	cfg := &config.City{
 		Workspace: config.Workspace{Env: map[string]string{"CLAUDE_CONFIG_DIR": "/accounts/city-default", "WS_ONLY": "ws"}},
 	}
-	env := resolvedWorkerSessionEnvWithConfig("", cfg, &config.ResolvedProvider{Name: "claude", Env: map[string]string{"PROVIDER_ONLY": "p"}})
+	env := resolvedWorkerSessionEnvWithConfig("", cfg, &config.ResolvedProvider{Name: "claude", Env: map[string]string{"PROVIDER_ONLY": "p"}}, "")
 	if got := env["CLAUDE_CONFIG_DIR"]; got != "/accounts/city-default" {
 		t.Fatalf("SessionEnv[CLAUDE_CONFIG_DIR] = %q, want the workspace value", got)
 	}
@@ -3205,7 +3205,7 @@ func TestResolvedWorkerSessionEnvWithConfigProviderOverridesWorkspaceEnv(t *test
 	cfg := &config.City{
 		Workspace: config.Workspace{Env: map[string]string{"CLAUDE_CONFIG_DIR": "/accounts/city-default"}},
 	}
-	env := resolvedWorkerSessionEnvWithConfig("", cfg, &config.ResolvedProvider{Name: "claude", Env: map[string]string{"CLAUDE_CONFIG_DIR": "/accounts/seat"}})
+	env := resolvedWorkerSessionEnvWithConfig("", cfg, &config.ResolvedProvider{Name: "claude", Env: map[string]string{"CLAUDE_CONFIG_DIR": "/accounts/seat"}}, "")
 	if got := env["CLAUDE_CONFIG_DIR"]; got != "/accounts/seat" {
 		t.Fatalf("SessionEnv[CLAUDE_CONFIG_DIR] = %q, want the provider override", got)
 	}

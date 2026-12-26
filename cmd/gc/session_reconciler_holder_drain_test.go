@@ -35,7 +35,6 @@ func reconcileDesiredPoolSeat(env *reconcilerTestEnv, session beads.Bead, work [
 		newDrainOps(env.sp),
 		work, nil,
 		nil,
-		nil,
 		env.dt,
 		nil,
 		false,

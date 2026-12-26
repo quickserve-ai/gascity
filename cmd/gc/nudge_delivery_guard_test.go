@@ -13,7 +13,6 @@ import (
 	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/config"
 	"github.com/gastownhall/gascity/internal/events"
-	"github.com/gastownhall/gascity/internal/mail/beadmail"
 	"github.com/gastownhall/gascity/internal/notify"
 	"github.com/gastownhall/gascity/internal/runtime"
 	"github.com/gastownhall/gascity/internal/runtime/tmux"
@@ -392,14 +391,14 @@ func TestMailSendNotifyHeldTellsTheSender(t *testing.T) {
 	dir, fake, info, target := startLiveMailSeat(t)
 	nudgeStore := openNudgeBeadStore(dir).Store
 	fake.NudgeErrors = map[string]error{info.SessionName: heldDraftError(info.SessionName)}
-	nf := func(_, messageID string) error {
-		return sendMailNotifyWithWorker(target, nudgeStore, fake, "human", messageID)
+	nf := func(_, messageID string) (string, error) {
+		return sendMailNotifyWithOp(target, nudgeStore, fake, "human", messageID)
 	}
 	recipients := map[string]bool{"human": true, "worker": true}
 	wantHeld := "gc mail send: held: worker's input box has unsent text or a dialog (human_draft); the notice is queued for its next safe boundary, not delivered now\n"
 
 	var stdout, stderr bytes.Buffer
-	if code := doMailSend(beadmail.New(beads.NewMemStore()), events.Discard, recipients, "human", []string{"worker", "urgent"}, nf, &stdout, &stderr); code != 0 {
+	if code := doMailSend(newTestBeadMail(beads.NewMemStore()), events.Discard, recipients, "human", []string{"worker", "urgent"}, nf, &stdout, &stderr); code != 0 {
 		t.Fatalf("doMailSend = %d, want 0; stderr: %s", code, stderr.String())
 	}
 	if got := stdout.String(); got != "Sent message gc-1 to worker\n" {
@@ -411,7 +410,7 @@ func TestMailSendNotifyHeldTellsTheSender(t *testing.T) {
 
 	stdout.Reset()
 	stderr.Reset()
-	if code := doMailSendJSON(beadmail.New(beads.NewMemStore()), events.Discard, recipients, "human", []string{"worker", "urgent"}, nf, "", true, &stdout, &stderr); code != 0 {
+	if code := doMailSendJSON(newTestBeadMail(beads.NewMemStore()), events.Discard, recipients, "human", []string{"worker", "urgent"}, nf, "", true, &stdout, &stderr); code != 0 {
 		t.Fatalf("doMailSendJSON = %d, want 0; stderr: %s", code, stderr.String())
 	}
 	if got := stderr.String(); got != wantHeld {
@@ -437,13 +436,13 @@ func TestMailSendNotifyDeliveredPrintsNoHeldLine(t *testing.T) {
 		name string
 		nf   nudgeFunc
 	}{
-		{"delivered", func(_, messageID string) error {
-			return sendMailNotifyWithWorker(target, nudgeStore, fake, "human", messageID)
+		{"delivered", func(_, messageID string) (string, error) {
+			return sendMailNotifyWithOp(target, nudgeStore, fake, "human", messageID)
 		}},
-		{"notify-ok", func(_, _ string) error { return nil }},
+		{"notify-ok", func(_, _ string) (string, error) { return "", nil }},
 	} {
 		var stdout, stderr bytes.Buffer
-		if code := doMailSendJSON(beadmail.New(beads.NewMemStore()), events.Discard, recipients, "human", []string{"worker", "fyi"}, tc.nf, "", true, &stdout, &stderr); code != 0 {
+		if code := doMailSendJSON(newTestBeadMail(beads.NewMemStore()), events.Discard, recipients, "human", []string{"worker", "fyi"}, tc.nf, "", true, &stdout, &stderr); code != 0 {
 			t.Fatalf("%s: doMailSendJSON = %d; stderr: %s", tc.name, code, stderr.String())
 		}
 		if stderr.Len() != 0 {
@@ -462,12 +461,12 @@ func TestMailSendNotifyDeliveredPrintsNoHeldLine(t *testing.T) {
 // TestMailSendAllNotifyHeldTellsTheSender: the --all broadcast prints the
 // same held line for each held recipient and keeps its Sent lines.
 func TestMailSendAllNotifyHeldTellsTheSender(t *testing.T) {
-	nf := func(to, _ string) error {
-		return &mailNotifyHeldError{Seat: to, Reason: tmux.NudgeDeferReasonQuestionDialog}
+	nf := func(to, _ string) (string, error) {
+		return "", &mailNotifyHeldError{Seat: to, Reason: tmux.NudgeDeferReasonQuestionDialog}
 	}
 	recipients := map[string]bool{"human": true, "worker": true}
 	var stdout, stderr bytes.Buffer
-	doMailSendAllJSON(beadmail.New(beads.NewMemStore()), events.Discard, recipients, "human", []string{"all hands"}, nf, false, &stdout, &stderr)
+	doMailSendAllJSON(newTestBeadMail(beads.NewMemStore()), events.Discard, recipients, "human", []string{"all hands"}, nf, false, &stdout, &stderr)
 	if !strings.Contains(stdout.String(), "Sent message gc-1 to worker\n") {
 		t.Fatalf("stdout = %q, want the Sent line", stdout.String())
 	}
@@ -480,15 +479,15 @@ func TestMailSendAllNotifyHeldTellsTheSender(t *testing.T) {
 // TestMailSendAllJSONNamesTheHeldRecipients: one recipient woken and one held
 // is notified=true, so the held one is named beside it.
 func TestMailSendAllJSONNamesTheHeldRecipients(t *testing.T) {
-	nf := func(to, _ string) error {
+	nf := func(to, _ string) (string, error) {
 		if to == "held" {
-			return &mailNotifyHeldError{Seat: to, Reason: tmux.NudgeDeferReasonHumanDraft}
+			return "", &mailNotifyHeldError{Seat: to, Reason: tmux.NudgeDeferReasonHumanDraft}
 		}
-		return nil
+		return "", nil
 	}
 	recipients := map[string]bool{"human": true, "held": true, "worker": true}
 	var stdout, stderr bytes.Buffer
-	doMailSendAllJSON(beadmail.New(beads.NewMemStore()), events.Discard, recipients, "human", []string{"all hands"}, nf, true, &stdout, &stderr)
+	doMailSendAllJSON(newTestBeadMail(beads.NewMemStore()), events.Discard, recipients, "human", []string{"all hands"}, nf, true, &stdout, &stderr)
 	var res mailActionResult
 	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
 		t.Fatalf("decoding %q: %v", stdout.String(), err)

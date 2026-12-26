@@ -178,15 +178,16 @@ func (s *Server) mailNamedSessionSquatRefusal(store beads.Store, identifier stri
 	if !errors.Is(err, errConfiguredNamedSessionConflict) || store == nil {
 		return err
 	}
-	spec, ok, specErr := s.findNamedSessionSpecForTarget(store, identifier)
+	spec, ok, specErr := s.findNamedSessionSpecForTarget(identifier)
 	if specErr != nil || !ok {
 		return err
 	}
-	lookup, lookupErr := session.LookupConfiguredNamedSession(store, spec)
+	sessions := beads.SessionStore{Store: store}
+	lookup, lookupErr := session.LookupConfiguredNamedSession(sessions, spec)
 	if lookupErr != nil || !lookup.HasConflict {
 		return err
 	}
-	answering, answered, scanErr := session.NonSeatSessionAnsweringToMailbox(store, spec, lookup.Conflict)
+	answering, answered, scanErr := session.NonSeatSessionAnsweringToMailbox(sessions, spec, lookup.Conflict)
 	if scanErr != nil {
 		return fmt.Errorf("%w (and checking which sessions read mailbox %q failed: %w)", err, spec.Identity, scanErr)
 	}

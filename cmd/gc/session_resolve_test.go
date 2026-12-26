@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -546,11 +547,11 @@ func TestResolveSessionIDMaterializingNamed_UndefinedNameRejectsLiveEphemeralBac
 		t.Fatalf("Create(shadow): %v", err)
 	}
 
-	_, err = resolveSessionIDMaterializingNamed(filepath.Join(t.TempDir(), "city"), cfg, store, "woodhouse")
+	_, err = resolveSessionIDMaterializingNamed(filepath.Join(t.TempDir(), "city"), cfg, store, "woodhouse", io.Discard)
 	if !errors.Is(err, errNamedSessionConflict) {
 		t.Fatalf("resolveSessionIDMaterializingNamed(woodhouse) = %v, want errNamedSessionConflict", err)
 	}
-	all, err := session.ListAllSessionBeads(store, beads.ListQuery{})
+	all, err := session.ListAllSessionBeads(beads.SessionStore{Store: store}, beads.ListQuery{})
 	if err != nil {
 		t.Fatalf("ListAllSessionBeads: %v", err)
 	}

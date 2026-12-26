@@ -25,7 +25,7 @@ var demandLegWrappings = []struct {
 	wrap func(beads.Store, *config.City) beads.Store
 }{
 	{"bare engine", func(s beads.Store, _ *config.City) beads.Store { return s }},
-	{"policy-wrapped", wrapStoreWithBeadPolicies},
+	{"policy-wrapped", func(s beads.Store, cfg *config.City) beads.Store { return wrapStoreWithBeadPolicies(s, cfg) }},
 	{"cached and policy-wrapped", func(s beads.Store, cfg *config.City) beads.Store {
 		return wrapStoreWithBeadPolicies(beads.NewCachingStoreForTest(s, nil), cfg)
 	}},

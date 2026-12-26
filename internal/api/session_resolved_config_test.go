@@ -314,7 +314,7 @@ func TestResolvedSessionConfigForProviderStampsContextLaunchModel(t *testing.T) 
 		Args:    []string{"--model", "opus[1m]"},
 	}
 	cfg, err := resolvedSessionConfigForProvider(
-		"/tmp/test-city", nil, "worker", "", "worker", "Worker", "", nil,
+		"/tmp/test-city", nil, runtime.ProgramStatusOff, "worker", "", "worker", "Worker", "", nil,
 		resolved, "", "/tmp/workdir", nil,
 	)
 	if err != nil {
@@ -335,7 +335,7 @@ func TestResolvedSessionConfigForProviderRefusesUndeclaredClaudeAccount(t *testi
 		Command: "claude",
 	}
 	_, err := resolvedSessionConfigForProvider(
-		"/tmp/test-city", nil, "worker", "", "worker", "Worker", "", nil,
+		"/tmp/test-city", nil, runtime.ProgramStatusOff, "worker", "", "worker", "Worker", "", nil,
 		resolved, "", "/tmp/workdir", nil,
 	)
 	if !errors.Is(err, processenv.ErrUndeclaredClaudeAccount) {
@@ -345,7 +345,7 @@ func TestResolvedSessionConfigForProviderRefusesUndeclaredClaudeAccount(t *testi
 	// A declared account on the provider env clears the guard.
 	resolved.Env = map[string]string{"CLAUDE_CONFIG_DIR": "/tmp/declared-account"}
 	cfg, err := resolvedSessionConfigForProvider(
-		"/tmp/test-city", nil, "worker", "", "worker", "Worker", "", nil,
+		"/tmp/test-city", nil, runtime.ProgramStatusOff, "worker", "", "worker", "Worker", "", nil,
 		resolved, "", "/tmp/workdir", nil,
 	)
 	if err != nil {

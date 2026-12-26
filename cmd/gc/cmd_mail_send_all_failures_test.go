@@ -48,7 +48,7 @@ func TestMailSendAll_FailuresDoNotStopTheBroadcastAndAreNamed(t *testing.T) {
 	lostErr := fmt.Errorf("beadmail send: %w: gc-x", beadmail.ErrNotPersisted)
 	unconfirmedErr := fmt.Errorf("beadmail send: %w: %w", beadmail.ErrUnconfirmed, &mail.DeliveryUnconfirmedError{ID: "gc-c1", Cause: beads.ErrVerifyIndeterminate})
 	mp := &failingSendProvider{
-		Provider: beadmail.New(beads.NewMemStore()),
+		Provider: newTestBeadMail(beads.NewMemStore()),
 		fail:     map[string]error{"bravo": lostErr, "charlie": unconfirmedErr},
 	}
 	recipients := map[string]bool{"alpha": true, "bravo": true, "charlie": true, "delta": true, "sender": true}
@@ -80,7 +80,7 @@ func TestMailSendAll_FailuresDoNotStopTheBroadcastAndAreNamed(t *testing.T) {
 func TestMailSendAll_OnlyUnconfirmedExitsUnconfirmed(t *testing.T) {
 	unconfirmedErr := fmt.Errorf("beadmail send: %w: %w", beadmail.ErrUnconfirmed, &mail.DeliveryUnconfirmedError{ID: "gc-b1", Cause: errors.New("i/o timeout")})
 	mp := &failingSendProvider{
-		Provider: beadmail.New(beads.NewMemStore()),
+		Provider: newTestBeadMail(beads.NewMemStore()),
 		fail:     map[string]error{"bravo": unconfirmedErr},
 	}
 	recipients := map[string]bool{"alpha": true, "bravo": true, "sender": true}
@@ -127,7 +127,7 @@ func TestMailSendAndReplyCommandsCarryTheVerdictExitCode(t *testing.T) {
 func TestMailSendAll_AttemptedSeatsAreNotListedAsUnreached(t *testing.T) {
 	unconfirmedErr := fmt.Errorf("beadmail send: %w: %w", beadmail.ErrUnconfirmed, &mail.DeliveryUnconfirmedError{ID: "gc-w1", Cause: errors.New("i/o timeout")})
 	mp := &failingSendProvider{
-		Provider: beadmail.New(beads.NewMemStore()),
+		Provider: newTestBeadMail(beads.NewMemStore()),
 		fail:     map[string]error{"woodhouse": unconfirmedErr},
 	}
 	recipients := map[string]bool{"gastown.mayor": true, "woodhouse": true, "katya": true}
@@ -165,7 +165,7 @@ func TestMailSendAll_JSONFailureStillReportsDeliveredAndFailed(t *testing.T) {
 	lostErr := fmt.Errorf("beadmail send: %w: gc-x", beadmail.ErrNotPersisted)
 	unconfirmedErr := fmt.Errorf("beadmail send: %w: %w", beadmail.ErrUnconfirmed, &mail.DeliveryUnconfirmedError{ID: "gc-c1", Cause: beads.ErrVerifyIndeterminate})
 	mp := &failingSendProvider{
-		Provider: beadmail.New(beads.NewMemStore()),
+		Provider: newTestBeadMail(beads.NewMemStore()),
 		fail:     map[string]error{"bravo": lostErr, "charlie": unconfirmedErr},
 	}
 	recipients := map[string]bool{"alpha": true, "bravo": true, "charlie": true, "sender": true}
@@ -207,7 +207,7 @@ func TestMailSendAndReplyVerdictsEndToEnd(t *testing.T) {
 	}
 	for _, tc := range cases {
 		for _, jsonOut := range []bool{false, true} {
-			mp := &failingSendProvider{Provider: beadmail.New(beads.NewMemStore()), fail: map[string]error{"bob": tc.err}, failReply: tc.err}
+			mp := &failingSendProvider{Provider: newTestBeadMail(beads.NewMemStore()), fail: map[string]error{"bob": tc.err}, failReply: tc.err}
 			var stdout, stderr bytes.Buffer
 			code := doMailSendJSON(mp, events.Discard, map[string]bool{"bob": true}, "alice", []string{"bob", "hi"}, nil, "", jsonOut, &stdout, &stderr)
 			if code != tc.wantCode {

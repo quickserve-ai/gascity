@@ -700,7 +700,7 @@ func TestScopedStoreLikeRebuildsBehindTheGatesView(t *testing.T) {
 			if _, ok := bdStoreBacking(front); !ok {
 				t.Fatalf("policy=%v %s: clone front %T is not bd-backed", policy, name, front)
 			}
-			if _, wrapped := beadPolicyConfig(front); wrapped != policy {
+			if _, wrapped := beadPolicyLayer(front); wrapped != policy {
 				t.Fatalf("policy=%v %s: clone policy-wrapped = %v", policy, name, wrapped)
 			}
 		}

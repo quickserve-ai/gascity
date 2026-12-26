@@ -8313,7 +8313,7 @@ func (s indeterminateGetStore) Get(id string) (beads.Bead, error) {
 // is a read error now: the split returns it, and both delivery callers release
 // every claim so the next drain or poller pass retries.
 func TestBlockedQueuedMailNudgeReason_IndeterminateLookupIsNotWithdrawn(t *testing.T) {
-	mp := beadmail.New(indeterminateGetStore{Store: beads.NewMemStore()})
+	mp := newTestBeadMail(indeterminateGetStore{Store: beads.NewMemStore()})
 	item := queuedNudge{ID: "n-murky", Agent: "worker", Source: "mail", Reference: &nudgeReference{Kind: "mail", ID: "gc-murky"}}
 
 	reason, block, err := blockedQueuedNudgeReason(nil, mp, item)

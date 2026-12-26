@@ -3346,6 +3346,16 @@
         ],
         "type": "object"
       },
+      "DoctorStruct": {
+        "additionalProperties": false,
+        "properties": {
+          "census_owner_namespace": {
+            "description": "Override the doctor census owner namespace; empty string clears it.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ErrorDetail": {
         "additionalProperties": false,
         "properties": {
@@ -3670,6 +3680,9 @@
             "$ref": "#/components/schemas/HookClaimReclaimedStalePayload"
           },
           {
+            "$ref": "#/components/schemas/HookClaimRefusedPayload"
+          },
+          {
             "$ref": "#/components/schemas/InboundEventPayload"
           },
           {
@@ -3758,6 +3771,9 @@
           },
           {
             "$ref": "#/components/schemas/SessionProgramStatusShadowPayload"
+          },
+          {
+            "$ref": "#/components/schemas/SessionReleaseDeferredPayload"
           },
           {
             "$ref": "#/components/schemas/SessionResetStalledPayload"
@@ -5048,6 +5064,64 @@
           "bead_id",
           "previous_owner",
           "new_assignee"
+        ],
+        "type": "object"
+      },
+      "HookClaimRefusedPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "description": "The runtime's GC_ALIAS, else GC_AGENT.",
+            "type": "string"
+          },
+          "bead_epoch": {
+            "description": "The session bead's generation now, normalized as a start normalizes it (empty, zero or unparseable becomes 1), so it compares directly with runtime_epoch. A lower runtime_epoch means the generation moved on after this runtime started. Equal epochs do NOT prove the same incarnation: a start that finds no instance token mints one without bumping the generation.",
+            "type": "string"
+          },
+          "bead_token_fingerprint": {
+            "description": "First 8 hex chars of SHA-256 of the session bead's instance token. Never the token.",
+            "type": "string"
+          },
+          "detail": {
+            "description": "Which identity check refused: session_closed, token_superseded, bead_token_missing, state_not_claim_eligible, session_bead_not_found, not_a_session_bead, or session_id_unset.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Drain reason the refusal reported: stale_session or missing_session_registration.",
+            "type": "string"
+          },
+          "runtime_epoch": {
+            "description": "The runtime's GC_RUNTIME_EPOCH: the session bead's generation when this runtime was started, with an empty, zero or unparseable generation started as 1.",
+            "type": "string"
+          },
+          "runtime_token_fingerprint": {
+            "description": "First 8 hex chars of SHA-256 of the runtime's instance token. Never the token.",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "The runtime's GC_SESSION_ID (its session bead id); empty for session_id_unset.",
+            "type": "string"
+          },
+          "session_name": {
+            "description": "The runtime's GC_SESSION_NAME.",
+            "type": "string"
+          },
+          "state": {
+            "description": "The session bead's state when it was read.",
+            "type": "string"
+          },
+          "template": {
+            "description": "The runtime's GC_TEMPLATE (pool membership).",
+            "type": "string"
+          },
+          "token_matched": {
+            "description": "Whether the runtime's instance token equals the session bead's; absent when no bead was read.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "reason",
+          "detail"
         ],
         "type": "object"
       },
@@ -7944,6 +8018,9 @@
           "assignee": {
             "type": "string"
           },
+          "await_type": {
+            "type": "string"
+          },
           "blocked_by": {
             "items": {
               "$ref": "#/components/schemas/ReadyBeadBlocker"
@@ -10191,6 +10268,9 @@
           },
           "pool": {
             "type": "string"
+          },
+          "pool_managed": {
+            "type": "boolean"
           },
           "program_status": {
             "$ref": "#/components/schemas/SessionProgramStatus",
@@ -15403,6 +15483,7 @@
             "gc.store.maintenance.done": "#/components/schemas/TypedEventStreamEnvelopeGcStoreMaintenanceDone",
             "gc.store.maintenance.failed": "#/components/schemas/TypedEventStreamEnvelopeGcStoreMaintenanceFailed",
             "hook.claim.reclaimed_stale": "#/components/schemas/TypedEventStreamEnvelopeHookClaimReclaimedStale",
+            "hook.claim.refused": "#/components/schemas/TypedEventStreamEnvelopeHookClaimRefused",
             "mail.archived": "#/components/schemas/TypedEventStreamEnvelopeMailArchived",
             "mail.deleted": "#/components/schemas/TypedEventStreamEnvelopeMailDeleted",
             "mail.marked_read": "#/components/schemas/TypedEventStreamEnvelopeMailMarkedRead",
@@ -15433,6 +15514,7 @@
             "session.closed": "#/components/schemas/TypedEventStreamEnvelopeSessionClosed",
             "session.cold_start_timeout": "#/components/schemas/TypedEventStreamEnvelopeSessionColdStartTimeout",
             "session.config_drift_deferred": "#/components/schemas/TypedEventStreamEnvelopeSessionConfigDriftDeferred",
+            "session.config_drift_wave": "#/components/schemas/TypedEventStreamEnvelopeSessionConfigDriftWave",
             "session.conversation_reset": "#/components/schemas/TypedEventStreamEnvelopeSessionConversationReset",
             "session.crashed": "#/components/schemas/TypedEventStreamEnvelopeSessionCrashed",
             "session.created": "#/components/schemas/TypedEventStreamEnvelopeSessionCreated",
@@ -15656,6 +15738,9 @@
             "$ref": "#/components/schemas/TypedEventStreamEnvelopeHookClaimReclaimedStale"
           },
           {
+            "$ref": "#/components/schemas/TypedEventStreamEnvelopeHookClaimRefused"
+          },
+          {
             "$ref": "#/components/schemas/TypedEventStreamEnvelopeMailArchived"
           },
           {
@@ -15744,6 +15829,9 @@
           },
           {
             "$ref": "#/components/schemas/TypedEventStreamEnvelopeSessionConfigDriftDeferred"
+          },
+          {
+            "$ref": "#/components/schemas/TypedEventStreamEnvelopeSessionConfigDriftWave"
           },
           {
             "$ref": "#/components/schemas/TypedEventStreamEnvelopeSessionConversationReset"
@@ -17705,6 +17793,7 @@
                 "agent.claims_stalled",
                 "agent.claims_resumed",
                 "hook.claim.reclaimed_stale",
+                "hook.claim.refused",
                 "bead.dead_assignee_reopened",
                 "execution.work_associated",
                 "execution.run_anchored",
@@ -19240,6 +19329,63 @@
           "payload"
         ],
         "title": "TypedEventStreamEnvelope hook.claim.reclaimed_stale",
+        "type": "object"
+      },
+      "TypedEventStreamEnvelopeHookClaimRefused": {
+        "additionalProperties": false,
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "depends_on_step_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "message": {
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/HookClaimRefusedPayload"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "seq": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "step_id": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "ts": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "type": {
+            "const": "hook.claim.refused",
+            "type": "string"
+          },
+          "workflow": {
+            "$ref": "#/components/schemas/WorkflowEventProjection"
+          }
+        },
+        "required": [
+          "seq",
+          "type",
+          "ts",
+          "actor",
+          "payload"
+        ],
+        "title": "TypedEventStreamEnvelope hook.claim.refused",
         "type": "object"
       },
       "TypedEventStreamEnvelopeMailArchived": {
@@ -20950,6 +21096,63 @@
           "payload"
         ],
         "title": "TypedEventStreamEnvelope session.config_drift_deferred",
+        "type": "object"
+      },
+      "TypedEventStreamEnvelopeSessionConfigDriftWave": {
+        "additionalProperties": false,
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "depends_on_step_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "message": {
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/NoPayload"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "seq": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "step_id": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "ts": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "type": {
+            "const": "session.config_drift_wave",
+            "type": "string"
+          },
+          "workflow": {
+            "$ref": "#/components/schemas/WorkflowEventProjection"
+          }
+        },
+        "required": [
+          "seq",
+          "type",
+          "ts",
+          "actor",
+          "payload"
+        ],
+        "title": "TypedEventStreamEnvelope session.config_drift_wave",
         "type": "object"
       },
       "TypedEventStreamEnvelopeSessionConversationReset": {
@@ -24032,6 +24235,7 @@
             "gc.store.maintenance.done": "#/components/schemas/TypedTaggedEventStreamEnvelopeGcStoreMaintenanceDone",
             "gc.store.maintenance.failed": "#/components/schemas/TypedTaggedEventStreamEnvelopeGcStoreMaintenanceFailed",
             "hook.claim.reclaimed_stale": "#/components/schemas/TypedTaggedEventStreamEnvelopeHookClaimReclaimedStale",
+            "hook.claim.refused": "#/components/schemas/TypedTaggedEventStreamEnvelopeHookClaimRefused",
             "mail.archived": "#/components/schemas/TypedTaggedEventStreamEnvelopeMailArchived",
             "mail.deleted": "#/components/schemas/TypedTaggedEventStreamEnvelopeMailDeleted",
             "mail.marked_read": "#/components/schemas/TypedTaggedEventStreamEnvelopeMailMarkedRead",
@@ -24062,6 +24266,7 @@
             "session.closed": "#/components/schemas/TypedTaggedEventStreamEnvelopeSessionClosed",
             "session.cold_start_timeout": "#/components/schemas/TypedTaggedEventStreamEnvelopeSessionColdStartTimeout",
             "session.config_drift_deferred": "#/components/schemas/TypedTaggedEventStreamEnvelopeSessionConfigDriftDeferred",
+            "session.config_drift_wave": "#/components/schemas/TypedTaggedEventStreamEnvelopeSessionConfigDriftWave",
             "session.conversation_reset": "#/components/schemas/TypedTaggedEventStreamEnvelopeSessionConversationReset",
             "session.crashed": "#/components/schemas/TypedTaggedEventStreamEnvelopeSessionCrashed",
             "session.created": "#/components/schemas/TypedTaggedEventStreamEnvelopeSessionCreated",
@@ -24285,6 +24490,9 @@
             "$ref": "#/components/schemas/TypedTaggedEventStreamEnvelopeHookClaimReclaimedStale"
           },
           {
+            "$ref": "#/components/schemas/TypedTaggedEventStreamEnvelopeHookClaimRefused"
+          },
+          {
             "$ref": "#/components/schemas/TypedTaggedEventStreamEnvelopeMailArchived"
           },
           {
@@ -24373,6 +24581,9 @@
           },
           {
             "$ref": "#/components/schemas/TypedTaggedEventStreamEnvelopeSessionConfigDriftDeferred"
+          },
+          {
+            "$ref": "#/components/schemas/TypedTaggedEventStreamEnvelopeSessionConfigDriftWave"
           },
           {
             "$ref": "#/components/schemas/TypedTaggedEventStreamEnvelopeSessionConversationReset"
@@ -26457,6 +26668,7 @@
                 "agent.claims_stalled",
                 "agent.claims_resumed",
                 "hook.claim.reclaimed_stale",
+                "hook.claim.refused",
                 "bead.dead_assignee_reopened",
                 "execution.work_associated",
                 "execution.run_anchored",
@@ -28093,6 +28305,67 @@
           "city"
         ],
         "title": "TypedTaggedEventStreamEnvelope hook.claim.reclaimed_stale",
+        "type": "object"
+      },
+      "TypedTaggedEventStreamEnvelopeHookClaimRefused": {
+        "additionalProperties": false,
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "city": {
+            "type": "string"
+          },
+          "depends_on_step_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "message": {
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/HookClaimRefusedPayload"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "seq": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "step_id": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "ts": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "type": {
+            "const": "hook.claim.refused",
+            "type": "string"
+          },
+          "workflow": {
+            "$ref": "#/components/schemas/WorkflowEventProjection"
+          }
+        },
+        "required": [
+          "seq",
+          "type",
+          "ts",
+          "actor",
+          "payload",
+          "city"
+        ],
+        "title": "TypedTaggedEventStreamEnvelope hook.claim.refused",
         "type": "object"
       },
       "TypedTaggedEventStreamEnvelopeMailArchived": {
@@ -29923,6 +30196,67 @@
           "city"
         ],
         "title": "TypedTaggedEventStreamEnvelope session.config_drift_deferred",
+        "type": "object"
+      },
+      "TypedTaggedEventStreamEnvelopeSessionConfigDriftWave": {
+        "additionalProperties": false,
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "city": {
+            "type": "string"
+          },
+          "depends_on_step_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "message": {
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/NoPayload"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "seq": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "step_id": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "ts": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "type": {
+            "const": "session.config_drift_wave",
+            "type": "string"
+          },
+          "workflow": {
+            "$ref": "#/components/schemas/WorkflowEventProjection"
+          }
+        },
+        "required": [
+          "seq",
+          "type",
+          "ts",
+          "actor",
+          "payload",
+          "city"
+        ],
+        "title": "TypedTaggedEventStreamEnvelope session.config_drift_wave",
         "type": "object"
       },
       "TypedTaggedEventStreamEnvelopeSessionConversationReset": {
@@ -45578,26 +45912,7 @@
             "headers": {
               "X-GC-Cache-Age-S": {
                 "schema": {
-                  "description": "Seconds since the server's bead cache last took in fresh data from its store: a full re-scan, or a write, event or row re-read it applied. It is the cache's age, not each row's, so it grows between re-scans and while the city is suspended. An endpoint reports it only when its body is read from the cache, and not every such endpoint does; 0 when this one does not, the store it read has no cache, or the cache has never been primed.",
-                  "format": "double",
-                  "type": "number"
-                }
-              },
-              "X-GC-Cache-Refresh": {
-                "schema": {
-                  "description": "What bounds X-GC-Cache-Age-S. scheduled: the cache re-scans its store every X-GC-Cache-Refresh-Interval-S seconds. paused: the server has paused those re-scans while the city is suspended with no session running. failing: the cache's last re-scan of its store failed; it retries with backoff. rebuilding: the body is a response the server saved X-GC-Cache-Age-S seconds ago, served while it builds a fresh one. Omitted when the body was not read from a primed cache, except rebuilding: a saved /status response reports rebuilding whatever it was built from, and its X-GC-Cache-Refresh-Interval-S is then 0.",
-                  "enum": [
-                    "scheduled",
-                    "paused",
-                    "failing",
-                    "rebuilding"
-                  ],
-                  "type": "string"
-                }
-              },
-              "X-GC-Cache-Refresh-Interval-S": {
-                "schema": {
-                  "description": "Seconds between the scheduled re-scans of its store by the bead cache X-GC-Cache-Age-S describes (its current adaptive cadence). 0 when the body was not read from a primed cache.",
+                  "description": "Age in seconds of the CachingStore snapshot that served this response (0 if not applicable).",
                   "format": "double",
                   "type": "number"
                 }
@@ -46850,26 +47165,7 @@
             "headers": {
               "X-GC-Cache-Age-S": {
                 "schema": {
-                  "description": "Seconds since the server's bead cache last took in fresh data from its store: a full re-scan, or a write, event or row re-read it applied. It is the cache's age, not each row's, so it grows between re-scans and while the city is suspended. An endpoint reports it only when its body is read from the cache, and not every such endpoint does; 0 when this one does not, the store it read has no cache, or the cache has never been primed.",
-                  "format": "double",
-                  "type": "number"
-                }
-              },
-              "X-GC-Cache-Refresh": {
-                "schema": {
-                  "description": "What bounds X-GC-Cache-Age-S. scheduled: the cache re-scans its store every X-GC-Cache-Refresh-Interval-S seconds. paused: the server has paused those re-scans while the city is suspended with no session running. failing: the cache's last re-scan of its store failed; it retries with backoff. rebuilding: the body is a response the server saved X-GC-Cache-Age-S seconds ago, served while it builds a fresh one. Omitted when the body was not read from a primed cache, except rebuilding: a saved /status response reports rebuilding whatever it was built from, and its X-GC-Cache-Refresh-Interval-S is then 0.",
-                  "enum": [
-                    "scheduled",
-                    "paused",
-                    "failing",
-                    "rebuilding"
-                  ],
-                  "type": "string"
-                }
-              },
-              "X-GC-Cache-Refresh-Interval-S": {
-                "schema": {
-                  "description": "Seconds between the scheduled re-scans of its store by the bead cache X-GC-Cache-Age-S describes (its current adaptive cadence). 0 when the body was not read from a primed cache.",
+                  "description": "Age in seconds of the CachingStore snapshot that served this response (0 if not applicable).",
                   "format": "double",
                   "type": "number"
                 }

@@ -63,7 +63,7 @@ func primeHookContextSuffix(cityPath string, sessionStart *primeSessionStart, st
 		if !startMail.ownSessionClosed {
 			mail.text += primeUnreadMailInjectionFromInbox(startMail.autoHandoffIDs, startMail.ordinaryProvider, startMail.inbox)
 		}
-		injection.text += primeLaurelsInjection(cityPath, strings.TrimSpace(os.Getenv("GC_AGENT")), stderr)
+		mail.text += primeLaurelsInjection(cityPath, strings.TrimSpace(os.Getenv("GC_AGENT")), stderr)
 	}
 	return primeHookContextInjection{text: step.contentFor(cityPath) + mail.text, afterDelivery: mail.afterDelivery}
 }

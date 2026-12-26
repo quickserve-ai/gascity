@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/gastownhall/gascity/internal/beads"
-	"github.com/gastownhall/gascity/internal/mail/beadmail"
 	"github.com/gastownhall/gascity/internal/session"
 )
 
@@ -21,7 +20,7 @@ func TestCmdMailReply_ExplicitFromResolvesLikeSend(t *testing.T) {
 	if err != nil {
 		t.Fatalf("openCityStoreAt: %v", err)
 	}
-	orig, err := beadmail.New(store).Send("x", "human", "status", "local thread")
+	orig, err := newTestBeadMail(store).Send("x", "human", "status", "local thread")
 	if err != nil {
 		t.Fatalf("seed Send: %v", err)
 	}
@@ -72,7 +71,7 @@ func TestCmdMailReply_FromRejectsIdentityNotOwnedByLiveSession(t *testing.T) {
 	}
 	createMailIdentitySession(t, store, "qlandia/peer", "peer", "peer-session")
 	createMailIdentitySession(t, store, "qlandia/worker", "worker", "worker-session")
-	orig, err := beadmail.New(store).Send("peer", "worker", "status", "local thread")
+	orig, err := newTestBeadMail(store).Send("peer", "worker", "status", "local thread")
 	if err != nil {
 		t.Fatalf("seed Send: %v", err)
 	}

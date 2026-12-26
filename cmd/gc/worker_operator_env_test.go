@@ -119,7 +119,9 @@ PROVIDER_ONLY = "provider"
 	if err != nil {
 		t.Fatal(err)
 	}
-	applyWorkerCreateRuntimeInputs(&resolvedCfg, cfg, cityPath, "runner", "", resolved)
+	if err := applyWorkerCreateRuntimeInputs(&resolvedCfg, cfg, cityPath, "runner", "", resolved); err != nil {
+		t.Fatal(err)
+	}
 	handle, err := factory.SessionForResolvedRuntime(resolvedCfg)
 	if err != nil {
 		t.Fatal(err)

@@ -69,7 +69,7 @@ func TestSessionStartFence_HandleOnReplacedProviderStaysFenced(t *testing.T) {
 	cr, cs, cityPath, tomlPath := newRound4ReloadRuntime(t, sp)
 
 	sessionStore := beads.NewMemStore()
-	info, err := sessionpkg.NewManagerWithOptions(sessionStore, sp).CreateSession(context.Background(), sessionpkg.CreateOptions{BeadOnly: true, Template: "worker", Title: "Worker", Command: "claude", WorkDir: t.TempDir(), Provider: "claude"})
+	info, err := sessionpkg.NewManagerWithOptions(beads.SessionStore{Store: sessionStore}, sp).CreateSession(context.Background(), sessionpkg.CreateOptions{BeadOnly: true, Template: "worker", Title: "Worker", Command: "claude", WorkDir: t.TempDir(), Provider: "claude"})
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}

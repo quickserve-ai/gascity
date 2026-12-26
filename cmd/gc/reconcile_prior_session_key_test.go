@@ -45,8 +45,8 @@ func TestV2ExitResetStampsPriorSessionKey(t *testing.T) {
 			legacyRow := makeBead("b1", maps.Clone(meta))
 			store.persistRow(legacyRow)
 			clk := &clock.Fake{Time: now}
-			if info, _ := checkStability(seedSessionInfo(legacyRow), nil, false, newDrainTracker(), sessionFrontDoor(store), clk, nil, nil, events.NewFake()); c.lastWoke >= stabilityThreshold {
-				checkChurn(info, nil, false, newDrainTracker(), sessionFrontDoor(store), clk)
+			if info, _ := checkStability(seedSessionInfo(legacyRow), nil, false, newDrainTracker(), sessionFrontDoor(store), t.TempDir(), clk, nil, nil, events.NewFake()); c.lastWoke >= stabilityThreshold {
+				checkChurn(info, nil, false, newDrainTracker(), sessionFrontDoor(store), t.TempDir(), clk)
 			}
 			syncBeadFromStore(&legacyRow, store)
 			if legacyRow.Metadata["session_key"] != "" || legacyRow.Metadata[session.PriorSessionKeyMetadata] != "k-1" {

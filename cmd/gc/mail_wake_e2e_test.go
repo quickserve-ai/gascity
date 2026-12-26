@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -58,7 +59,7 @@ func TestMailSendNotifyQueuesAManagedWakeForAFastPathResolvedSeat(t *testing.T) 
 
 	// 2. The wake resolves that string through the real resolver.
 	target, err := resolveMailWakeTarget(recipient, func(id string) (nudgeTarget, error) {
-		return resolveNudgeTargetInStore(dir, cfg, store, id, false)
+		return resolveNudgeTargetInStore(dir, cfg, store, id, false, false, io.Discard)
 	})
 	if err != nil {
 		t.Fatalf("resolveMailWakeTarget(%q): %v", recipient, err)
@@ -80,7 +81,7 @@ func TestMailSendNotifyQueuesAManagedWakeForAFastPathResolvedSeat(t *testing.T) 
 	}
 	t.Cleanup(func() { nudgeCityUsesManagedReconciler, nudgePokeController = prevManaged, prevPoke })
 
-	if err := sendMailNotifyWithWorker(target, store, fake, "human", "gc-mail-1"); err != nil {
+	if err := sendMailNotifyWithWorker(target, store.Store, fake, "gc-mail-1"); err != nil {
 		t.Fatalf("sendMailNotifyWithWorker: %v", err)
 	}
 	if len(pokeKeys) != 1 || pokeKeys[0] != reconcilekey.Session(info.ID) {

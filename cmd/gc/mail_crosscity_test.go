@@ -11,7 +11,6 @@ import (
 	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/config"
 	"github.com/gastownhall/gascity/internal/mail"
-	"github.com/gastownhall/gascity/internal/mail/beadmail"
 	"github.com/gastownhall/gascity/internal/session"
 )
 
@@ -345,7 +344,7 @@ func TestCmdMailReplyKeepsNestedAgentDirScope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("openCityStoreAt: %v", err)
 	}
-	seeded, err := beadmail.New(store).Send("projects/backend/worker", "human", "hello", "from a nested agent dir")
+	seeded, err := newTestBeadMail(store).Send("projects/backend/worker", "human", "hello", "from a nested agent dir")
 	if err != nil {
 		t.Fatalf("seed Send: %v", err)
 	}
@@ -365,7 +364,7 @@ func TestCmdMailReplyKeepsAgentDirScope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("openCityStoreAt: %v", err)
 	}
-	seeded, err := beadmail.New(store).Send("tools/x", "human", "hello", "from a local agent dir")
+	seeded, err := newTestBeadMail(store).Send("tools/x", "human", "hello", "from a local agent dir")
 	if err != nil {
 		t.Fatalf("seed Send: %v", err)
 	}
@@ -452,7 +451,7 @@ func TestCmdMailInboxCrossCityServesCityQualifiedHumanDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("openCityStoreAt: %v", err)
 	}
-	if _, err := beadmail.New(store).Send("gastown/mayor", "qlandia/human", "for the operator", "cutover done"); err != nil {
+	if _, err := newTestBeadMail(store).Send("gastown/mayor", "qlandia/human", "for the operator", "cutover done"); err != nil {
 		t.Fatalf("seed Send: %v", err)
 	}
 
@@ -481,7 +480,7 @@ func seedForeignOriginMessage(t *testing.T, cityPath string) string {
 	if err != nil {
 		t.Fatalf("openCityStoreAt: %v", err)
 	}
-	seeded, err := beadmail.New(store).Send("gastown/mayor", "human", "cutover", "leg is green")
+	seeded, err := newTestBeadMail(store).Send("gastown/mayor", "human", "cutover", "leg is green")
 	if err != nil {
 		t.Fatalf("seed Send: %v", err)
 	}
@@ -641,7 +640,7 @@ func TestCmdMailReplyCrossCityUnknownOriginRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("openCityStoreAt: %v", err)
 	}
-	seeded, err := beadmail.New(store).Send("gastwn/mayor", "human", "cutover", "typo city")
+	seeded, err := newTestBeadMail(store).Send("gastwn/mayor", "human", "cutover", "typo city")
 	if err != nil {
 		t.Fatalf("seed Send: %v", err)
 	}
@@ -773,10 +772,9 @@ func TestResolveRawMailTargetStorelessProviderExpandsResolvedLocalRoster(t *test
 	t.Setenv("GC_MAIL", "exec:"+script)
 
 	for _, identifier := range []string{"mayor", "qlandia/mayor"} {
-		var stderr bytes.Buffer
-		target, ok := resolveRawMailTargetForStorelessProvider(identifier, &stderr, "gc mail inbox")
-		if !ok {
-			t.Fatalf("%s: resolve failed: %s", identifier, stderr.String())
+		target, err := resolveRawMailTargetForStorelessProvider(identifier)
+		if err != nil {
+			t.Fatalf("%s: resolve failed: %v", identifier, err)
 		}
 		want := map[string]bool{"mayor": false, "qlandia/mayor": false}
 		for _, r := range target.recipients {

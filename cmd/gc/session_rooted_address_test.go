@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"io"
 	"strings"
 	"testing"
 
@@ -44,7 +45,7 @@ func TestResolveSessionIDMaterializingNamed_RootedCitySeatMaterializesFromARigCw
 		t.Fatalf("control currentRigContext = %q, want none", got)
 	}
 	controlStore := beads.NewMemStore()
-	controlID, err := resolveSessionIDMaterializingNamed(cityPath, cfg, controlStore, "barry")
+	controlID, err := resolveSessionIDMaterializingNamed(cityPath, cfg, controlStore, "barry", io.Discard)
 	if err != nil {
 		t.Fatalf("control materialize(barry) from the city: %v", err)
 	}
@@ -58,7 +59,7 @@ func TestResolveSessionIDMaterializingNamed_RootedCitySeatMaterializesFromARigCw
 		t.Fatalf("currentRigContext = %q, want qcore (the test must run from inside the rig)", got)
 	}
 	store := beads.NewMemStore()
-	id, err := resolveSessionIDMaterializingNamed(cityPath, cfg, store, "/barry")
+	id, err := resolveSessionIDMaterializingNamed(cityPath, cfg, store, "/barry", io.Discard)
 	if err != nil {
 		t.Fatalf("materialize(/barry) from the qcore rig: %v", err)
 	}
@@ -87,7 +88,7 @@ func TestCliDirectSessionResolver_RootedCitySeatFromARigCwd(t *testing.T) {
 	cfg := barryOnDemandCityAndRigConfig(rigDir)
 	store := beads.NewMemStore()
 
-	id, ok, err := cliDirectSessionResolver(store, "test-city", cityPath, cfg, "/barry", "qcore")
+	id, ok, err := cliDirectSessionResolver(nil)(beads.SessionStore{Store: store}, "test-city", cityPath, cfg, "/barry", "qcore")
 	if err != nil || !ok {
 		t.Fatalf("cliDirectSessionResolver(/barry, qcore) = %q ok=%v err=%v, want the city seat", id, ok, err)
 	}

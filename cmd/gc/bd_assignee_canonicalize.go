@@ -45,7 +45,7 @@ var bdListSessionBeadsForAssigneeIndex = func(cityPath string) ([]beads.Bead, er
 	if err != nil {
 		return nil, err
 	}
-	return session.ListAllSessionBeads(store, beads.ListQuery{Live: true})
+	return session.ListAllSessionBeads(beads.SessionStore{Store: store}, beads.ListQuery{Live: true})
 }
 
 // canonicalizeBdAssigneeArgs rewrites -a/--assignee values on bd

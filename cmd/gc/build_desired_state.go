@@ -6952,10 +6952,10 @@ func mintConfiguredNamedSessionBeadForPoolCreate(
 	var info session.Info
 	minted := false
 	lockErr := withLocks(bp.cityPath, []string{identity, sn}, func() error {
-		if err := session.EnsureAliasAvailableWithConfigForOwner(store, bp.city, identity, "", identity); err != nil {
+		if err := session.EnsureAliasAvailableWithConfigForOwner(beads.SessionStore{Store: store}, bp.city, identity, "", identity); err != nil {
 			return fmt.Errorf("configured named session %q already holds pool template %q: %w", identity, template, err)
 		}
-		if err := session.EnsureSessionNameAvailableWithConfigForOwner(store, bp.city, sn, "", identity); err != nil {
+		if err := session.EnsureSessionNameAvailableWithConfigForOwner(beads.SessionStore{Store: store}, bp.city, sn, "", identity); err != nil {
 			return fmt.Errorf("configured named session name %q already held for pool template %q: %w", sn, template, err)
 		}
 		// The checks above answer config reservations and the primary store only.

@@ -355,7 +355,7 @@ func managedDoltSessionLister(_ context.Context, cityPath string) (func(context.
 		return nil, nil, true, errors.New("the managed Dolt publishes no live port")
 	}
 	doltpool.Shutdown()
-	db, err := doltpool.OpenPrivate(managedDoltConnectHost(""), port, "root", managedDoltPassword(), "")
+	db, err := doltpool.OpenPrivate(managedDoltConnectHost(""), port, "root", managedDoltPassword("", port), "")
 	if err != nil {
 		return nil, nil, true, err
 	}

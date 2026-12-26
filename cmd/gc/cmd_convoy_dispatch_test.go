@@ -5164,7 +5164,7 @@ func TestRunControlDispatcherQuarantineReconcilesScopedControlFailure(t *testing
 
 	var stderr bytes.Buffer
 	cause := fmt.Errorf("%s: unsupported control bead kind %q", control.ID, "unknown-control-kind")
-	if err := handleControlDispatchError(t.TempDir(), t.TempDir(), store, control, control.ID, cause, &stderr); err != nil {
+	if err := handleControlDispatchError(t.TempDir(), t.TempDir(), beads.GraphStore{Store: store}, control, control.ID, cause, &stderr); err != nil {
 		t.Fatalf("handleControlDispatchError: %v", err)
 	}
 

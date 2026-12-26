@@ -142,7 +142,7 @@ func TestLegacyRelaunchQueuesTheHandedBackStartupNudge(t *testing.T) {
 	stored := b.Metadata["started_config_hash"]
 	current := runtime.CoreFingerprint(sessionCoreConfigForHashInfo(tp, info))
 	relaunched, _ := relaunchAgentForLaunchDrift(
-		context.Background(), runtime.FullFake{Fake: env.sp}, sessionFrontDoor(env.store), info, "worker",
+		context.Background(), nil, runtime.FullFake{Fake: env.sp}, sessionFrontDoor(env.store), info, "worker",
 		tp, env.city, env.cfg, env.store, dispatchOptionSources{}, stored, current, b.Metadata["started_provision_hash"], b.Metadata["started_launch_hash"],
 		[]string{"Command"}, env.rec, nil, &env.stdout, &env.stderr,
 	)

@@ -1764,9 +1764,9 @@ func decorateDrainItemRecipe(recipe *formula.Recipe, source beads.Bead, store be
 // stored is untouched (ga-pml0rv).
 func resolveStoredGraphDirectSessionBinding(store beads.Store, cityName, cityPath string, cfg *config.City, routedTo, rigContext string) (graphroute.GraphRouteBinding, bool, error) {
 	deps := cliGraphrouteDeps(cityPath)
-	binding, ok, err := graphroute.ResolveGraphDirectSessionBinding(store, cityName, cfg, routedTo, rigContext, deps)
+	binding, ok, err := graphroute.ResolveGraphDirectSessionBinding(beads.SessionStore{Store: store}, cityName, cfg, routedTo, rigContext, deps)
 	if errors.Is(err, session.ErrAmbiguous) && isCityNamedSessionIdentity(cfg, routedTo) {
-		return graphroute.ResolveGraphDirectSessionBinding(store, cityName, cfg, session.RootedNamedSessionIdentity(routedTo), rigContext, deps)
+		return graphroute.ResolveGraphDirectSessionBinding(beads.SessionStore{Store: store}, cityName, cfg, session.RootedNamedSessionIdentity(routedTo), rigContext, deps)
 	}
 	return binding, ok, err
 }

@@ -544,7 +544,7 @@ func (s indeterminateGetStore) Get(id string) (beads.Bead, error) {
 // "absence unproven" text must reach the caller.
 func TestMailGetIndeterminateLookupIsNotA404(t *testing.T) {
 	state := newFakeState(t)
-	state.cityMailProv = beadmail.New(indeterminateGetStore{Store: beads.NewMemStore()})
+	state.cityMailProv = beadmail.NewWithStores(beads.MailStore{Store: indeterminateGetStore{Store: beads.NewMemStore()}}, beads.SessionStore{Store: beads.NewMemStore()})
 	h := newTestCityHandler(t, state)
 
 	req := httptest.NewRequest("GET", cityURL(state, "/mail/msg-1?rig=myrig"), nil)
@@ -1534,7 +1534,7 @@ func TestMailSendThroughRuntimeNameSquatStoresForTheConfiguredMailbox(t *testing
 	// mailbox.
 	state := newSessionFakeState(t)
 	srv := New(state)
-	spec, ok, err := srv.findNamedSessionSpecForTarget(state.cityBeadStore, "myrig/worker")
+	spec, ok, err := srv.findNamedSessionSpecForTarget("myrig/worker")
 	if err != nil || !ok {
 		t.Fatalf("fixture: findNamedSessionSpecForTarget(myrig/worker) = %v, %v", ok, err)
 	}
@@ -1547,7 +1547,7 @@ func TestMailSendThroughRuntimeNameSquatStoresForTheConfiguredMailbox(t *testing
 		"agent_name":   "other",
 		"state":        "asleep",
 	}, "")
-	if _, err := srv.resolveSessionIDWithConfig(state.cityBeadStore, "myrig/worker"); !errors.Is(err, errConfiguredNamedSessionConflict) {
+	if _, err := srv.resolveSessionIDWithConfig(beads.SessionStore{Store: state.cityBeadStore}, "myrig/worker"); !errors.Is(err, errConfiguredNamedSessionConflict) {
 		t.Fatalf("fixture: resolution err = %v, want the squat conflict", err)
 	}
 
@@ -1609,7 +1609,7 @@ func TestMailSendTwoSquattersOneHoldingTheAliasStillRefuses(t *testing.T) {
 	// first, so a guard checking only it stored mail the alias holder reads.
 	state := newSessionFakeState(t)
 	srv := New(state)
-	spec, ok, err := srv.findNamedSessionSpecForTarget(state.cityBeadStore, "myrig/worker")
+	spec, ok, err := srv.findNamedSessionSpecForTarget("myrig/worker")
 	if err != nil || !ok {
 		t.Fatalf("fixture: findNamedSessionSpecForTarget(myrig/worker) = %v, %v", ok, err)
 	}
@@ -1653,7 +1653,7 @@ func TestMailSendThroughSquatStoresWhenTheOnlyAliasHolderIsTheSeatsOwnArchivedBe
 	// another bead squats the runtime name. Blocking here re-creates the bug.
 	state := newSessionFakeState(t)
 	srv := New(state)
-	spec, ok, err := srv.findNamedSessionSpecForTarget(state.cityBeadStore, "myrig/worker")
+	spec, ok, err := srv.findNamedSessionSpecForTarget("myrig/worker")
 	if err != nil || !ok {
 		t.Fatalf("fixture: findNamedSessionSpecForTarget(myrig/worker) = %v, %v", ok, err)
 	}
@@ -1671,7 +1671,7 @@ func TestMailSendThroughSquatStoresWhenTheOnlyAliasHolderIsTheSeatsOwnArchivedBe
 		"agent_name":   "other",
 		"state":        "asleep",
 	}, "")
-	if _, err := srv.resolveSessionIDWithConfig(state.cityBeadStore, "myrig/worker"); !errors.Is(err, errConfiguredNamedSessionConflict) {
+	if _, err := srv.resolveSessionIDWithConfig(beads.SessionStore{Store: state.cityBeadStore}, "myrig/worker"); !errors.Is(err, errConfiguredNamedSessionConflict) {
 		t.Fatalf("fixture: resolution err = %v, want the squat conflict (the archived seat bead must not be canonical)", err)
 	}
 	h := newTestCityHandler(t, state)

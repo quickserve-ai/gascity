@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/config"
 	"github.com/gastownhall/gascity/internal/session"
 )
@@ -110,14 +111,14 @@ func TestMaterializeNamedSessionStartsRenderedTemplatedStartCommand(t *testing.T
 	fs.cfg.Agents[0].StartCommand = "sh -c 'exec gc convoy control --serve --follow {{.Agent}} --rig {{.Rig}}'"
 	srv := New(fs)
 
-	spec, ok, err := srv.findNamedSessionSpecForTarget(fs.cityBeadStore, "worker")
+	spec, ok, err := srv.findNamedSessionSpecForTarget("worker")
 	if err != nil {
 		t.Fatalf("findNamedSessionSpecForTarget: %v", err)
 	}
 	if !ok {
 		t.Fatal("expected named session spec")
 	}
-	id, err := srv.materializeNamedSession(fs.cityBeadStore, spec)
+	id, err := srv.materializeNamedSession(beads.SessionStore{Store: fs.cityBeadStore}, spec)
 	if err != nil {
 		t.Fatalf("materializeNamedSession: %v", err)
 	}

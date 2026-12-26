@@ -396,7 +396,7 @@ func managedDoltIsRepoDir(dir string) bool {
 // when the database is missing from the catalog (errno 1049) or its default
 // branch cannot be resolved (errno 1105).
 func managedDoltDatabaseHead(host, port, user, database string) (string, error) {
-	if managedDoltPassword() != "" {
+	if managedDoltPassword(host, port) != "" {
 		return managedDoltDatabaseHeadDirectFn(host, port, user, database)
 	}
 	out, err := runManagedDoltSQL(host, port, user, "-r", "csv", "-q",
@@ -419,7 +419,7 @@ func managedDoltParseHead(out string) (string, error) {
 // managedDoltProbeReadBack reads back the row the read-only probe just wrote
 // into database, so the check covers the read path as well as the write.
 func managedDoltProbeReadBack(host, port, user, database string) error {
-	if managedDoltPassword() != "" {
+	if managedDoltPassword(host, port) != "" {
 		return managedDoltProbeReadBackDirectFn(host, port, user, database)
 	}
 	out, err := runManagedDoltSQL(host, port, user, "-r", "csv", "-q", managedDoltProbeReadBackSQLFor(database))

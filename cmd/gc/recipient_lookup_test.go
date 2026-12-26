@@ -9,7 +9,6 @@ import (
 	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/config"
 	"github.com/gastownhall/gascity/internal/events"
-	"github.com/gastownhall/gascity/internal/mail/beadmail"
 	"github.com/gastownhall/gascity/internal/session"
 )
 
@@ -159,12 +158,12 @@ func TestMailSendNotifyPassesTheConfiguredSeatToTheWake(t *testing.T) {
 		t.Fatalf("resolve(mayor): %v", err)
 	}
 	var nudged string
-	nf := func(recipient, _ string) error {
+	nf := func(recipient, _ string) (string, error) {
 		nudged = recipient
-		return nil
+		return "", nil
 	}
 	var stdout, stderr bytes.Buffer
-	code := doMailSend(beadmail.New(beads.NewMemStore()), events.Discard, map[string]bool{"human": true, canonical: true},
+	code := doMailSend(newTestBeadMail(beads.NewMemStore()), events.Discard, map[string]bool{"human": true, canonical: true},
 		"human", []string{canonical, "wake up"}, nf, &stdout, &stderr)
 	if code != 0 || nudged != "mayor" || store.sessionListCalls != 0 {
 		t.Fatalf("doMailSend = %d (stderr %q), nudged %q, listing calls %d; want 0, mayor, 0", code, stderr.String(), nudged, store.sessionListCalls)

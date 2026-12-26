@@ -332,7 +332,7 @@ func cmdSessionHistory(identifier string, limit int, jsonOutput bool, archiveRoo
 	searchPaths := worker.MergeSearchPaths(cfg.Daemon.ObservePaths)
 	archiveRoots := historyArchiveRoots(archiveRoot)
 	scope := resolveSessionHistoryScope(cityPath, cfg, store, identifier, target, stderr)
-	entries := listSessionHistory(target, scope, searchPaths, archiveRoots)
+	entries := listConversationHistory(target, scope, searchPaths, archiveRoots)
 	if len(entries) == 0 {
 		fmt.Fprintf(stderr, "gc session history: no conversations found for %q (work dir %s)%s\n", target.identifier, target.workDir, scope.incompleteNote()) //nolint:errcheck // best-effort stderr
 		return 1
@@ -501,12 +501,12 @@ func cmdSessionResume(args []string, last, printOnly bool, archiveRoot string, s
 	var entries []sessionHistoryItem
 	byBeadID := false
 	if requested != "" && scope.keySet[requested] {
-		entries = listSessionHistory(target, scope, searchPaths, archiveRoots)
+		entries = listConversationHistory(target, scope, searchPaths, archiveRoots)
 		byBeadID = sessionHistoryHasID(entries, requested)
 	}
 	if !byBeadID {
 		scope.addTaskWorkDirs(cityPath, cfg, store, stderr)
-		entries = listSessionHistory(target, scope, searchPaths, archiveRoots)
+		entries = listConversationHistory(target, scope, searchPaths, archiveRoots)
 	}
 	if len(entries) == 0 {
 		fmt.Fprintf(stderr, "gc session resume: no conversations found for %q (work dir %s)%s\n", target.identifier, target.workDir, scope.incompleteNote()) //nolint:errcheck // best-effort stderr
@@ -594,7 +594,7 @@ func cmdSessionResume(args []string, last, printOnly bool, archiveRoot string, s
 		}
 		// After the ownership check: this creates the bead of a named session
 		// not yet materialized, and such a session cannot be running.
-		sessionID, err = resolveSessionIDMaterializingNamed(cityPath, cfg, store, identifier)
+		sessionID, err = resolveSessionIDMaterializingNamed(cityPath, cfg, store, identifier, stderr)
 		if err != nil {
 			fmt.Fprintf(stderr, "gc session resume: %v\n", err) //nolint:errcheck // best-effort stderr
 			return 1
@@ -1081,12 +1081,12 @@ func historyLegName(ref string) string {
 	return "rig " + ref
 }
 
-// listSessionHistory lists the conversations in the target's own work dir's
+// listConversationHistory lists the conversations in the target's own work dir's
 // projects folder (unfiltered, as before), the attributable ones from every
 // other folder in scope, and every copy of each conversation id on the bead
 // wherever it was found, deduplicated by session id with live copies preferred
 // over archived ones and the newest copy kept among equals.
-func listSessionHistory(target sessionHistoryTarget, scope sessionHistoryScope, searchPaths, archiveRoots []string) []sessionHistoryItem {
+func listConversationHistory(target sessionHistoryTarget, scope sessionHistoryScope, searchPaths, archiveRoots []string) []sessionHistoryItem {
 	byID := make(map[string]sessionHistoryItem)
 	record := func(item sessionHistoryItem) {
 		prev, ok := byID[item.SessionID]

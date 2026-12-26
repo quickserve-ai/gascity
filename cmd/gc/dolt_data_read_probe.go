@@ -235,7 +235,7 @@ func managedDoltDataReadProbeWith(ops managedDoltDataReadOps) managedDoltDataRea
 func managedDoltDataReadProbe(host, port, user string) managedDoltDataReadResult {
 	ctx, cancel := context.WithTimeout(context.Background(), managedDoltDataReadBudget)
 	defer cancel()
-	if managedDoltPassword() != "" {
+	if managedDoltPassword(host, port) != "" {
 		return managedDoltDataReadProbeWith(managedDoltDataReadOpsDirect(ctx, host, port, user))
 	}
 	return managedDoltDataReadProbeWith(managedDoltDataReadOpsCLI(ctx, host, port, user))
