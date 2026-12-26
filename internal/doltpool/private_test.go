@@ -17,22 +17,22 @@ func TestOpenPrivateHandleStaysOutOfTheRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	first, err := OpenPrivate("127.0.0.1", "3307", "root", "pw", "hq", 5*time.Second)
+	first, err := OpenPrivateWithTimeout("127.0.0.1", "3307", "root", "pw", "hq", 5*time.Second)
 	if err != nil {
-		t.Fatalf("OpenPrivate: %v", err)
+		t.Fatalf("OpenPrivateWithTimeout: %v", err)
 	}
 	t.Cleanup(func() { _ = first.Close() })
-	second, err := OpenPrivate("127.0.0.1", "3307", "root", "pw", "hq", 5*time.Second)
+	second, err := OpenPrivateWithTimeout("127.0.0.1", "3307", "root", "pw", "hq", 5*time.Second)
 	if err != nil {
-		t.Fatalf("OpenPrivate: %v", err)
+		t.Fatalf("OpenPrivateWithTimeout: %v", err)
 	}
 	t.Cleanup(func() { _ = second.Close() })
 
 	if first == pooled || second == pooled {
-		t.Fatal("OpenPrivate returned the pooled handle; closing it would break every pooled caller")
+		t.Fatal("OpenPrivateWithTimeout returned the pooled handle; closing it would break every pooled caller")
 	}
 	if first == second {
-		t.Fatal("OpenPrivate returned one handle for two calls; each owner must hold its own")
+		t.Fatal("OpenPrivateWithTimeout returned one handle for two calls; each owner must hold its own")
 	}
 	if got := Len(); got != 1 {
 		t.Fatalf("Len() = %d, want 1 — private handles must never enter the registry", got)

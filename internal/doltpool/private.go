@@ -9,7 +9,7 @@ import (
 	mysql "github.com/go-sql-driver/mysql"
 )
 
-// OpenPrivate opens a Dolt handle that the shared registry never holds: every
+// OpenPrivateWithTimeout opens a Dolt handle that the shared registry never holds: every
 // call returns a new *sql.DB, and the caller owns it and must Close it. That is
 // the one reason to reach for it — a long-lived handle its owner has to be able
 // to retire and re-dial, where closing a shared Open handle would poison the
@@ -17,10 +17,13 @@ import (
 // opens per operation belongs on Open: a private handle per call is exactly the
 // Open+Close churn this package exists to prevent.
 //
+// It differs from OpenPrivate, which is for one-shot use and takes Open's DSN,
+// by its caller-chosen timeout and by leaving the driver's pool limits alone.
+//
 // timeout bounds the dial and each read and write on the handle's connections.
 // Unlike Open's DSN, ParseTime stays off, so DATETIME columns scan as the
 // driver's raw bytes.
-func OpenPrivate(host, port, user, password, database string, timeout time.Duration) (*sql.DB, error) {
+func OpenPrivateWithTimeout(host, port, user, password, database string, timeout time.Duration) (*sql.DB, error) {
 	db, err := sql.Open("mysql", privateDSN(host, port, user, password, database, timeout))
 	if err != nil {
 		return nil, fmt.Errorf("opening private dolt connection to %s:%s/%s: %w", host, port, database, err)
@@ -28,7 +31,7 @@ func OpenPrivate(host, port, user, password, database string, timeout time.Durat
 	return db, nil
 }
 
-// privateDSN builds the go-sql-driver DSN for one OpenPrivate handle.
+// privateDSN builds the go-sql-driver DSN for one OpenPrivateWithTimeout handle.
 func privateDSN(host, port, user, password, database string, timeout time.Duration) string {
 	cfg := mysql.NewConfig()
 	cfg.User = user

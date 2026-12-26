@@ -635,7 +635,7 @@ func managedDoltOpenDatabaseAuthed(host, port, user, password, database string) 
 	if strings.TrimSpace(password) == "" {
 		password = managedDoltPassword(host, port)
 	}
-	return doltpool.OpenPrivate(host, port, user, password, database, managedDoltPrivateDialTimeout)
+	return doltpool.OpenPrivateWithTimeout(host, port, user, password, database, managedDoltPrivateDialTimeout)
 }
 
 // normalizeManagedDoltDatabaseDial applies the managed-Dolt dial defaults

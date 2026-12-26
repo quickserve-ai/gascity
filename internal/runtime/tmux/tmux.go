@@ -1925,12 +1925,6 @@ type inventoryFaults struct {
 	sessions []string // the sessions omitted for them, sorted
 }
 
-// runtimeInventoryEnd is a verbatim last field for a tab-separated format, so
-// the executor's trim cannot drop an empty field before it and a row cut short
-// is visibly malformed. Upstream introduced it with #8073, which this branch
-// does not carry; here only agentInputTarget uses it.
-const runtimeInventoryEnd = "gc-eol"
-
 // listRuntimeInventory reads every pane on the server with one untargeted
 // list-panes -a and folds the panes into one entry per session. A live server
 // holding no sessions answers "no current target", which is an empty
