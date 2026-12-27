@@ -849,8 +849,8 @@ func (t *Tmux) checkNoApprovalPromptIn(name, target string) error {
 		return err
 	}
 	if q := dialog.question; q != nil {
-		return fmt.Errorf("%w: session %q is waiting on a question dialog (%s, request %s); %s",
-			runtime.ErrPendingInteraction, name, q.promptText(), q.requestID(), q.answerHint(name))
+		return fmt.Errorf("%w: session %q is waiting on a %w (%s, request %s); %s",
+			runtime.ErrPendingInteraction, name, errQuestionDialogOpen, q.promptText(), q.requestID(), q.answerHint(name))
 	}
 	approval := dialog.approval
 	if approval == nil {

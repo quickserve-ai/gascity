@@ -18,6 +18,8 @@ type authSubmitPane struct {
 	captureErr     error
 	submits        int
 	failedCaptures int
+	// failFrom is the submit after which captureErr applies.
+	failFrom int
 }
 
 func (p *authSubmitPane) execute(args []string) (string, error) {
@@ -28,9 +30,9 @@ func (p *authSubmitPane) execute(args []string) (string, error) {
 			return "", nil
 		}
 	}
-	// Once the last submit reaches tmux, plain captures fail. Styled input
+	// Once submit failFrom reaches tmux, plain captures fail. Styled input
 	// captures still work, so the caller can recover the composer verdict.
-	if p.captureErr != nil && p.submits >= submitEnterMaxSends && slices.Contains(args, "capture-pane") && !slices.Contains(args, "-e") {
+	if p.captureErr != nil && p.submits >= p.failFrom && slices.Contains(args, "capture-pane") && !slices.Contains(args, "-e") {
 		p.failedCaptures++
 		return "", p.captureErr
 	}
@@ -110,6 +112,12 @@ func TestNudgeSessionAuthFailureAndFallbackVerdicts(t *testing.T) {
 				}
 				if tc.captureErr {
 					pane.captureErr = errors.New("capture-pane: transient read failure")
+					pane.failFrom = submitEnterMaxSends
+					if !tc.keepDraft {
+						// The carry never re-sends into a drained composer, so
+						// the one submit is also the last.
+						pane.failFrom = 1
+					}
 				}
 				tm := newFakeClaudeTmux(pane.fakeClaudePane)
 				tm.exec = pane

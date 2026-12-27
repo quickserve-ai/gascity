@@ -2918,7 +2918,7 @@ func (t *Tmux) sendHiddenAttachedText(ctx context.Context, target, text string) 
 	}
 	look := t.pendingPromptRecheck(target)
 	if err := look(target); err != nil {
-		return true, err
+		return true, deferLookRefusal(target, nudgeGuardStageBeforeType, err)
 	}
 	// A hidden attach client injects gc's own keystrokes just like NudgeSession,
 	// so record a poke here too (the residual NudgeNow gap): capture the
@@ -2942,7 +2942,7 @@ func (t *Tmux) sendHiddenAttachedText(ctx context.Context, target, text string) 
 		time.Sleep(time.Duration(t.cfg.DebounceMs) * time.Millisecond)
 	}
 	if err := look(target); err != nil {
-		return true, err
+		return true, deferLookRefusal(target, nudgeGuardStageBeforeSubmit, err)
 	}
 	if err := t.humanPromptGuard(target, target, nudgeGuardStageBeforeSubmit, false); err != nil {
 		return true, err
@@ -4039,7 +4039,7 @@ func (t *Tmux) nudgeSession(
 		if noPendingPrompt != nil && t.shadowing() {
 			t.shadowTypingGateNow(session, err, firstLookAt)
 		}
-		return err
+		return deferLookRefusal(session, nudgeGuardStageBeforeType, err)
 	}
 
 	// 0. Dismiss any blocking mid-session dialog first. The token-ceiling
@@ -4101,7 +4101,7 @@ func (t *Tmux) nudgeSession(
 	// (#8150).
 	if attached, err := t.SessionAttachedWithError(session); err == nil && !attached {
 		if err := t.clearInputBeforePaste(ctx, session, target, prompt.check); err != nil {
-			return err
+			return deferLookRefusal(session, nudgeGuardStageBeforeType, err)
 		}
 	}
 
@@ -4137,7 +4137,7 @@ func (t *Tmux) nudgeSession(
 		shadowBase, shadowed = shadowReading.Baseline(), lookErr == nil
 	}
 	if lookErr != nil {
-		return lookErr
+		return deferLookRefusal(session, nudgeGuardStageBeforeType, lookErr)
 	}
 
 	// The attached clients' input marks, read before our text goes in. At
@@ -4258,7 +4258,7 @@ func (t *Tmux) nudgeSession(
 		}
 		if isLookRefusal(err) {
 			delivered = prompt.submitsSent > 0
-			return prompt.refused(err)
+			return prompt.refused(deferLookRefusal(session, nudgeGuardStageBeforeSubmit, err))
 		}
 		if err != nil {
 			return fmt.Errorf("failed to send submit sequence: %w", err)

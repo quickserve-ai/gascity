@@ -1060,6 +1060,15 @@ func TestQuestionDialogIgnoresQuotedFramesAndComposerDrafts(t *testing.T) {
 			ex := &paneExecutor{pane: tc.pane, inMode: "0"}
 			tm = &Tmux{cfg: DefaultConfig(), exec: ex}
 			err = tm.NudgeSession("auq", "hello")
+			if name == "numbered composer draft, no footer" {
+				// The carry cannot tell a numbered draft from a menu, so it
+				// types nothing (ga-ubfc7j: no key into a possible prompt).
+				if reason, ok := NudgeDeferredReason(err); !ok || reason != NudgeDeferReasonSelectionPrompt {
+					t.Fatalf("NudgeSession = %v, want a selection_prompt deferral", err)
+				}
+				requireNoKeys(t, ex.calls, false)
+				return
+			}
 			if errors.Is(err, runtime.ErrPendingInteraction) {
 				t.Fatalf("NudgeSession = %v; a quoted frame must not hold a nudge", err)
 			}
@@ -1172,10 +1181,10 @@ func (d *dismissableDialogPane) executeCtx(_ context.Context, args []string) (st
 	return d.execute(args)
 }
 
-// The question guard sits before the mid-session dismissers and must not
-// swallow them: a nudge reaching the session-limit chooser still dismisses it
-// with exactly its own keys (1, Enter) and delivers.
-func TestNudgeSessionStillDismissesSessionLimitChooserAndDelivers(t *testing.T) {
+// The session-limit chooser cannot be told apart from a question the operator
+// was asked with the same words, so the carry presses no key on it: the nudge
+// defers and its message stays queued (ga-ubfc7j; upstream dismisses it).
+func TestNudgeSessionSendsNoKeyToTheSessionLimitChooser(t *testing.T) {
 	pane := &dismissableDialogPane{
 		fakeClaudePane: newFakeClaudePane(""),
 		dialog:         sessionLimitChooserPane,
@@ -1183,14 +1192,15 @@ func TestNudgeSessionStillDismissesSessionLimitChooserAndDelivers(t *testing.T) 
 	}
 	tm := NewTmux()
 	tm.exec = pane
-	if err := tm.NudgeSession(pane.sessionName, "run the tests"); err != nil {
-		t.Fatalf("NudgeSession = %v; the chooser is dismissed, not refused", err)
+	err := tm.NudgeSession(pane.sessionName, "run the tests")
+	if reason, ok := NudgeDeferredReason(err); !ok || reason != NudgeDeferReasonSelectionPrompt {
+		t.Fatalf("NudgeSession = %v, want a selection_prompt deferral", err)
 	}
-	if !slices.Equal(pane.received, []string{"1", "Enter"}) {
-		t.Fatalf("the chooser received %q, want 1, Enter", pane.received)
+	if len(pane.received) != 0 {
+		t.Fatalf("the chooser received %q, want no key", pane.received)
 	}
-	if submitted, _ := pane.state(); !slices.Equal(submitted, []string{"run the tests"}) {
-		t.Fatalf("submitted %q, want the message", submitted)
+	if submitted, _ := pane.state(); len(submitted) != 0 {
+		t.Fatalf("submitted %q, want nothing", submitted)
 	}
 }
 

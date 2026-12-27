@@ -416,9 +416,12 @@ func TestSnapshotIdleHumanPrompts(t *testing.T) {
 		// approval (#6832's parser reads this layout), not as a terminal-only
 		// human-input interaction; Respond is upstream's answer by label.
 		wantApproval bool
+		// menu: a menu waits for a choice, so upstream's snapshot answers
+		// neither idle nor busy but runtime.ErrIdleIndeterminate.
+		menu bool
 	}{
-		{name: "detached question", screen: questionDialogFixture},
-		{name: "detached approval", screen: approvalPromptFixture, wantApproval: true},
+		{name: "detached question", screen: questionDialogFixture, menu: true},
+		{name: "detached approval", screen: approvalPromptFixture, wantApproval: true, menu: true},
 		{name: "human draft", screen: humanDraftFixture, attached: true},
 		{name: "shell-mode draft below an echoed prompt", screen: "❯ an old prompt\n" + composerFixture(shellModeLine+"ls -la"), attached: true},
 		// Unsent text on a DETACHED pane is not a human's draft to the
@@ -427,9 +430,9 @@ func TestSnapshotIdleHumanPrompts(t *testing.T) {
 		// the hold would never expire. The nudge guard applies the same rule.
 		{name: "detached draft does not hold", screen: humanDraftFixture, wantIdle: true},
 		// A bare numbered chooser (Claude's usage-limit "Stop and wait /
-		// Upgrade" has this shape) is not a question dialog: the idle timeout
-		// reclaims such a seat as it did before.
-		{name: "selection prompt does not hold", screen: "⏺ You've used your limit.\nPick one\n❯ 1. Stop and wait\n  2. Upgrade\n", wantIdle: true},
+		// Upgrade" has this shape) is not a question dialog: Pending reports
+		// nothing for it. Upstream no longer calls such a pane idle.
+		{name: "selection prompt does not hold", screen: "⏺ You've used your limit.\nPick one\n❯ 1. Stop and wait\n  2. Upgrade\n", wantIdle: true, menu: true},
 		// ga-fu4dtk: a confirm dialog holds an ATTACHED Claude seat, as it did
 		// before the change (its cursor row read as a person's draft then),
 		// and a detached one does not, as before.
@@ -452,10 +455,13 @@ func TestSnapshotIdleHumanPrompts(t *testing.T) {
 			fe := &panePromptExecutor{screen: tt.screen, styled: tt.styled, attached: tt.attached, provider: tt.provider}
 			tm, session := newGuardTestTmux(fe)
 			idle, err := tm.SnapshotIdle(session)
-			if err != nil {
+			if tt.menu {
+				if !errors.Is(err, runtime.ErrIdleIndeterminate) || idle {
+					t.Fatalf("SnapshotIdle() = %v, %v; want ErrIdleIndeterminate for a waiting menu", idle, err)
+				}
+			} else if err != nil {
 				t.Fatal(err)
-			}
-			if idle != tt.wantIdle {
+			} else if idle != tt.wantIdle {
 				t.Fatalf("SnapshotIdle() = %v, want %v", idle, tt.wantIdle)
 			}
 			pending, err := tm.Pending(session)

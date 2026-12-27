@@ -94,7 +94,8 @@ type NudgeDeferredError struct {
 	Session string
 	Reason  string
 	Stage   string
-	// Err is the capture error when Reason is NudgeDeferReasonCaptureFailed.
+	// Err is the capture error when Reason is NudgeDeferReasonCaptureFailed,
+	// or the look's refusal when a look found the prompt (deferLookRefusal).
 	Err error
 }
 
@@ -107,20 +108,42 @@ func (e *NudgeDeferredError) Error() string {
 }
 
 // Is makes errors.Is(err, ErrNudgeDeferredHumanPrompt) true. A deferral on a
-// permission prompt (NudgeDeferReasonApprovalPrompt) is also
-// runtime.ErrPendingInteraction: it is the pane state upstream's own look
-// refuses with that sentinel (#6832), and every caller that answers a pending
+// permission prompt (NudgeDeferReasonApprovalPrompt) or a question dialog
+// (NudgeDeferReasonQuestionDialog) is also runtime.ErrPendingInteraction: they
+// are the pane states upstream's own look refuses with that sentinel (#6832,
+// #8150), and every caller that answers a pending
 // interaction (the API's 409, the queue's release) recognizes it either way.
 // Callers that check for the deferral first keep the carry's handling.
 func (e *NudgeDeferredError) Is(target error) bool {
 	if target == ErrNudgeDeferredHumanPrompt {
 		return true
 	}
-	return target == runtime.ErrPendingInteraction && e.Reason == NudgeDeferReasonApprovalPrompt
+	return target == runtime.ErrPendingInteraction &&
+		(e.Reason == NudgeDeferReasonApprovalPrompt || e.Reason == NudgeDeferReasonQuestionDialog)
 }
 
-// Unwrap exposes the capture error, if any.
+// Unwrap exposes the capture error or the look's refusal, if any.
 func (e *NudgeDeferredError) Unwrap() error { return e.Err }
+
+// errQuestionDialogOpen marks a look's refusal (checkNoApprovalPromptIn) as a
+// question dialog's rather than a permission prompt's.
+var errQuestionDialogOpen = errors.New("question dialog")
+
+// deferLookRefusal gives a look's refusal the guard's form, so a nudge refused
+// by either reads the same to every caller: the deferral names the prompt and
+// the stage, and still wraps the look's own error. A pane the look could not
+// read, and any other error, comes back unchanged.
+func deferLookRefusal(session, stage string, err error) error {
+	var d *NudgeDeferredError
+	if !errors.Is(err, runtime.ErrPendingInteraction) || errors.As(err, &d) {
+		return err
+	}
+	reason := NudgeDeferReasonApprovalPrompt
+	if errors.Is(err, errQuestionDialogOpen) {
+		reason = NudgeDeferReasonQuestionDialog
+	}
+	return &NudgeDeferredError{Session: session, Reason: reason, Stage: stage, Err: err}
+}
 
 // NudgeDeferredReason returns the reason a nudge was deferred, and whether err
 // is a deferral at all.

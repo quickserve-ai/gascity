@@ -609,7 +609,10 @@ func fencedScenarios() []fencedScenario {
 		}, want: "key:C-u"},
 		{name: "dismiss known dialogs", model: func() *fenceModel {
 			m := newFenceModel(nil, fenceEnv(testFence)).ownFenced(testFence)
-			m.overlay, m.overlayUntil = "Resume from summary\nResume full session as-is\nEnter to confirm", "Enter"
+			m.overlay, m.overlayUntil = "This session is 1d old and 350.1k tokens.\n"+
+				"Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.\n"+
+				"❯ 1. Resume from summary (instant, recommended)\n  2. Resume full session as-is\n  3. Don't ask again\n"+
+				"enter to confirm · esc to cancel", "Enter"
 			m.screen = staticShellScreen
 			return m
 		}, run: func(ctx context.Context, p *Provider, f runtime.InputFence) error {

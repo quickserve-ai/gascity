@@ -135,6 +135,14 @@ func TestSendHiddenAttachedTextDeliversPastAnsweredQuestionDialog(t *testing.T) 
 			tm, sink := hiddenQuestionTmux(ex, sess)
 
 			handled, err := tm.sendHiddenAttachedText(context.Background(), sess, "/rewind")
+			if name == "answered, agent working" {
+				// The carry's guard still sees the answered frame while no
+				// composer is below it, so it types nothing (ga-ubfc7j).
+				if reason, ok := NudgeDeferredReason(err); !handled || !ok || reason != NudgeDeferReasonQuestionDialog || sink.written() != "" {
+					t.Fatalf("sendHiddenAttachedText = (%v, %v), wrote %q; want a question_dialog deferral and no key", handled, err, sink.written())
+				}
+				return
+			}
 			if !handled || err != nil {
 				t.Fatalf("sendHiddenAttachedText = (%v, %v), want (true, nil) for a pane with no open dialog", handled, err)
 			}

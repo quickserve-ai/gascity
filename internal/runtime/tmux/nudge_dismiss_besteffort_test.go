@@ -283,17 +283,12 @@ func (p *chooserOverClaudePane) chooserKeys() []string {
 	return slices.Clone(p.keys)
 }
 
-// A nudge to a Claude session parked on the session-limit chooser clears the
-// chooser before its idle wait: a numbered menu never reads idle, so a nudge
-// that waited first would hold every queued delivery for the whole
-// NudgeIdleTimeout before the dismissal ahead of its text cleared it (#3427:
-// the nudge path must not stall behind the chooser). The message then lands
-// at the composer.
-// Kills: a Provider.nudge that waits for idle before dismissing.
-func TestNudgeDismissesSessionLimitChooserBeforeIdleWait(t *testing.T) {
-	const session, message = "claude-session-limit-chooser", "check deploy status"
-	// The bubble creates this session's nudge lock channel; drop it so
-	// nothing outside the bubble ever touches it.
+// A nudge to a Claude session parked on the session-limit chooser defers at
+// once, with no key sent, rather than stalling for its idle wait or answering
+// the menu: the carry cannot tell that chooser from a question the operator was
+// asked with the same words (ga-ubfc7j; upstream dismisses it, #3427).
+func TestNudgeDefersOnSessionLimitChooserBeforeIdleWait(t *testing.T) {
+	const session = "claude-session-limit-chooser"
 	t.Cleanup(func() { sessionNudgeLocks.Delete(session) })
 	synctest.Test(t, func(t *testing.T) {
 		claude := newFakeClaudePane("")
@@ -304,17 +299,18 @@ func TestNudgeDismissesSessionLimitChooserBeforeIdleWait(t *testing.T) {
 		tm.exec = pane
 
 		start := time.Now()
-		if err := (&Provider{tm: tm}).Nudge(session, runtime.TextContent(message)); err != nil {
-			t.Fatalf("Nudge: %v", err)
+		err := (&Provider{tm: tm}).Nudge(session, runtime.TextContent("check deploy status"))
+		if reason, ok := NudgeDeferredReason(err); !ok || reason != NudgeDeferReasonSelectionPrompt {
+			t.Fatalf("Nudge = %v, want a selection_prompt deferral", err)
 		}
 		if took, wait := time.Since(start), tm.cfg.NudgeIdleTimeout; took >= wait {
-			t.Fatalf("Nudge took %s, want under its %s idle wait: the chooser must be cleared before the wait", took, wait)
+			t.Fatalf("Nudge took %s, want under its %s idle wait", took, wait)
 		}
-		if keys := pane.chooserKeys(); !slices.Equal(keys, []string{"1", "Enter"}) {
-			t.Fatalf("keys sent to the chooser = %q, want [1 Enter] (Stop and wait)", keys)
+		if keys := pane.chooserKeys(); len(keys) != 0 {
+			t.Fatalf("keys sent to the chooser = %q, want none", keys)
 		}
-		if submitted, _ := claude.state(); !slices.Equal(submitted, []string{message}) {
-			t.Fatalf("submitted = %q, want [%q]: the nudge belongs at the composer", submitted, message)
+		if submitted, _ := claude.state(); len(submitted) != 0 {
+			t.Fatalf("submitted = %q, want nothing", submitted)
 		}
 	})
 }
