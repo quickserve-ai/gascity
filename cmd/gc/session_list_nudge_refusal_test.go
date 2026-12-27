@@ -3,12 +3,15 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gastownhall/gascity/internal/api"
 	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/session"
 )
@@ -325,5 +328,53 @@ func TestNudgeRefusalClockNamesTheDayOnlyWhenItIsNotToday(t *testing.T) {
 		if got := nudgeRefusalClock(tc.at, now); got != tc.want {
 			t.Errorf("nudgeRefusalClock(%s) = %q, want %q", tc.at, got, tc.want)
 		}
+	}
+}
+
+// The API does not carry refused nudges, so a list served by the city's own
+// API reads them from the city's delivery log, as the local read does.
+func TestSessionListServedByAPIShowsRefusedNudges(t *testing.T) {
+	c := newNudgeRefusalCity(t, "held", "quiet")
+	created := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	refusedAt := created.Add(30 * time.Minute)
+	c.record(t, "held", nudgeDeliveryOutcomeDeferred, "human_draft", refusedAt)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		item := func(name string) map[string]any {
+			return map[string]any{
+				"id": c.ids[name], "template": "worker", "state": "asleep", "title": "", "session_name": name,
+				"provider": "", "created_at": created.Format(time.RFC3339), "attached": false, "running": false, "agent_name": "",
+			}
+		}
+		json.NewEncoder(w).Encode(map[string]any{"items": []map[string]any{item("held"), item("quiet")}}) //nolint:errcheck
+	}))
+	defer ts.Close()
+	client := api.NewCityScopedClient(ts.URL, "test-city")
+
+	var stdout, stderr bytes.Buffer
+	if code := routeSessionList(c.dir, "", "", client, "", true, &stdout, &stderr); code != 0 {
+		t.Fatalf("routeSessionList(--json) = %d; stderr=%s", code, stderr.String())
+	}
+	var doc struct {
+		Sessions []sessionListJSONRow `json:"sessions"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &doc); err != nil || len(doc.Sessions) != 2 {
+		t.Fatalf("sessions = %d, err %v\n%s", len(doc.Sessions), err, stdout.String())
+	}
+	held, quiet := doc.Sessions[0], doc.Sessions[1]
+	if held.LastNudgeRefusedReason != "human_draft" || held.LastNudgeRefusedAt == nil || !held.LastNudgeRefusedAt.Equal(refusedAt) {
+		t.Errorf("held row = %q at %v, want human_draft at %v", held.LastNudgeRefusedReason, held.LastNudgeRefusedAt, refusedAt)
+	}
+	if quiet.LastNudgeRefusedReason != "" || quiet.LastNudgeRefusedAt != nil {
+		t.Errorf("quiet row = %q at %v, want no refusal", quiet.LastNudgeRefusedReason, quiet.LastNudgeRefusedAt)
+	}
+
+	stdout.Reset()
+	if code := routeSessionList(c.dir, "", "", client, "", false, &stdout, &stderr); code != 0 {
+		t.Fatalf("routeSessionList = %d; stderr=%s", code, stderr.String())
+	}
+	if got := strings.Count(stdout.String(), "nudge-held@"); got != 1 {
+		t.Errorf("text list shows %d refused nudges, want 1\n%s", got, stdout.String())
 	}
 }

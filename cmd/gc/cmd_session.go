@@ -920,7 +920,7 @@ const sessionListClosedHistoryReason = "session-list-closed-history"
 // target whose supervisor predates agent_name falls back to the local read; a
 // remote target prints that server's rows and says what they lack. Emits
 // exactly one route=... log line per exit path (gated on GC_DEBUG).
-func routeSessionList(_ string, stateFilter, templateFilter string, c *api.Client, nilReason string, jsonOutput bool, stdout, stderr io.Writer) int {
+func routeSessionList(cityPath string, stateFilter, templateFilter string, c *api.Client, nilReason string, jsonOutput bool, stdout, stderr io.Writer) int {
 	var cr api.CachedRead[api.SessionList]
 	return routeRead(c, "session list", nilReason, stderr,
 		func() error {
@@ -946,7 +946,13 @@ func routeSessionList(_ string, stateFilter, templateFilter string, c *api.Clien
 			if cr.Body.AgentNameMissing {
 				fmt.Fprintln(stderr, sessionListPredatesAgentNameNotice) //nolint:errcheck // best-effort stderr
 			}
-			return renderSessionListFromAPI(api.CachedRead[[]api.SessionListView]{Body: cr.Body.Sessions, AgeSeconds: cr.AgeSeconds, Refresh: cr.Refresh}, stateFilter, templateFilter, jsonOutput, stdout, stderr)
+			// The API does not carry refused nudges. A local target's delivery log
+			// is on this machine, so both local routes show them; a remote one's is not.
+			var refusals sessionNudgeRefusals
+			if cityPath != "" && !c.IsRemote() {
+				refusals = loadSessionNudgeRefusals(cityPath)
+			}
+			return renderSessionListFromAPIWithRefusals(api.CachedRead[[]api.SessionListView]{Body: cr.Body.Sessions, AgeSeconds: cr.AgeSeconds, Refresh: cr.Refresh}, refusals, stateFilter, templateFilter, jsonOutput, stdout, stderr)
 		},
 		func() int { return doSessionListFallback(stateFilter, templateFilter, jsonOutput, stdout, stderr) },
 	)
@@ -989,9 +995,23 @@ func writeSessionListReadFailure(message string, jsonOutput bool, stdout, stderr
 // cache is behind (writeCacheAgeFooter). The cache's age is one whole-read
 // value, not a measure of how far a row's STATE lags the runtime.
 func renderSessionListFromAPI(cr api.CachedRead[[]api.SessionListView], stateFilter, templateFilter string, jsonOutput bool, stdout, stderr io.Writer) int {
+	return renderSessionListFromAPIWithRefusals(cr, sessionNudgeRefusals{}, stateFilter, templateFilter, jsonOutput, stdout, stderr)
+}
+
+// renderSessionListFromAPIWithRefusals is renderSessionListFromAPI with the
+// refused nudges read from the city's own delivery log, shown as the local
+// read shows them.
+func renderSessionListFromAPIWithRefusals(cr api.CachedRead[[]api.SessionListView], refusals sessionNudgeRefusals, stateFilter, templateFilter string, jsonOutput bool, stdout, stderr io.Writer) int {
 	if jsonOutput {
 		age := cr.AgeSeconds
-		return writeSessionListJSON(sessionListJSONRowsFromAPI(cr.Body), stateFilter, templateFilter, &age, stdout, stderr)
+		rows := sessionListJSONRowsFromAPI(cr.Body)
+		for i, v := range cr.Body {
+			setNudgeRefusal(&rows[i], refusals, sessionViewNudgeInfo(v))
+		}
+		return writeSessionListJSON(rows, stateFilter, templateFilter, &age, stdout, stderr)
+	}
+	if refusals.err != nil {
+		fmt.Fprintf(stderr, "gc session list: refused nudges unknown: %v\n", refusals.err) //nolint:errcheck // best-effort stderr
 	}
 
 	if len(cr.Body) == 0 {
@@ -1019,7 +1039,7 @@ func renderSessionListFromAPI(cr api.CachedRead[[]api.SessionListView], stateFil
 			state = string(session.StateClosed)
 		}
 		row := []string{
-			s.ID, s.Template, state, sessionListReasonCell(s.Reason, s.WakeReasons),
+			s.ID, s.Template, state, withNudgeRefusal(sessionListReasonCell(s.Reason, s.WakeReasons), refusals.reasonToken(sessionViewNudgeInfo(s), now)),
 			sessionListTargetOf(s.Alias, s.SessionName), sessionListTitleOf(s.Title), sessionListDisplayValue(s.WorkDir),
 			sessionListAge(s.CreatedAt, now), sessionListAgo(s.LastActive, now), sessionListAgo(s.LastNudgeDeliveredAt, now),
 		}
@@ -1216,13 +1236,7 @@ func doSessionListFallback(stateFilter, templateFilter string, jsonOutput bool, 
 			state = "closed"
 		}
 		reason := reasonInputs.cell(s)
-		if held := refusals.reasonToken(s, time.Now()); held != "" {
-			if reason == "-" {
-				reason = held
-			} else {
-				reason += "," + held
-			}
-		}
+		reason = withNudgeRefusal(reason, refusals.reasonToken(s, time.Now()))
 		target := sessionListTarget(s)
 		title := sessionListTitle(s)
 		workDir := sessionListWorkDir(s)
@@ -1426,15 +1440,42 @@ func sessionListJSONRows(sessions []session.Info, cfg *config.City, refusals ses
 			StartFailures:          session.StartFailureCount(s.StartFailures),
 			Attached:               s.Attached,
 		}
-		if refusal, ok := refusals.standing(s); ok {
-			rows[i].LastNudgeRefusedReason = refusal.Reason
-			if !refusal.At.IsZero() {
-				at := refusal.At.UTC()
-				rows[i].LastNudgeRefusedAt = &at
-			}
-		}
+		setNudgeRefusal(&rows[i], refusals, s)
 	}
 	return rows
+}
+
+// setNudgeRefusal fills row's refused-nudge fields when s has one standing.
+func setNudgeRefusal(row *sessionListJSONRow, refusals sessionNudgeRefusals, s session.Info) {
+	refusal, ok := refusals.standing(s)
+	if !ok {
+		return
+	}
+	row.LastNudgeRefusedReason = refusal.Reason
+	if !refusal.At.IsZero() {
+		at := refusal.At.UTC()
+		row.LastNudgeRefusedAt = &at
+	}
+}
+
+// withNudgeRefusal adds a refusal token to a REASON cell.
+func withNudgeRefusal(reason, held string) string {
+	switch {
+	case held == "":
+		return reason
+	case reason == "-":
+		return held
+	default:
+		return reason + "," + held
+	}
+}
+
+// sessionViewNudgeInfo carries what sessionNudgeRefusals.standing reads.
+func sessionViewNudgeInfo(v api.SessionListView) session.Info {
+	return session.Info{
+		ID: v.ID, State: session.State(v.State), Closed: v.Closed || v.State == string(session.StateClosed),
+		CreatedAt: v.CreatedAt, LastNudgeDeliveredAt: v.LastNudgeDeliveredAt,
+	}
 }
 
 // nudgeRefusalUnknown is the refusal reason shown when the nudge delivery log

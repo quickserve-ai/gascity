@@ -1396,6 +1396,8 @@ ESCALATION
 run_archive_repack() {
     local -a repack_command=(
         git -C "$ARCHIVE_REPO"
+        -c "core.bigFileThreshold=$ARCHIVE_BIG_FILE_THRESHOLD"
+        -c "pack.window=$ARCHIVE_PACK_WINDOW"
         -c "pack.windowMemory=$GC_WINDOW_MEMORY"
         -c pack.threads=1
         repack -d -l -q --geometric=2
@@ -1458,7 +1460,7 @@ check_archive_gc_free_space() {
         fi
     fi
     echo "jsonl-export: not packing the archive object database: ${free_kb} KiB free, and repacking the ${archive_kb} KiB archive (${rest_kb} KiB without its largest pack) would leave less than GC_JSONL_GC_MIN_FREE_KB=${GC_MIN_FREE_KB} KiB; free disk space or set GC_JSONL_GC_MIN_FREE_KB=0 to disable this check" >&2
-    printf 'jsonl-export: the archive size counts loose objects at their full size, though they usually pack to a small fraction of it; to pack the archive once by hand, run: git -C %q -c pack.windowMemory=%s -c pack.threads=1 repack -d -l -q --geometric=2\n' "$ARCHIVE_REPO" "$GC_WINDOW_MEMORY" >&2
+    printf 'jsonl-export: the archive size counts loose objects at their full size, though they usually pack to a small fraction of it; to pack the archive once by hand, run: git -C %q -c core.bigFileThreshold=%s -c pack.window=%s -c pack.windowMemory=%s -c pack.threads=1 repack -d -l -q --geometric=2\n' "$ARCHIVE_REPO" "$ARCHIVE_BIG_FILE_THRESHOLD" "$ARCHIVE_PACK_WINDOW" "$GC_WINDOW_MEMORY" >&2
     return 1
 }
 
