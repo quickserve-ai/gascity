@@ -907,7 +907,7 @@ func (p *Provider) nudge(ctx context.Context, name string, content []runtime.Con
 		// A pending permission prompt does not turn idle on its own, and
 		// NudgeNow refuses it anyway: refuse it now, not after the whole wait.
 		if err := p.tm.checkNoApprovalPrompt(name); errors.Is(err, runtime.ErrPendingInteraction) {
-			return err
+			return deferLookRefusal(name, nudgeGuardStageBeforeType, err)
 		}
 		// Nor does a blocking mid-session dialog, which the nudge clears
 		// before its text anyway: clear it now, not after the whole wait.
@@ -972,7 +972,7 @@ func (p *Provider) nudgeNow(ctx context.Context, name string, content []runtime.
 			return absorbGone(ctx, err)
 		}
 		if errors.Is(err, runtime.ErrPendingInteraction) {
-			return err
+			return deferLookRefusal(name, nudgeGuardStageBeforeType, err)
 		}
 		return fmt.Errorf("checking %q for a pending permission prompt before sending text: %w", name, err)
 	}

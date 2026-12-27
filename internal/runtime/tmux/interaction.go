@@ -841,6 +841,13 @@ func (t *Tmux) checkNoApprovalPrompt(name string) error {
 	return t.checkNoApprovalPromptIn(name, name)
 }
 
+// questionDialogRefusal refuses text for session name's open question dialog,
+// naming the dialog, its request ID and how to answer it.
+func questionDialogRefusal(name string, q *parsedQuestion) error {
+	return fmt.Errorf("%w: session %q is waiting on a %w (%s, request %s); %s",
+		runtime.ErrPendingInteraction, name, errQuestionDialogOpen, q.promptText(), q.requestID(), q.answerHint(name))
+}
+
 // checkNoApprovalPromptIn is checkNoApprovalPrompt for session name's
 // already-resolved agent pane target.
 func (t *Tmux) checkNoApprovalPromptIn(name, target string) error {
@@ -849,8 +856,7 @@ func (t *Tmux) checkNoApprovalPromptIn(name, target string) error {
 		return err
 	}
 	if q := dialog.question; q != nil {
-		return fmt.Errorf("%w: session %q is waiting on a %w (%s, request %s); %s",
-			runtime.ErrPendingInteraction, name, errQuestionDialogOpen, q.promptText(), q.requestID(), q.answerHint(name))
+		return questionDialogRefusal(name, q)
 	}
 	approval := dialog.approval
 	if approval == nil {

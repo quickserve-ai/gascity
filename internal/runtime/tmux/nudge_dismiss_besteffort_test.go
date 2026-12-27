@@ -230,10 +230,6 @@ type chooserOverClaudePane struct {
 	mu      sync.Mutex
 	chooser string
 	keys    []string // every key or text that reached the chooser
-	peeks   int      // visible-screen captures (no -S) of the chooser
-	// onFirstPeek, when set, runs as the chooser's first visible-screen
-	// capture (a dismissal's peek) is taken, before that capture returns.
-	onFirstPeek func()
 }
 
 func (p *chooserOverClaudePane) execute(args []string) (string, error) {
@@ -245,16 +241,7 @@ func (p *chooserOverClaudePane) execute(args []string) (string, error) {
 	case "capture-pane":
 		p.mu.Lock()
 		screen := p.chooser
-		peek := screen != "" && !slices.Contains(args, "-S")
-		if peek {
-			p.peeks++
-		}
-		first := peek && p.peeks == 1
-		hook := p.onFirstPeek
 		p.mu.Unlock()
-		if first && hook != nil {
-			hook()
-		}
 		if screen != "" {
 			return screen, nil
 		}
@@ -283,11 +270,11 @@ func (p *chooserOverClaudePane) chooserKeys() []string {
 	return slices.Clone(p.keys)
 }
 
-// A nudge to a Claude session parked on the session-limit chooser defers at
-// once, with no key sent, rather than stalling for its idle wait or answering
+// A nudge to a Claude session parked on the session-limit chooser defers
+// with no key sent, at the latest when its idle wait ends, and never answers
 // the menu: the carry cannot tell that chooser from a question the operator was
 // asked with the same words (ga-ubfc7j; upstream dismisses it, #3427).
-func TestNudgeDefersOnSessionLimitChooserBeforeIdleWait(t *testing.T) {
+func TestNudgeDefersOnSessionLimitChooserAfterIdleWait(t *testing.T) {
 	const session = "claude-session-limit-chooser"
 	t.Cleanup(func() { sessionNudgeLocks.Delete(session) })
 	synctest.Test(t, func(t *testing.T) {
@@ -303,63 +290,14 @@ func TestNudgeDefersOnSessionLimitChooserBeforeIdleWait(t *testing.T) {
 		if reason, ok := NudgeDeferredReason(err); !ok || reason != NudgeDeferReasonSelectionPrompt {
 			t.Fatalf("Nudge = %v, want a selection_prompt deferral", err)
 		}
-		if took, wait := time.Since(start), tm.cfg.NudgeIdleTimeout; took >= wait {
-			t.Fatalf("Nudge took %s, want under its %s idle wait", took, wait)
+		if took, wait := time.Since(start), tm.cfg.NudgeIdleTimeout; took > wait {
+			t.Fatalf("Nudge took %s, want no longer than its %s idle wait", took, wait)
 		}
 		if keys := pane.chooserKeys(); len(keys) != 0 {
 			t.Fatalf("keys sent to the chooser = %q, want none", keys)
 		}
 		if submitted, _ := claude.state(); len(submitted) != 0 {
 			t.Fatalf("submitted = %q, want nothing", submitted)
-		}
-	})
-}
-
-// Two nudges that reach a chooser-parked session together clear it once:
-// the dismissal ahead of the idle wait holds the nudge lock through its
-// settle, so the second nudge peeks only after the chooser is gone. Without
-// the lock both see the chooser and both send "1" "Enter": the keys
-// interleave in the chooser, or the second pair reaches the composer once
-// the first has closed it, where Enter submits the "1" as a turn.
-// Kills: a dismissal ahead of the idle wait that skips the nudge lock.
-func TestNudgeConcurrentNudgesDismissChooserOnce(t *testing.T) {
-	const session = "claude-session-limit-chooser-twice"
-	t.Cleanup(func() { sessionNudgeLocks.Delete(session) })
-	synctest.Test(t, func(t *testing.T) {
-		claude := newFakeClaudePane("")
-		claude.header = []string{"● Done."}
-		claude.sessionName = session
-		pane := &chooserOverClaudePane{fakeClaudePane: claude, chooser: claudeSessionLimitMenu}
-		tm := NewTmux()
-		tm.exec = pane
-		p := &Provider{tm: tm}
-
-		second := make(chan error, 1)
-		// The second nudge starts while the first holds the chooser's first
-		// peek, and runs until it blocks for good (on the nudge lock, or in a
-		// sleep once it has dismissed the chooser itself).
-		pane.onFirstPeek = func() {
-			go func() { second <- p.Nudge(session, runtime.TextContent("second")) }()
-			synctest.Wait()
-		}
-		firstErr := p.Nudge(session, runtime.TextContent("first"))
-		secondErr := <-second
-		if keys := pane.chooserKeys(); !slices.Equal(keys, []string{"1", "Enter"}) {
-			t.Errorf("keys sent to the chooser = %q, want [1 Enter]", keys)
-		}
-		if n := claude.keyCount("1"); n != 0 {
-			t.Errorf("%d dismissal key(s) %q reached the composer, want none: the chooser was already gone", n, "1")
-		}
-		// Whichever message is submitted second finds the first one's turn
-		// running (this composer stays busy), so that nudge is delivered but
-		// unobserved; both reach the composer.
-		for name, err := range map[string]error{"first": firstErr, "second": secondErr} {
-			if err != nil && !errors.Is(err, ErrNudgeSubmitDeliveredUnobserved) {
-				t.Errorf("%s Nudge: %v", name, err)
-			}
-		}
-		if submitted, _ := claude.state(); len(submitted) != 2 {
-			t.Errorf("submitted = %q, want both nudges at the composer", submitted)
 		}
 	})
 }

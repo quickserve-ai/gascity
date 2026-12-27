@@ -95,7 +95,8 @@ type NudgeDeferredError struct {
 	Reason  string
 	Stage   string
 	// Err is the capture error when Reason is NudgeDeferReasonCaptureFailed,
-	// or the look's refusal when a look found the prompt (deferLookRefusal).
+	// or the refusal naming the prompt that is open (deferLookRefusal,
+	// questionDialogRefusal).
 	Err error
 }
 
@@ -1005,7 +1006,13 @@ func (t *Tmux) humanPromptGuardOwning(session, target, stage string, checkDraft 
 		}
 	}
 	if reason != "" {
-		return &NudgeDeferredError{Session: session, Reason: reason, Stage: stage}
+		deferred := &NudgeDeferredError{Session: session, Reason: reason, Stage: stage}
+		if reason == NudgeDeferReasonQuestionDialog {
+			if q := parseQuestionDialog(lines); q != nil {
+				deferred.Err = questionDialogRefusal(session, q)
+			}
+		}
+		return deferred
 	}
 	return nil
 }

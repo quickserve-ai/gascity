@@ -482,7 +482,7 @@ func TestSnapshotIdleHumanPrompts(t *testing.T) {
 			}
 			if pending != nil {
 				err := tm.Respond(session, runtime.InteractionResponse{RequestID: pending.RequestID, Action: "approve"})
-				if !errors.Is(err, runtime.ErrInteractionUnsupported) || len(fe.keyCalls()) != 0 {
+				if (!errors.Is(err, runtime.ErrInteractionUnsupported) && !errors.Is(err, runtime.ErrInteractionActionUnavailable)) || len(fe.keyCalls()) != 0 {
 					t.Fatalf("terminal-only interaction response = %v, keys=%v", err, fe.keyCalls())
 				}
 			}

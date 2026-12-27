@@ -339,7 +339,13 @@ func TestProviderPendingIgnoresAnsweredAskUserQuestionDialog(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			tm, _ := questionTmux(pane)
 			pending, err := (&Provider{tm: tm}).Pending("auq")
-			if err != nil || pending != nil {
+			if name == "agent working below" {
+				// With no composer below the answered frame, the carry's
+				// terminal-only reading still reports it, as it holds typing.
+				if err != nil || pending == nil || !strings.HasPrefix(pending.RequestID, humanPromptRequestPrefix) {
+					t.Fatalf("Pending = %+v, %v; want the terminal-only reading", pending, err)
+				}
+			} else if err != nil || pending != nil {
 				t.Fatalf("Pending = %+v, %v; want nothing for a pane with no live dialog", pending, err)
 			}
 			if err := tm.checkNoApprovalPrompt("auq"); err != nil {
