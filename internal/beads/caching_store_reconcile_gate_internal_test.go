@@ -186,7 +186,10 @@ func TestRequestReconcileSurvivesARunThatDiscardsItsMerge(t *testing.T) {
 	cs.RequestReconcile()
 	done := make(chan struct{})
 	go func() {
-		cs.reconcileIfDue(time.Now())
+		// The carry skips a reconcile while a full prime is in flight, leaving
+		// the request pending, until the prime outlives the skip bound
+		// (fullPrimeInFlight, pl-nzyv): only then can the two overlap.
+		cs.reconcileIfDue(time.Now().Add(cacheFullPrimeSkipBound + time.Second))
 		close(done)
 	}()
 	<-reconcileListed
