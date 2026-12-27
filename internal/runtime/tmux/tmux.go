@@ -22,6 +22,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/gastownhall/gascity/internal/execenv"
 	"github.com/gastownhall/gascity/internal/processenv"
 	"github.com/gastownhall/gascity/internal/runtime"
 	"github.com/gastownhall/gascity/internal/runtime/proctable"
@@ -738,7 +739,7 @@ func (t *Tmux) runCtxRaw(ctx context.Context, args ...string) (string, error) {
 	allArgs = append(allArgs, t.socketArgs()...)
 	allArgs = append(allArgs, args...)
 	if ee, ok := t.exec.(envExecutor); ok && t.cfg.SocketName != "" && tmuxArgsCanStartServer(args) {
-		return ee.executeCtxEnv(ctx, allArgs, scrubSecretEnviron(os.Environ()))
+		return ee.executeCtxEnv(ctx, allArgs, scrubSecretEnviron(execenv.Environ()))
 	}
 	return t.exec.executeCtx(ctx, allArgs)
 }
