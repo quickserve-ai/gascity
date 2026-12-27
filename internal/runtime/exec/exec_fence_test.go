@@ -161,6 +161,8 @@ func TestExecDismissKnownDialogsFencesItsKeys(t *testing.T) {
 // own: the call is one fenced operation, so the fence is read once, every
 // key goes through that read's guard, and a respawn after the first key
 // reached the pane is a miss marked partial.
+// The dialog is the bypass-permissions warning, which takes two keys (Down,
+// Enter); the carry answers Claude's resume menu with a single one (ga-y0sarb).
 func TestExecDismissKnownDialogsIsOneFencedOperation(t *testing.T) {
 	other := runtime.InputFence{Generation: 3, Epoch: 3, Token: "next"}
 	dir := t.TempDir()
@@ -177,7 +179,7 @@ case "$1" in
         echo x >> `+guards+`
         if [ "$(wc -l < `+guards+`)" -gt 1 ]; then echo 'gc-fence-miss:`+ownRead(other)+`'; fi ;;
       *display-message*) echo '`+ownRead(execFence)+`' ;;
-      *capture-pane*) printf '%s\n' 'Resume from summary' 'Resume full session as-is' 'Enter to confirm' ;;
+      *capture-pane*) printf '%s\n' 'WARNING: Claude Code running in Bypass Permissions mode' '1. No, exit' '2. Yes, I accept' ;;
     esac
     ;;
   *) exit 2 ;;
