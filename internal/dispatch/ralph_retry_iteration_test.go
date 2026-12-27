@@ -253,7 +253,7 @@ func TestRalphRetryPathsPreserveAwaitType(t *testing.T) {
 	})
 	attemptSet := map[string]beads.Bead{subject.ID: subject, member.ID: member}
 
-	mapping, err := appendRalphRetryLegacy(store, subject.ID, subject, check, attemptSet,
+	mapping, err := appendRalphRetryLegacy(beadstest.Graph(store), subject.ID, subject, check, attemptSet,
 		1, 2, "review-loop.iteration.1", "review-loop.iteration.2", nil)
 	if err != nil {
 		t.Fatalf("appendRalphRetryLegacy: %v", err)

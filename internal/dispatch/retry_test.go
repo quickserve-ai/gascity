@@ -2443,7 +2443,7 @@ func TestProcessRetryEvalHardFailsUnknownFailureClass(t *testing.T) {
 	mustDepAdd(t, store, logical.ID, eval1.ID, "blocks")
 	mustDepAdd(t, store, eval1.ID, run1.ID, "blocks")
 
-	result, err := ProcessControl(store, eval1, ProcessOptions{})
+	result, err := ProcessControl(beadstest.Graph(store), eval1, ProcessOptions{Work: beadstest.Work(store)})
 	if err != nil {
 		t.Fatalf("ProcessControl(retry-eval unknown class): %v", err)
 	}

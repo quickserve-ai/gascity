@@ -6629,7 +6629,7 @@ func TestDoSlingRigDefaultMergeStrategy(t *testing.T) {
 	a := config.Agent{Name: "polecat", Dir: "qcore", MaxActiveSessions: intPtr(1)}
 
 	deps := testDeps(cfg, sp, runner.run)
-	deps.Store = seededStore("qc-42")
+	deps.Store = beadstest.Work(seededStore("qc-42"))
 	if _, err := DoSling(testOpts(a, "qc-42"), deps, nil); err != nil {
 		t.Fatalf("DoSling error: %v", err)
 	}
@@ -6652,7 +6652,7 @@ func TestDoSlingExplicitMergeOverridesRigDefault(t *testing.T) {
 	a := config.Agent{Name: "polecat", Dir: "qcore", MaxActiveSessions: intPtr(1)}
 
 	deps := testDeps(cfg, sp, runner.run)
-	deps.Store = seededStore("qc-42")
+	deps.Store = beadstest.Work(seededStore("qc-42"))
 	opts := testOpts(a, "qc-42")
 	opts.Merge = "direct"
 	if _, err := DoSling(opts, deps, nil); err != nil {
@@ -6677,7 +6677,7 @@ func TestDoSlingNoMergeStrategyWithoutRigDefault(t *testing.T) {
 	a := config.Agent{Name: "polecat", Dir: "qcore", MaxActiveSessions: intPtr(1)}
 
 	deps := testDeps(cfg, sp, runner.run)
-	deps.Store = seededStore("qc-42")
+	deps.Store = beadstest.Work(seededStore("qc-42"))
 	if _, err := DoSling(testOpts(a, "qc-42"), deps, nil); err != nil {
 		t.Fatalf("DoSling error: %v", err)
 	}

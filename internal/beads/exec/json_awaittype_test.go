@@ -26,7 +26,11 @@ func TestExecProtocolCarriesAwaitType(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"id":"gc-1","title":"gate","type":"gate","await_type":"timer"}`), &w); err != nil {
 		t.Fatalf("unmarshal beadWire: %v", err)
 	}
-	if got := w.toBead().AwaitType; got != beads.AwaitTimer {
+	b, err := w.toBead()
+	if err != nil {
+		t.Fatalf("toBead: %v", err)
+	}
+	if got := b.AwaitType; got != beads.AwaitTimer {
 		t.Fatalf("toBead AwaitType = %q, want %q", got, beads.AwaitTimer)
 	}
 }
