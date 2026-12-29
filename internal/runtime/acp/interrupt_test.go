@@ -25,7 +25,7 @@ import (
 // held prompts canceled) or exit (status 130).
 func fakeACPInterruptCommand() string {
 	return `exec python3 -u -c '
-import sys, json, os, signal, threading
+import sys, json, os, select, signal, threading
 # Reentrant: Python runs on_sig on the main thread, which may hold lock.
 lock = threading.RLock()
 held = []
@@ -58,8 +58,38 @@ def on_sig(signum, frame):
     if on_sigint == "cancel":
         cancel_held()
 
+# A signal that lands after the last bytecode of the loop and before read(2)
+# blocks is not handled until read returns, which here is never: the test waits
+# for the signal to end the turn and sends nothing more. The wakeup pipe ends
+# the wait whenever a signal is pending; signals that arrive together may still
+# be handled as one.
+wake_r, wake_w = os.pipe()
+os.set_blocking(wake_r, False)
+os.set_blocking(wake_w, False)
+signal.set_wakeup_fd(wake_w)
 signal.signal(signal.SIGINT, on_sig)
-for line in sys.stdin:
+
+def text_of(raw):
+    return raw.decode(sys.stdin.encoding, sys.stdin.errors)
+
+def lines():
+    buf = b""
+    while True:
+        ready = select.select([0, wake_r], [], [])[0]
+        if wake_r in ready:
+            os.read(wake_r, 512)
+        if 0 in ready:
+            chunk = os.read(0, 65536)
+            if not chunk:
+                if buf:
+                    yield text_of(buf)
+                return
+            buf += chunk
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                yield text_of(line)
+
+for line in lines():
     line = line.strip()
     if not line:
         continue

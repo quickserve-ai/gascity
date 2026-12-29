@@ -24,6 +24,7 @@ type dynamicCityResolver struct {
 	cities  map[string]*fakeState
 	changed chan struct{}
 	notify  bool
+	listed  chan struct{} // when set, closed at the next ListCities
 }
 
 func newDynamicCityResolver(cities map[string]*fakeState) *dynamicCityResolver {
@@ -33,6 +34,10 @@ func newDynamicCityResolver(cities map[string]*fakeState) *dynamicCityResolver {
 func (r *dynamicCityResolver) ListCities() []CityInfo {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.listed != nil {
+		close(r.listed)
+		r.listed = nil
+	}
 	out := make([]CityInfo, 0, len(r.cities))
 	for name, s := range r.cities {
 		out = append(out, CityInfo{Name: name, Path: s.CityPath(), Running: true})
@@ -75,6 +80,29 @@ func (r *dynamicCityResolver) update(mutate func(map[string]*fakeState)) {
 	}
 }
 
+// waitSyncDone returns once prov's city is attached to the stream and the
+// membership sync that attached it has finished, including recording the city
+// in the composite cursor. prov.watched alone is too early: it closes inside
+// Watch, before the sync has recorded anything, and an attach that then
+// overruns the provider timeout is dropped.
+//
+// prov.reading closes only once the city's fan-in goroutine runs, which an
+// abandoned attach never starts, so that attach fails the test here. The
+// stream runs one sync at a time and each begins by listing the cities, so the
+// first listing after that belongs to a later sync, which starts only when the
+// attaching one is done. The change signal sent here, with the city set
+// unchanged, asks for that later sync.
+func (r *dynamicCityResolver) waitSyncDone(t *testing.T, prov *watchSignalProvider, what string) {
+	t.Helper()
+	waitSignal(t, prov.reading, what)
+	listed := make(chan struct{})
+	r.mu.Lock()
+	r.listed = listed
+	r.mu.Unlock()
+	r.update(func(map[string]*fakeState) {})
+	waitSignal(t, listed, what+": the sync after it")
+}
+
 // pollingOnlyResolver hides CityChanges so the stream must fall back to its
 // periodic resync.
 type pollingOnlyResolver struct{ r *dynamicCityResolver }
@@ -89,11 +117,13 @@ type watchSignalProvider struct {
 	*events.Fake
 	watched chan struct{} // closed on the first Watch
 	closed  chan struct{} // closed when the first watcher is closed
+	reading chan struct{} // closed when any watcher is first read
 	once    sync.Once
+	read    sync.Once
 }
 
 func newWatchSignalProvider() *watchSignalProvider {
-	return &watchSignalProvider{Fake: events.NewFake(), watched: make(chan struct{}), closed: make(chan struct{})}
+	return &watchSignalProvider{Fake: events.NewFake(), watched: make(chan struct{}), closed: make(chan struct{}), reading: make(chan struct{})}
 }
 
 func (p *watchSignalProvider) Watch(ctx context.Context, afterSeq uint64) (events.Watcher, error) {
@@ -101,6 +131,7 @@ func (p *watchSignalProvider) Watch(ctx context.Context, afterSeq uint64) (event
 	if err != nil {
 		return nil, err
 	}
+	inner = &readSignalWatcher{Watcher: inner, prov: p}
 	first := false
 	p.once.Do(func() { first = true })
 	if !first {
@@ -108,6 +139,17 @@ func (p *watchSignalProvider) Watch(ctx context.Context, afterSeq uint64) (event
 	}
 	defer close(p.watched)
 	return &closeSignalWatcher{Watcher: inner, closed: p.closed}, nil
+}
+
+// readSignalWatcher reports the first Next on any of its provider's watchers.
+type readSignalWatcher struct {
+	events.Watcher
+	prov *watchSignalProvider
+}
+
+func (w *readSignalWatcher) Next() (events.Event, error) {
+	w.prov.read.Do(func() { close(w.prov.reading) })
+	return w.Watcher.Next()
 }
 
 type closeSignalWatcher struct {
@@ -332,7 +374,7 @@ func TestSupervisorGlobalEventStreamAttachesCityStartedMidStream(t *testing.T) {
 	betaProv.Record(events.Event{Type: events.SessionWoke, Actor: "tester", Subject: "beta-old-1"})
 	betaProv.Record(events.Event{Type: events.SessionWoke, Actor: "tester", Subject: "beta-old-2"})
 	resolver.addCity(newNamedFakeState(t, "beta", betaProv))
-	waitSignal(t, betaProv.watched, "the stream to attach city beta")
+	resolver.waitSyncDone(t, betaProv, "the stream to attach city beta")
 
 	alpha.eventProv.Record(events.Event{Type: events.SessionWoke, Actor: "tester", Subject: "alpha-1"})
 	frame, data := stream.nextTaggedEvent(t)
