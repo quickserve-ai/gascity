@@ -33,7 +33,7 @@ jobs:
           T=//test/acceptance:beads_adopt_loopback_direct_external_test
           env_of() { tr '\0' '\n' < /proc/$1/environ 2>/dev/null | sed -n 's/^GC_HOME=//p' | head -1; }
           line_of() { tr '\0' ' ' < /proc/$1/cmdline 2>/dev/null; }
-          ( while sleep 10; do for p in $(pgrep -x gc); do
+          ( set +e +o pipefail; n=0; while sleep 10; do n=$((n+1)); [ $((n%30)) = 0 ] && echo "WATCH-ALIVE $n"; for p in $(pgrep -x gc); do
               a=$(ps -o etimes= -p "$p" | tr -d ' '); c=$(line_of "$p")
               case "$c" in *supervisor*) continue ;; *" stop "*|*" start "*) ;; *) continue ;; esac
               [ "${a:-0}" -gt 200 ] || continue
@@ -44,4 +44,4 @@ jobs:
               find "$h" "$(dirname "$h")" -maxdepth 4 -name '*.log' 2>/dev/null | sort -u | while read -r f; do echo "WATCH-LOG $f"; tail -n 1500 "$f"; done
             done; done ) & w=$!
           rc=0; bazel test --config=ci --config=acceptance --norun_validations --test_arg=-test.v --runs_per_test=6 --local_test_jobs=3 --test_output=all "$T" || rc=$?
-          kill "$w"; exit "$rc"
+          kill "$w" || echo "WATCH-DIED"; exit "$rc"
