@@ -395,7 +395,7 @@ var messageVerifyBackoff = []time.Duration{
 var messageVerifyBudget = 10 * time.Second
 
 func (p *Provider) verifyMessageBeadPersisted(id string) error {
-	if verifyDisabled() || p.store.Store == nil {
+	if verifyDisabled() || p.store == (beads.MailStore{}) {
 		return nil
 	}
 	if strings.TrimSpace(id) == "" {
@@ -409,7 +409,7 @@ func (p *Provider) verifyMessageBeadPersisted(id string) error {
 	// unverified create (see CachingStore.createWith) — which would let the
 	// cache confirm a write that never reached storage. HandlesFor is identity
 	// for a plain store, so this costs nothing on the CLI path.
-	reader := beads.HandlesFor(p.store.Store).Live
+	reader := beads.LiveFor(p.store)
 	started := time.Now()
 	var lastErr error
 	for attempt := 0; attempt <= len(messageVerifyBackoff); attempt++ {

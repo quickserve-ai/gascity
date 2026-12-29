@@ -457,6 +457,7 @@ jobs:
                 ;;
             esac
           fi
+          lanes="$unit,$unitgc"  # TRIAL ONLY
           echo "lanes=[$lanes]" >> "$GITHUB_OUTPUT"
 
       - name: Resolve the base branch commit (fresh-merge)
@@ -760,7 +761,7 @@ jobs:
       # Since ga-ltp626 the fork runs //cmd/gc/... in its own unit-gc lane,
       # and both guards follow those targets there.
       - name: Fork runner swap for the unit-gc lane
-        if: github.repository != 'gastownhall/gascity' && matrix.lane == 'unit-gc' && github.run_id != ''
+        if: github.repository != 'gastownhall/gascity' && startsWith(matrix.lane, 'unit') && github.run_id != ''
         run: |
           sudo fallocate -l 16G /swapfile-bazel
           sudo chmod 600 /swapfile-bazel
@@ -803,7 +804,7 @@ jobs:
           # 64 parallel lookups (--jobs, .bazelrc) are untouched, and no cache
           # key changes. Since ga-ltp626 the cap is on unit-gc, which holds
           # //cmd/gc/...; the fork's unit lane no longer builds gc_test.
-          if [ "$FORK_RUNNER" = true ] && [ "$LANE" = unit-gc ]; then
+          if [ "$FORK_RUNNER" = true ] && [[ "$LANE" == unit* ]]; then
             opts+=(--local_resources=cpu=2)
           fi
           # Fork carry (ga-j63b79): several shards of the full integration

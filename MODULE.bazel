@@ -220,7 +220,10 @@ use_repo(go_sdk, "go_sdk")
 # configured linters) run beside every first-party Go compile, so lint and
 # vet findings fail `bazel build`/`bazel test` wherever they execute (RBE
 # included). External repos only feed analyzer facts; they are not validated.
-# TRIAL ONLY: no nogo; it killed the unit runner. Lint is judged elsewhere.
+go_sdk.nogo(
+    includes = ["//:__subpackages__"],
+    nogo = "//tools/nogo",
+)
 
 # gazelle compiles fetch_repo and gazelle, which every go_deps repository
 # runs, with `go build` in a repository rule before any go_deps fetch can
