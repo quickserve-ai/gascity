@@ -18,6 +18,7 @@
 package acceptance_test
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
