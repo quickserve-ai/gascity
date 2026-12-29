@@ -135,7 +135,10 @@ func (h *RuntimeHandle) StartResolvedWithWitness(ctx context.Context, by session
 	}
 	defer release()
 	witness = sessionpkg.StartRuntimeWitnessProviderStart
-	err = h.provider.Start(ctx, h.sessionName, startCfg)
+	err = func() error {
+		defer sessionpkg.BracketProviderStart(h.provider)() // the session-start fence (session/start_fence.go)
+		return h.provider.Start(ctx, h.sessionName, startCfg)
+	}()
 	// A runtime-only handle has no session row to queue a startup nudge
 	// for: one the runtime handed back (its program held it behind a
 	// dialog, under program_status "on", or an exec pack's un-welded

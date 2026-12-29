@@ -1377,6 +1377,18 @@ func TestExecutePlannedStartsCancellationBeforeLaunchCleansPreparedStarts(t *tes
 			env := newReconcilerTestEnv(t)
 			candidate, bead, tp := identityPlannerCandidate(t, env, "active")
 			sibling, siblingTP := identityPlannerSiblingCandidate(t, env, "session-b")
+			// The cancellation below fires in the task work-dir resolver, which a
+			// configured named session's start never consults: the carry launches
+			// it in its own work dir (ga-5iu30d). Both rows drop that flag and
+			// keep their named identity, which is what the breaker counts by.
+			for _, c := range []*startCandidate{&candidate, &sibling} {
+				row := mustGetBead(t, env.store, c.info.ID)
+				env.setSessionMetadata(&row, map[string]string{namedSessionMetadataKey: ""})
+				c.info = env.sessionInfo(c.info.ID)
+				if c.info.ConfiguredNamedSession || namedSessionIdentityInfo(c.info) == "" {
+					t.Fatalf("fixture %s: configured named = %t, identity = %q; want no flag and an identity", c.name(), c.info.ConfiguredNamedSession, namedSessionIdentityInfo(c.info))
+				}
+			}
 			candidates := []startCandidate{candidate, sibling}
 			byName := map[string]struct {
 				candidate startCandidate

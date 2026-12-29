@@ -233,6 +233,8 @@ func fillAllFields(t *testing.T, v any) {
 			f.SetString("x-" + tag)
 		case f.Kind() == reflect.Bool:
 			f.SetBool(true)
+		case f.Kind() == reflect.Int:
+			f.SetInt(3)
 		case f.Type() == reflect.TypeOf((*bool)(nil)):
 			yes := true
 			f.Set(reflect.ValueOf(&yes))

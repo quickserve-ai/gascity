@@ -567,10 +567,12 @@ func TestRetireRemovedNamedSessionAlertsOnKeptClaims(t *testing.T) {
 	}
 }
 
-// Retiring a removed named session releases the claims addressed to its
-// identity and runtime name that a lane serves, and keeps and alerts on the
-// identity's claim no lane serves: the retirement passes no preserve list,
-// so the stable addresses are its to release.
+// Retiring a removed named session acts on the claims addressed to its
+// identity and runtime name: the retirement passes no preserve list. Upstream
+// releases the ones a lane serves; the carry keeps them assigned and proposes
+// their release, since session teardown never unassigns a named agent's work,
+// a removed agent's included (Cherub's Q12 ruling, ga-9n8hjv, in CARRY.md).
+// Only the identity's claim no lane serves is alerted on.
 func TestRetireRemovedConfiguredNamedSessionReleasesIdentityAssignedWork(t *testing.T) {
 	store := beads.NewMemStore()
 	now := time.Date(2026, 10, 10, 12, 0, 0, 0, time.UTC)
@@ -595,8 +597,9 @@ func TestRetireRemovedConfiguredNamedSessionReleasesIdentityAssignedWork(t *test
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.Assignee != "" || got.Status != "open" || got.Metadata[beadmeta.RoutedToMetadataKey] != "worker" {
-			t.Errorf("served claim for %q = (assignee %q, status %q, route %q), want released to (\"\", open, worker)", w.Assignee, got.Assignee, got.Status, got.Metadata[beadmeta.RoutedToMetadataKey])
+		assertProposedNotReleased(t, got, w.Assignee, w.Status, releaseAuditPaths[releaseRetired], "served claim for "+w.Assignee)
+		if got.Metadata[beadmeta.RoutedToMetadataKey] != "worker" {
+			t.Errorf("served claim for %q route = %q, want worker kept", w.Assignee, got.Metadata[beadmeta.RoutedToMetadataKey])
 		}
 	}
 	kept, err := store.Get(unserved.ID)

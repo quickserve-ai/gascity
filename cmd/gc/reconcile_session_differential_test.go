@@ -254,7 +254,9 @@ var parityFindings = map[string]parityEntry{
 	// Each stays a finding until v2 ports it or its owner rules it away.
 	"carry-drain-ack-teardown": {
 		"carry row ga-x99xh0 (legacy only; replay OWNER NOTE at stop 427)", "a pool seat whose drain-ack stop finalizes holding claimable or in_progress work is torn down: legacy releases the work (unassigned, reopened, its route kept), closes the seat as drained and the freed demand creates a fresh seat; v2's finalize (D5) sleeps the seat with its work and resumes it, keeping open claims as continuation preassignments",
-		append([]string{"status", "close_reason", "closed_at", "slept_at", "sleep_reason", "currently_processing_bead_id", "assignee"}, parityStartKeys...),
+		// usage_close_pending and usage_closed_at are the usage close marker
+		// every close stamps beside closed_at (upstream #6672, #8485).
+		append([]string{"status", "close_reason", "closed_at", "usage_close_pending", "usage_closed_at", "slept_at", "sleep_reason", "currently_processing_bead_id", "assignee"}, parityStartKeys...),
 	},
 	"carry-drift-handoff-mail": {"carry row hq-wi4ka (legacy only)", "legacy mails a seat a handoff before a config-drift drain or in-place drift restart takes its context; v2's A14 sends none. In a store that also holds mail, the message takes the next bead ID, so a replacement seat legacy creates afterwards is numbered one higher", nil},
 }

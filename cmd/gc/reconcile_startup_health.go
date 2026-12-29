@@ -35,6 +35,16 @@ func (r startupHealthRecord) clear(key string) error {
 // backoff and emits the once-per-episode startup-health alert to rec and
 // stderr on crossing the threshold (sr-xf2xj). A read error accrues nothing.
 func (r startupHealthRecord) fail(key, template string, err error, now time.Time, rec events.Recorder, stderr io.Writer) error {
+	return r.accrue(key, template, err, now, rec, stderr, startupBackoffUntil)
+}
+
+// failExistingRow is fail for a session that already has its row, which the
+// quarantine alone paces, as legacy's commitStartFailure does (ga-plp2mk).
+func (r startupHealthRecord) failExistingRow(key, template string, err error, now time.Time, rec events.Recorder, stderr io.Writer) error {
+	return r.accrue(key, template, err, now, rec, stderr, noStartupBackoff)
+}
+
+func (r startupHealthRecord) accrue(key, template string, err error, now time.Time, rec events.Recorder, stderr io.Writer, pace func(int, time.Time) time.Time) error {
 	front := sessionFrontDoor(r.store)
 	prior, loadErr := front.LoadStartupHealthEpisode(key)
 	if loadErr != nil {
@@ -46,7 +56,7 @@ func (r startupHealthRecord) fail(key, template string, err error, now time.Time
 		kind = session.FailureKindTimeout
 	}
 	episode := session.RecordStartupFailure(prior, kind, err.Error(), now, defaultMaxWakeAttempts, defaultQuarantineDuration)
-	episode.BackoffUntil = startupBackoffUntil(episode.ConsecutiveCount, now)
+	episode.BackoffUntil = pace(episode.ConsecutiveCount, now)
 	if stderr == nil {
 		stderr = io.Discard
 	}

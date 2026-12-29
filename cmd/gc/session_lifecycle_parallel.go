@@ -3935,7 +3935,7 @@ func commitStartResultTraced(
 		// crash-loop accounting: a provider Start that failed still delays the
 		// next one. A collision with an existing session is not a start failure.
 		if result.unattributedErr != nil && result.providerStartCalled && !errors.Is(result.unattributedErr, runtime.ErrSessionExists) {
-			recordStartupHealthFailure(info, name, tp.TemplateName, result.unattributedErr, sessFront, clk, rec, stderr)
+			recordStartupHealthFailure(info, name, tp.TemplateName, result.unattributedErr, sessFront, clk, rec, stderr, startupBackoffUntil)
 		}
 		logLifecycleOutcome(stderr, "start", wave, name, tp.TemplateName, string(result.outcome), result.started, result.finished, result.unattributedErr, result.phases)
 		return startCommitFailed
@@ -4424,7 +4424,7 @@ func commitStartFailure(result startResult, sessFront *sessionpkg.Store, clk clo
 				"error": formatLifecycleError(result.err),
 			})
 		}
-		recordStartupHealthFailure(info, name, tp.TemplateName, result.err, sessFront, clk, rec, stderr)
+		recordStartupHealthFailure(info, name, tp.TemplateName, result.err, sessFront, clk, rec, stderr, startupBackoffUntil)
 		if !result.prepared.candidate.configured || result.diedDuringStartup {
 			// A configured named session (declared via [[named_session]]) must
 			// survive a single transient start failure mid pending-create (e.g.
@@ -4484,9 +4484,10 @@ func commitStartFailure(result startResult, sessFront *sessionpkg.Store, clk clo
 	// startup-health episode keeps both the error and the count until a start
 	// succeeds, so it records an existing row's failed start too (ga-plp2mk).
 	// The count goes on the row at once, so the session list names the failed
-	// starts instead of a bare quarantine.
+	// starts instead of a bare quarantine. It stamps no per-failure backoff
+	// (noStartupBackoff): the quarantine alone paces an existing row.
 	if startFailureCounts(result.err) {
-		if episode, ok := recordStartupHealthFailure(info, name, tp.TemplateName, result.err, sessFront, clk, rec, stderr); ok {
+		if episode, ok := recordStartupHealthFailure(info, name, tp.TemplateName, result.err, sessFront, clk, rec, stderr, noStartupBackoff); ok {
 			if err := mirrorStartupHealthEpisodeMetadata(sessFront, info.ID, episode); err != nil {
 				fmt.Fprintf(stderr, "session reconciler: mirroring startup-health episode for %s: %v\n", name, err) //nolint:errcheck
 			}
@@ -4504,10 +4505,11 @@ func commitStartFailure(result startResult, sessFront *sessionpkg.Store, clk clo
 
 // recordStartupHealthFailure accrues one failed start on the session's
 // startup-health episode, which quarantines the name once it reaches
-// defaultMaxWakeAttempts, stamps the per-failure retry backoff, and emits the
+// defaultMaxWakeAttempts, stamps the per-failure retry backoff pace gives
+// (startupBackoffUntil, or noStartupBackoff for an existing row), and emits the
 // once-per-episode startup-health alert on crossing the threshold. It returns
 // the saved episode, or false when it could not be read or saved.
-func recordStartupHealthFailure(info sessionpkg.Info, name, template string, err error, sessFront *sessionpkg.Store, clk clock.Clock, rec events.Recorder, stderr io.Writer) (sessionpkg.StartupHealthEpisode, bool) {
+func recordStartupHealthFailure(info sessionpkg.Info, name, template string, err error, sessFront *sessionpkg.Store, clk clock.Clock, rec events.Recorder, stderr io.Writer, pace func(int, time.Time) time.Time) (sessionpkg.StartupHealthEpisode, bool) {
 	episodeKey := startupHealthEpisodeKey(info, name)
 	prior, loadErr := sessFront.LoadStartupHealthEpisode(episodeKey)
 	if loadErr != nil {
@@ -4521,10 +4523,11 @@ func recordStartupHealthFailure(info sessionpkg.Info, name, template string, err
 	}
 	episode := sessionpkg.RecordStartupFailure(prior, kind, err.Error(), clk.Now(), defaultMaxWakeAttempts, defaultQuarantineDuration)
 	// Stamp the retry backoff (caller-owned policy, see
-	// RecordStartupFailure's contract). Below the quarantine threshold
-	// this is the ONLY thing bounding the retry cadence, and it is
-	// what turns an indefinite ~65s respawn loop into a capped one.
-	episode.BackoffUntil = startupBackoffUntil(episode.ConsecutiveCount, clk.Now())
+	// RecordStartupFailure's contract). For a failed create below the
+	// quarantine threshold this is the ONLY thing bounding the retry
+	// cadence, and it is what turns an indefinite ~65s respawn loop into
+	// a capped one.
+	episode.BackoffUntil = pace(episode.ConsecutiveCount, clk.Now())
 	// Escalate exactly once per episode. RecordStartupFailure raises
 	// the disposition to pending on crossing the threshold and never
 	// regresses it from sent, so this fires on the threshold failure

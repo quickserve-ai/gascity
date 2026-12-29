@@ -1832,8 +1832,30 @@ func nudgeTargetPendingInteraction(target nudgeTarget, sessStore beads.Store, sp
 // that fails, or a runtime without interactions, reads as none: the
 // delivery looks again before it types.
 func nudgeHandleAwaitsInteraction(handle worker.Handle) bool {
+	return nudgeHandlePendingInteraction(handle) != nil
+}
+
+// nudgeHandlePendingInteraction is the interaction
+// nudgeHandleAwaitsInteraction reports, nil when there is none.
+func nudgeHandlePendingInteraction(handle worker.Handle) *worker.PendingInteraction {
 	pending, err := handle.Pending(context.Background())
-	return err == nil && pending != nil
+	if err != nil {
+		return nil
+	}
+	return pending
+}
+
+// heldBehindInteraction is the held notice for a seat whose open prompt was
+// seen by a look, with nothing typed.
+func heldBehindInteraction(seat string, pending *worker.PendingInteraction) *mailNotifyHeldError {
+	reason := tmux.NudgeDeferReasonApprovalPrompt
+	switch {
+	case isQuestionInteraction(pending):
+		reason = tmux.NudgeDeferReasonQuestionDialog
+	case pending.Kind == "human-input":
+		reason = tmux.NudgeDeferReasonSelectionPrompt // a person's prompt of a kind the seat does not name
+	}
+	return &mailNotifyHeldError{Seat: seat, Reason: reason}
 }
 
 func describeWorkerPendingInteraction(pending *worker.PendingInteraction) string {
@@ -2607,7 +2629,15 @@ func deliverSessionNotification(target nudgeTarget, store beads.Store, sp runtim
 	var held *mailNotifyHeldError
 	if obs.Running {
 		handle, err := workerHandleForNudgeTarget(target, sessStore, sp)
-		if err == nil && !nudgeHandleAwaitsInteraction(handle) {
+		var pending *worker.PendingInteraction
+		if err == nil {
+			// An open prompt queues the notice at once, with no wait for idle
+			// and nothing typed, and the sender is told it is held (ga-8xlls0).
+			if pending = nudgeHandlePendingInteraction(handle); pending != nil {
+				held = heldBehindInteraction(target.agentKey(), pending)
+			}
+		}
+		if err == nil && pending == nil {
 			result, nudgeErr := handle.Nudge(context.Background(), sessionActor(session.ActorAgent, target.cityPath), worker.NudgeRequest{
 				Text:     msg,
 				Delivery: worker.NudgeDeliveryWaitIdle,
@@ -2646,15 +2676,12 @@ func deliverSessionNotification(target nudgeTarget, store beads.Store, sp runtim
 					MaybeTyped: !errors.Is(nudgeErr, runtime.ErrNudgeRefusedPendingInteraction),
 				}
 			} else if !errors.Is(nudgeErr, tmux.ErrNudgeSubmitUnconfirmed) {
-				// The idle wait times out behind a menu or dialog without
-				// naming it. Not asked after an unconfirmed submit: that wake
-				// may have landed, and a menu up now cannot say it did not.
-				if pending, perr := handle.Pending(context.Background()); perr == nil && pending != nil {
-					reason := tmux.NudgeDeferReasonApprovalPrompt
-					if pending.Kind == "human-input" {
-						reason = tmux.NudgeDeferReasonSelectionPrompt // a person's prompt of a kind the seat does not name
-					}
-					held = &mailNotifyHeldError{Seat: target.agentKey(), Reason: reason}
+				// The idle wait times out behind a menu or dialog that opened
+				// during it without naming it. Not asked after an unconfirmed
+				// submit: that wake may have landed, and a menu up now cannot
+				// say it did not.
+				if opened := nudgeHandlePendingInteraction(handle); opened != nil {
+					held = heldBehindInteraction(target.agentKey(), opened)
 				}
 			}
 		}
