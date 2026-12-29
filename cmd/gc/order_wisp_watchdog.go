@@ -204,7 +204,7 @@ func newOrderWispOwnerResolver(cfg *config.City, cityPath string, sessionStore b
 func (r *orderWispOwnerResolver) forRunStore(store beads.Store) *orderWispOwnerResolver {
 	out := &orderWispOwnerResolver{cfg: r.cfg, cityName: r.cityName, sessions: r.sessions}
 	store = unwrapOrderTrackingSweepStore(store)
-	if store != nil && (r.sessions == nil || r.sessions.store != store) {
+	if store != nil && (r.sessions == nil || !beads.SameStore(r.sessions.store, store)) {
 		out.run = &orderWispSessionIndex{store: store}
 	}
 	return out
@@ -553,7 +553,7 @@ func orderWispWatchdogLegs(cityPath string, cfg *config.City, stores []beads.Sto
 			return
 		}
 		for i := range legs {
-			if unwrapOrderTrackingSweepStore(legs[i].store) != unwrapOrderTrackingSweepStore(store) {
+			if !beads.SameStore(unwrapOrderTrackingSweepStore(legs[i].store), unwrapOrderTrackingSweepStore(store)) {
 				continue
 			}
 			// A city whose graph binding is also the order's target store

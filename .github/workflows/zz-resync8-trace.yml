@@ -14,7 +14,6 @@ jobs:
         run: |
           mkdir -p /tmp/bt
           T=//test/acceptance:beads_adopt_loopback_direct_external_test
-          bazel build --config=ci --config=acceptance --norun_validations "$T" > build.log 2>&1 || { tail -40 build.log; exit 1; }
           ( while sleep 10; do for p in $(pgrep -x gc); do a=$(ps -o etimes= -p "$p" | tr -d ' '); c=$(tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null)
               case "$c" in *" stop "*) if [ "${a:-0}" -gt 150 ]; then echo "WATCH: quit pid $p after ${a}s: $c"; kill -QUIT "$p"; fi ;; esac; done; done ) & w=$!
           rc=0; bazel test --config=ci --config=acceptance --norun_validations --test_output=streamed --test_arg=-test.v "$T" || rc=$?

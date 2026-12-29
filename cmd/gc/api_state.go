@@ -1942,7 +1942,7 @@ func (cs *controllerState) updateLocked(cfg *config.City, sp runtime.Provider) {
 		cs.cityBeadsDiagnostic = cityBeadsDiagnostic
 		cs.cityMailProv = cityMailProv
 		cs.storeMetadataSignature = storeSignature
-		if oldCityStore != nil && oldCityStore != cityStore {
+		if oldCityStore != nil && !beads.SameStore(oldCityStore, cityStore) {
 			key, _ := storePointerKey(oldCityStore)
 			stopper, _ := beads.As[interface{ StopReconciler() }](oldCityStore)
 			request := newBeadStoreCloseRequest("city bead store", func() error { return closeBeadStoreHandle(oldCityStore) }, stopper, key)
