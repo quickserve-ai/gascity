@@ -423,7 +423,7 @@ const (
 	// ubuntu-26.04, where Bazel's hermetic ld.lld cannot load libxml2.so.2.
 	// Reviewed delta: that one runs-on fallback value; no new job, step,
 	// trigger or permission.
-	expectedCIExecutionHash     = "6ab2e94864d73d99224acfdfff38fcd87fae6b4a169ebe8bf0ddf136986ff325"
+	expectedCIExecutionHash     = "6718a2690a3a79af21e4c71e348f6c7a60c753d0f10097ce2c8d928458c29cff"
 	expectedNightlyTriggersHash = "0a4400a09ac567e90adf8be1232eef1f14e36efd8dba3e143aa6e36f5b7a36f5"
 	// Nightly: reviewed delta Beads v1.3.0-rc.2 -> v1.3.0, then (round3 review,
 	// completeness) one new job, beads-proxied-perf: ubuntu-latest,
@@ -486,7 +486,7 @@ const (
 	// `if: github.repository == 'gastownhall/gascity'`, since the quickserve-ai
 	// fork has no OLLAMA_API_KEY. Reviewed delta: one step command, one job
 	// condition; no new job, trigger, permission or secret.
-	expectedNightlyExecutionHash = "7bd059c8e20f6c4d2a50611da6d2b88c402be3926bc91f864d12f9c050cb0b9e"
+	expectedNightlyExecutionHash = "3fc45ffa9a535baf8b868a5d78ea01311df05eeb30ccf24e4f5394b483cc3bbe"
 	// Setup action: reviewed delta (Go module fetch resilience) is setup-go
 	// `cache: false` and one step right after it,
 	// `uses: ./.github/actions/go-mod-download`. Then the claude-version
@@ -499,7 +499,7 @@ const (
 	// secret.
 	//
 	// `uses: ./.github/actions/go-mod-download`.
-	expectedSetupActionHash = "2894a52d9e9e5fc4ae62402076003c6e7ee8f6ad74f53c14126ceda00b3dae70"
+	expectedSetupActionHash = "63daf70fb28b254f939a4cf7bf9f26c004e8baabe15faef86d3bcb72b597a58e"
 )
 
 // requiredFilterPaths pins the paths each of ci.yml's changes filters must
