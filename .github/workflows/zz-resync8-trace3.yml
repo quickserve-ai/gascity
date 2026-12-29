@@ -1,4 +1,4 @@
-name: zz resync8 trace 3, ours and upstream
+name: zz resync8 trace 4, upstream in single-store mode
 on:
   push:
     branches: ['woodhouse/ga-lw1ygx.1-resync8-regen']
@@ -9,8 +9,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {who: ours, ref: '13157afe5a24fd5e2a9e1bc1c58ec6d4638b6e11'}
-          - {who: upstream, ref: 8be81cb2b0077b5d93a085a40eee0f90ba06b026}
+          - {who: upstream-single, ref: 8be81cb2b0077b5d93a085a40eee0f90ba06b026}
     name: trace ${{ matrix.who }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -25,9 +24,12 @@ jobs:
           o='\tt.Cleanup(func() {\n\t\thelpers.RunGC(env, run.City.Dir, "stop", run.City.Dir)'
           assert t.count(o)==1
           t=t.replace(o,'\tt.Cleanup(func() {\n\t\tfor _, a := range [][]string{{"supervisor", "logs", "-n", "3000"}, {"supervisor", "status"}} {\n\t\t\tout, err := helpers.RunGC(env, "", a...)\n\t\t\tt.Logf("TRACE %v: %v\\n%s", a, err, out)\n\t\t}\n\t\thelpers.RunGC(env, run.City.Dir, "stop", run.City.Dir)')
+          a='"init", "--skip-provider-readiness",'
+          assert t.count(a)==1
+          t=t.replace(a,'"init", "--storage=single", "--skip-provider-readiness",')
           open(p,'w').write(t)
           PY
-      - name: run it 6 times, 3 at once, and ask a stuck gc where it waits
+      - name: run it 3 times, 3 at once, and ask a stuck gc where it waits
         run: |
           mkdir -p /tmp/bt
           T=//test/acceptance:beads_adopt_loopback_direct_external_test
@@ -43,5 +45,5 @@ jobs:
               sleep 3; kill -QUIT "$p"
               find "$h" "$(dirname "$h")" -maxdepth 4 -name '*.log' 2>/dev/null | sort -u | while read -r f; do echo "WATCH-LOG $f"; tail -n 1500 "$f"; done
             done; done ) & w=$!
-          rc=0; bazel test --config=ci --config=acceptance --norun_validations --test_arg=-test.v --runs_per_test=6 --local_test_jobs=3 --test_output=all "$T" || rc=$?
+          rc=0; bazel test --config=ci --config=acceptance --norun_validations --test_arg=-test.v --runs_per_test=3 --local_test_jobs=3 --test_output=all "$T" || rc=$?
           kill "$w" || echo "WATCH-DIED"; exit "$rc"
