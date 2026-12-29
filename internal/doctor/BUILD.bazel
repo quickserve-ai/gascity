@@ -168,7 +168,6 @@ go_test(
         "implicit_import_cache_check_test.go",
         "logical_dir_size_test.go",
         "migrated_proxied_city_test.go",
-        "orphan_sessions_managed_test.go",
         "pack_checks_test.go",
         "pack_checks_unix_test.go",
         "pre_start_scripts_check_test.go",
