@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { Link } from 'react-router-dom';
+import { Link } from 'react-router';
 import type { SessionResponse } from 'gas-city-dashboard-shared/gc-supervisor';
 import { api } from '../api/client';
 import { getActiveCity } from '../api/cityBase';

@@ -114,6 +114,8 @@ export type AgentPatch = {
     MouseMode: string | null;
     Name: string;
     Nudge: string | null;
+    OptInSkills: Array<string> | null;
+    OptInSkillsAppend: Array<string> | null;
     OptionDefaults?: {
         [key: string]: string;
     };
@@ -142,6 +144,7 @@ export type AgentPatch = {
     TmuxAlias: string | null;
     Upstream: string | null;
     WakeMode: string | null;
+    WakeTransport: string | null;
     WorkDir: string | null;
 };
 
@@ -160,6 +163,14 @@ export type AgentPatchSetInputBody = {
      * Agent name.
      */
     name?: string;
+    /**
+     * Replace the agent's opt-in skill selection (binding-qualified names of skills a pack ships under skills/opt-in/). An empty list clears it; omit the field to inherit the underlying agent's list.
+     */
+    opt_in_skills?: Array<string>;
+    /**
+     * Opt-in skills to add to the agent's selection.
+     */
+    opt_in_skills_append?: Array<string> | null;
     /**
      * Override the agent's provider.
      */
@@ -338,6 +349,7 @@ export type BackendCredentialResolvedPayload = {
 
 export type Bead = {
     assignee?: string;
+    await_type?: string;
     close_reason?: string;
     created_at: string;
     defer_until?: string;
@@ -1389,6 +1401,13 @@ export type DoctorAlertPayload = {
     subject?: string;
 };
 
+export type DoctorStruct = {
+    /**
+     * Override the doctor census owner namespace; empty string clears it.
+     */
+    census_owner_namespace?: string;
+};
+
 export type ErrorDetail = {
     /**
      * Where the error occurred, e.g. 'body.items[3].tags' or 'path.thing-id'
@@ -1461,7 +1480,7 @@ export type EventEmitRequest = {
     type: string;
 };
 
-export type EventPayload = AdapterEventPayload | AgentClaimsPayload | BackendCredentialResolvedPayload | BeadClaimFailedPayload | BeadClaimLoopHeldPayload | BeadClaimRejectedPayload | BeadClaimReleasedPayload | BeadDeadAssigneeReopenedPayload | BeadEventPayload | BeadWorktreeReapSkippedPayload | BeadWorktreeReapedPayload | BlockedRecomputedPayload | BoundEventPayload | BreakerStateChangedPayload | CityCreateSucceededPayload | CityLifecyclePayload | CityUnregisterSucceededPayload | ConditionalWritesDegradedPayload | ControlCheckUnlaunchablePayload | ControlDispatcherScopeGapPayload | ControlRootSettleFailedPayload | ControlStalledPayload | ControllerTickCompletedPayload | DoctorAlertPayload | ExecutionClaimWindowExpiredPayload | ExecutionStepStalledPayload | FactRecordedPayload | GroupCreatedEventPayload | HookClaimReclaimedStalePayload | InboundEventPayload | MailEventPayload | MoleculeResolvedPayload | NoPayload | OpChangedPayload | OpsRecordingDegradedPayload | OrderInapplicablePayload | OrderSkippedPayload | OrderSuppressedPayload | OutboundChannelMismatchPayload | OutboundEventPayload | ProjectIdentityStampedPayload | Record | RequestAcceptedPayload | RequestFailedPayload | RigCreateSucceededPayload | RigProvisionProgressPayload | RotatedPayload | SessionClosedPayload | SessionConfigDriftDeferredPayload | SessionCreateSucceededPayload | SessionCreatedPayload | SessionDemandClaimDivergencePayload | SessionDrainAckedWithAssignedWorkPayload | SessionLifecyclePayload | SessionMessageSucceededPayload | SessionPendingClearedPayload | SessionPendingPayload | SessionPoolSlotRetiredAtDrainDeadlinePayload | SessionProgramStatusShadowPayload | SessionResetStalledPayload | SessionStrandedClaimsPayload | SessionStrandedPayload | SessionSubmitSucceededPayload | SessionUnknownStatePayload | SessionWakeRefusedPayload | StorageBindingOutcomePayload | StorageRigPayload | StoreDegradedPayload | StoreDiskCriticalPayload | StoreDiskWarnPayload | StoreMaintenanceDonePayload | StoreMaintenanceFailedPayload | StoreProbeFailedPayload | StoreRecoveredPayload | SupervisorFsPressureSkippedTickPayload | SupervisorRequestPayload | SupervisorShutdownPayload | SupervisorStartedPayload | UnboundEventPayload | WebhookReceivedPayload | WebhookRejectedPayload | WorkLadderPayload | WorkRateLimitedPayload | WorkerOperationEventPayload;
+export type EventPayload = AdapterEventPayload | AgentClaimsPayload | BackendCredentialResolvedPayload | BeadClaimFailedPayload | BeadClaimLoopHeldPayload | BeadClaimRejectedPayload | BeadClaimReleasedPayload | BeadDeadAssigneeReopenedPayload | BeadEventPayload | BeadWorktreeReapSkippedPayload | BeadWorktreeReapedPayload | BlockedRecomputedPayload | BoundEventPayload | BreakerStateChangedPayload | CityCreateSucceededPayload | CityLifecyclePayload | CityUnregisterSucceededPayload | ConditionalWritesDegradedPayload | ControlCheckUnlaunchablePayload | ControlDispatcherScopeGapPayload | ControlRootSettleFailedPayload | ControlStalledPayload | ControllerTickCompletedPayload | DoctorAlertPayload | ExecutionClaimWindowExpiredPayload | ExecutionStepStalledPayload | FactRecordedPayload | GroupCreatedEventPayload | HookClaimReclaimedStalePayload | HookClaimRefusedPayload | InboundEventPayload | MailEventPayload | MoleculeResolvedPayload | NoPayload | OpChangedPayload | OpsRecordingDegradedPayload | OrderInapplicablePayload | OrderSkippedPayload | OrderSuppressedPayload | OutboundChannelMismatchPayload | OutboundEventPayload | ProjectIdentityStampedPayload | Record | RequestAcceptedPayload | RequestFailedPayload | RigCreateSucceededPayload | RigProvisionProgressPayload | RotatedPayload | SessionClosedPayload | SessionConfigDriftDeferredPayload | SessionCreateSucceededPayload | SessionCreatedPayload | SessionDemandClaimDivergencePayload | SessionDrainAckedWithAssignedWorkPayload | SessionLifecyclePayload | SessionMessageSucceededPayload | SessionPendingClearedPayload | SessionPendingPayload | SessionPoolSlotRetiredAtDrainDeadlinePayload | SessionProgramStatusShadowPayload | SessionReleaseDeferredPayload | SessionResetStalledPayload | SessionStrandedClaimsPayload | SessionStrandedPayload | SessionSubmitSucceededPayload | SessionUnknownStatePayload | SessionWakeRefusedPayload | StorageBindingOutcomePayload | StorageRigPayload | StoreDegradedPayload | StoreDiskCriticalPayload | StoreDiskWarnPayload | StoreMaintenanceDonePayload | StoreMaintenanceFailedPayload | StoreProbeFailedPayload | StoreRecoveredPayload | SupervisorFsPressureSkippedTickPayload | SupervisorRequestPayload | SupervisorShutdownPayload | SupervisorStartedPayload | UnboundEventPayload | WebhookReceivedPayload | WebhookRejectedPayload | WorkLadderPayload | WorkRateLimitedPayload | WorkerOperationEventPayload;
 
 export type EventRotateAnchor = {
     /**
@@ -1998,6 +2017,57 @@ export type HookClaimReclaimedStalePayload = {
     bead_id: string;
     new_assignee: string;
     previous_owner: string;
+};
+
+export type HookClaimRefusedPayload = {
+    /**
+     * The runtime's GC_ALIAS, else GC_AGENT.
+     */
+    agent?: string;
+    /**
+     * The session bead's generation now, normalized as a start normalizes it (empty, zero or unparseable becomes 1), so it compares directly with runtime_epoch. A lower runtime_epoch means the generation moved on after this runtime started. Equal epochs do NOT prove the same incarnation: a start that finds no instance token mints one without bumping the generation.
+     */
+    bead_epoch?: string;
+    /**
+     * First 8 hex chars of SHA-256 of the session bead's instance token. Never the token.
+     */
+    bead_token_fingerprint?: string;
+    /**
+     * Which identity check refused: session_closed, token_superseded, bead_token_missing, state_not_claim_eligible, session_bead_not_found, not_a_session_bead, or session_id_unset.
+     */
+    detail: string;
+    /**
+     * Drain reason the refusal reported: stale_session or missing_session_registration.
+     */
+    reason: string;
+    /**
+     * The runtime's GC_RUNTIME_EPOCH: the session bead's generation when this runtime was started, with an empty, zero or unparseable generation started as 1.
+     */
+    runtime_epoch?: string;
+    /**
+     * First 8 hex chars of SHA-256 of the runtime's instance token. Never the token.
+     */
+    runtime_token_fingerprint?: string;
+    /**
+     * The runtime's GC_SESSION_ID (its session bead id); empty for session_id_unset.
+     */
+    session_id?: string;
+    /**
+     * The runtime's GC_SESSION_NAME.
+     */
+    session_name?: string;
+    /**
+     * The session bead's state when it was read.
+     */
+    state?: string;
+    /**
+     * The runtime's GC_TEMPLATE (pool membership).
+     */
+    template?: string;
+    /**
+     * Whether the runtime's instance token equals the session bead's; absent when no bead was read.
+     */
+    token_matched?: boolean;
 };
 
 export type InboundEventPayload = {
@@ -3309,6 +3379,7 @@ export type ReadinessResponse = {
 
 export type ReadyBead = {
     assignee?: string;
+    await_type?: string;
     blocked_by?: Array<ReadyBeadBlocker> | null;
     close_reason?: string;
     created_at: string;
@@ -3514,10 +3585,15 @@ export type RigCreateSucceededPayload = {
     rig: string;
 };
 
+export type RigDoctorPatch = {
+    CensusOwnerNamespace: string | null;
+};
+
 export type RigPatch = {
     BeadsProxiedIdleTimeout: string | null;
     DefaultBranch: string | null;
     DefaultMergeStrategy: string | null;
+    Doctor?: RigDoctorPatch;
     FormulaVars?: {
         [key: string]: string;
     };
@@ -4397,6 +4473,45 @@ export type SessionProgramStatusShadowPayload = {
  */
 export type SessionRawMessageFrame = unknown;
 
+export type SessionReleaseDeferredPayload = {
+    /**
+     * "full" when the pre-close session bead was read, "id_only" when it could not be and only the resolved session ID is known.
+     */
+    capture: string;
+    /**
+     * True when the obligation was published through the store's compare-and-set metadata primitive, which makes the write-once guarantee hold across concurrent close processes. False means the store lacked that capability and a read-then-write fallback was used, which two simultaneous closes could race.
+     */
+    conditional_write: boolean;
+    /**
+     * Obligation generation. 1 for a first publish; higher only when a degraded ID-only obligation was later replaced by a full capture. A drain acknowledges one generation, never the key as a whole.
+     */
+    generation: number;
+    /**
+     * Every identifier under which work could be assigned to this session, captured BEFORE the close mutated them. Untruncated.
+     */
+    identities?: Array<string> | null;
+    /**
+     * Why the obligation write failed, when MarkerPersisted is false.
+     */
+    marker_error?: string;
+    /**
+     * Whether the obligation was durably written to the session bead. False means the deferred release is unrecoverable by any automated path.
+     */
+    marker_persisted: boolean;
+    /**
+     * Why the city config was unavailable, as reported at close time.
+     */
+    reason?: string;
+    /**
+     * False when rig stores could not be enumerated (the usual case here, since enumerating them needs the config that failed to load). A drain must treat false as "scope unknown", never as "no rig stores".
+     */
+    rig_stores_known: boolean;
+    /**
+     * Canonical session bead ID whose close withheld the release (also the envelope Subject).
+     */
+    session_id: string;
+};
+
 export type SessionRenameInputBody = {
     /**
      * New session title.
@@ -4469,9 +4584,11 @@ export type SessionResponse = {
     agent_name?: string;
     alias?: string;
     attached: boolean;
-    configured_named_session?: boolean;
+    base_state: string;
+    configured_named_session: boolean;
     context_pct?: number;
     context_window?: number;
+    control_plane: boolean;
     created_at: string;
     display_name?: string;
     id: string;
@@ -4483,10 +4600,12 @@ export type SessionResponse = {
         [key: string]: string;
     };
     model?: string;
+    navigator_schema_version: string;
     options?: {
         [key: string]: string;
     };
     pool?: string;
+    pool_managed: boolean;
     /**
      * The session program's own status report (OSC 7501), present while the city's program_status switch is shadow or on and the reading is valid. Absent means the status is unknown, never idle.
      */
@@ -4499,6 +4618,7 @@ export type SessionResponse = {
      */
     running: boolean;
     session_name: string;
+    session_origin?: string;
     state: string;
     submission_capabilities?: SubmissionCapabilities;
     template: string;
@@ -6924,6 +7044,8 @@ export type TypedEventStreamEnvelope = ({
 } & TypedEventStreamEnvelopeGcStoreMaintenanceFailed) | ({
     type: 'hook.claim.reclaimed_stale';
 } & TypedEventStreamEnvelopeHookClaimReclaimedStale) | ({
+    type: 'hook.claim.refused';
+} & TypedEventStreamEnvelopeHookClaimRefused) | ({
     type: 'mail.archived';
 } & TypedEventStreamEnvelopeMailArchived) | ({
     type: 'mail.deleted';
@@ -6984,6 +7106,8 @@ export type TypedEventStreamEnvelope = ({
 } & TypedEventStreamEnvelopeSessionColdStartTimeout) | ({
     type: 'session.config_drift_deferred';
 } & TypedEventStreamEnvelopeSessionConfigDriftDeferred) | ({
+    type: 'session.config_drift_wave';
+} & TypedEventStreamEnvelopeSessionConfigDriftWave) | ({
     type: 'session.conversation_reset';
 } & TypedEventStreamEnvelopeSessionConversationReset) | ({
     type: 'session.crashed';
@@ -7014,6 +7138,8 @@ export type TypedEventStreamEnvelope = ({
 } & TypedEventStreamEnvelopeSessionProgramStatusShadow) | ({
     type: 'session.quarantined';
 } & TypedEventStreamEnvelopeSessionQuarantined) | ({
+    type: 'session.release_deferred';
+} & TypedEventStreamEnvelopeSessionReleaseDeferred) | ({
     type: 'session.reset_stalled';
 } & TypedEventStreamEnvelopeSessionResetStalled) | ({
     type: 'session.stopped';
@@ -8100,6 +8226,24 @@ export type TypedEventStreamEnvelopeHookClaimReclaimedStale = {
 };
 
 /**
+ * TypedEventStreamEnvelope hook.claim.refused
+ */
+export type TypedEventStreamEnvelopeHookClaimRefused = {
+    actor: string;
+    depends_on_step_ids?: Array<string>;
+    message?: string;
+    payload: HookClaimRefusedPayload;
+    run_id?: string;
+    seq: number;
+    session_id?: string;
+    step_id?: string;
+    subject?: string;
+    ts: string;
+    type: 'hook.claim.refused';
+    workflow?: WorkflowEventProjection;
+};
+
+/**
  * TypedEventStreamEnvelope mail.archived
  */
 export type TypedEventStreamEnvelopeMailArchived = {
@@ -8640,6 +8784,24 @@ export type TypedEventStreamEnvelopeSessionConfigDriftDeferred = {
 };
 
 /**
+ * TypedEventStreamEnvelope session.config_drift_wave
+ */
+export type TypedEventStreamEnvelopeSessionConfigDriftWave = {
+    actor: string;
+    depends_on_step_ids?: Array<string>;
+    message?: string;
+    payload: NoPayload;
+    run_id?: string;
+    seq: number;
+    session_id?: string;
+    step_id?: string;
+    subject?: string;
+    ts: string;
+    type: 'session.config_drift_wave';
+    workflow?: WorkflowEventProjection;
+};
+
+/**
  * TypedEventStreamEnvelope session.conversation_reset
  */
 export type TypedEventStreamEnvelopeSessionConversationReset = {
@@ -8906,6 +9068,24 @@ export type TypedEventStreamEnvelopeSessionQuarantined = {
     subject?: string;
     ts: string;
     type: 'session.quarantined';
+    workflow?: WorkflowEventProjection;
+};
+
+/**
+ * TypedEventStreamEnvelope session.release_deferred
+ */
+export type TypedEventStreamEnvelopeSessionReleaseDeferred = {
+    actor: string;
+    depends_on_step_ids?: Array<string>;
+    message?: string;
+    payload: SessionReleaseDeferredPayload;
+    run_id?: string;
+    seq: number;
+    session_id?: string;
+    step_id?: string;
+    subject?: string;
+    ts: string;
+    type: 'session.release_deferred';
     workflow?: WorkflowEventProjection;
 };
 
@@ -9691,6 +9871,8 @@ export type TypedTaggedEventStreamEnvelope = ({
 } & TypedTaggedEventStreamEnvelopeGcStoreMaintenanceFailed) | ({
     type: 'hook.claim.reclaimed_stale';
 } & TypedTaggedEventStreamEnvelopeHookClaimReclaimedStale) | ({
+    type: 'hook.claim.refused';
+} & TypedTaggedEventStreamEnvelopeHookClaimRefused) | ({
     type: 'mail.archived';
 } & TypedTaggedEventStreamEnvelopeMailArchived) | ({
     type: 'mail.deleted';
@@ -9751,6 +9933,8 @@ export type TypedTaggedEventStreamEnvelope = ({
 } & TypedTaggedEventStreamEnvelopeSessionColdStartTimeout) | ({
     type: 'session.config_drift_deferred';
 } & TypedTaggedEventStreamEnvelopeSessionConfigDriftDeferred) | ({
+    type: 'session.config_drift_wave';
+} & TypedTaggedEventStreamEnvelopeSessionConfigDriftWave) | ({
     type: 'session.conversation_reset';
 } & TypedTaggedEventStreamEnvelopeSessionConversationReset) | ({
     type: 'session.crashed';
@@ -9781,6 +9965,8 @@ export type TypedTaggedEventStreamEnvelope = ({
 } & TypedTaggedEventStreamEnvelopeSessionProgramStatusShadow) | ({
     type: 'session.quarantined';
 } & TypedTaggedEventStreamEnvelopeSessionQuarantined) | ({
+    type: 'session.release_deferred';
+} & TypedTaggedEventStreamEnvelopeSessionReleaseDeferred) | ({
     type: 'session.reset_stalled';
 } & TypedTaggedEventStreamEnvelopeSessionResetStalled) | ({
     type: 'session.stopped';
@@ -10923,6 +11109,25 @@ export type TypedTaggedEventStreamEnvelopeHookClaimReclaimedStale = {
 };
 
 /**
+ * TypedTaggedEventStreamEnvelope hook.claim.refused
+ */
+export type TypedTaggedEventStreamEnvelopeHookClaimRefused = {
+    actor: string;
+    city: string;
+    depends_on_step_ids?: Array<string>;
+    message?: string;
+    payload: HookClaimRefusedPayload;
+    run_id?: string;
+    seq: number;
+    session_id?: string;
+    step_id?: string;
+    subject?: string;
+    ts: string;
+    type: 'hook.claim.refused';
+    workflow?: WorkflowEventProjection;
+};
+
+/**
  * TypedTaggedEventStreamEnvelope mail.archived
  */
 export type TypedTaggedEventStreamEnvelopeMailArchived = {
@@ -11493,6 +11698,25 @@ export type TypedTaggedEventStreamEnvelopeSessionConfigDriftDeferred = {
 };
 
 /**
+ * TypedTaggedEventStreamEnvelope session.config_drift_wave
+ */
+export type TypedTaggedEventStreamEnvelopeSessionConfigDriftWave = {
+    actor: string;
+    city: string;
+    depends_on_step_ids?: Array<string>;
+    message?: string;
+    payload: NoPayload;
+    run_id?: string;
+    seq: number;
+    session_id?: string;
+    step_id?: string;
+    subject?: string;
+    ts: string;
+    type: 'session.config_drift_wave';
+    workflow?: WorkflowEventProjection;
+};
+
+/**
  * TypedTaggedEventStreamEnvelope session.conversation_reset
  */
 export type TypedTaggedEventStreamEnvelopeSessionConversationReset = {
@@ -11774,6 +11998,25 @@ export type TypedTaggedEventStreamEnvelopeSessionQuarantined = {
     subject?: string;
     ts: string;
     type: 'session.quarantined';
+    workflow?: WorkflowEventProjection;
+};
+
+/**
+ * TypedTaggedEventStreamEnvelope session.release_deferred
+ */
+export type TypedTaggedEventStreamEnvelopeSessionReleaseDeferred = {
+    actor: string;
+    city: string;
+    depends_on_step_ids?: Array<string>;
+    message?: string;
+    payload: SessionReleaseDeferredPayload;
+    run_id?: string;
+    seq: number;
+    session_id?: string;
+    step_id?: string;
+    subject?: string;
+    ts: string;
+    type: 'session.release_deferred';
     workflow?: WorkflowEventProjection;
 };
 

@@ -713,6 +713,10 @@ export const zDoctorAlertPayload = z.object({
     subject: z.string().optional()
 });
 
+export const zDoctorStruct = z.object({
+    census_owner_namespace: z.string().optional()
+});
+
 export const zErrorDetail = z.object({
     location: z.string().optional(),
     message: z.string().optional(),
@@ -1739,6 +1743,7 @@ export const zReadyBeadDep = z.object({
 
 export const zReadyBead = z.object({
     assignee: z.string().optional(),
+    await_type: z.string().optional(),
     blocked_by: z.array(zReadyBeadBlocker).nullish(),
     close_reason: z.string().optional(),
     created_at: z.iso.datetime(),
@@ -3872,6 +3877,7 @@ export const zSessionResponse = z.object({
     navigator_schema_version: z.string(),
     options: z.record(z.string(), z.string()).optional(),
     pool: z.string().optional(),
+    pool_managed: z.boolean(),
     program_status: zSessionProgramStatus.optional(),
     provider: z.string(),
     reason: z.string().optional(),
@@ -4266,6 +4272,7 @@ export const zEventPayload = z.union([
     zSessionPendingPayload,
     zSessionPoolSlotRetiredAtDrainDeadlinePayload,
     zSessionProgramStatusShadowPayload,
+    zSessionReleaseDeferredPayload,
     zSessionResetStalledPayload,
     zSessionStrandedClaimsPayload,
     zSessionStrandedPayload,
@@ -5950,6 +5957,24 @@ export const zTypedEventStreamEnvelopeSessionConfigDriftDeferred = z.object({
 });
 
 /**
+ * TypedEventStreamEnvelope session.config_drift_wave
+ */
+export const zTypedEventStreamEnvelopeSessionConfigDriftWave = z.object({
+    actor: z.string(),
+    depends_on_step_ids: z.array(z.string()).optional(),
+    message: z.string().optional(),
+    payload: zNoPayload,
+    run_id: z.string().optional(),
+    seq: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    session_id: z.string().optional(),
+    step_id: z.string().optional(),
+    subject: z.string().optional(),
+    ts: z.iso.datetime(),
+    type: z.literal('session.config_drift_wave'),
+    workflow: zWorkflowEventProjection.optional()
+});
+
+/**
  * TypedEventStreamEnvelope session.conversation_reset
  */
 export const zTypedEventStreamEnvelopeSessionConversationReset = z.object({
@@ -6995,6 +7020,7 @@ export const zTypedEventStreamEnvelope = z.discriminatedUnion('type', [
     zTypedEventStreamEnvelopeSessionClosed.extend({ type: z.literal('session.closed') }),
     zTypedEventStreamEnvelopeSessionColdStartTimeout.extend({ type: z.literal('session.cold_start_timeout') }),
     zTypedEventStreamEnvelopeSessionConfigDriftDeferred.extend({ type: z.literal('session.config_drift_deferred') }),
+    zTypedEventStreamEnvelopeSessionConfigDriftWave.extend({ type: z.literal('session.config_drift_wave') }),
     zTypedEventStreamEnvelopeSessionConversationReset.extend({ type: z.literal('session.conversation_reset') }),
     zTypedEventStreamEnvelopeSessionCrashed.extend({ type: z.literal('session.crashed') }),
     zTypedEventStreamEnvelopeSessionCreated.extend({ type: z.literal('session.created') }),
@@ -8729,6 +8755,25 @@ export const zTypedTaggedEventStreamEnvelopeSessionConfigDriftDeferred = z.objec
 });
 
 /**
+ * TypedTaggedEventStreamEnvelope session.config_drift_wave
+ */
+export const zTypedTaggedEventStreamEnvelopeSessionConfigDriftWave = z.object({
+    actor: z.string(),
+    city: z.string(),
+    depends_on_step_ids: z.array(z.string()).optional(),
+    message: z.string().optional(),
+    payload: zNoPayload,
+    run_id: z.string().optional(),
+    seq: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    session_id: z.string().optional(),
+    step_id: z.string().optional(),
+    subject: z.string().optional(),
+    ts: z.iso.datetime(),
+    type: z.literal('session.config_drift_wave'),
+    workflow: zWorkflowEventProjection.optional()
+});
+
+/**
  * TypedTaggedEventStreamEnvelope session.conversation_reset
  */
 export const zTypedTaggedEventStreamEnvelopeSessionConversationReset = z.object({
@@ -9827,6 +9872,7 @@ export const zTypedTaggedEventStreamEnvelope = z.discriminatedUnion('type', [
     zTypedTaggedEventStreamEnvelopeSessionClosed.extend({ type: z.literal('session.closed') }),
     zTypedTaggedEventStreamEnvelopeSessionColdStartTimeout.extend({ type: z.literal('session.cold_start_timeout') }),
     zTypedTaggedEventStreamEnvelopeSessionConfigDriftDeferred.extend({ type: z.literal('session.config_drift_deferred') }),
+    zTypedTaggedEventStreamEnvelopeSessionConfigDriftWave.extend({ type: z.literal('session.config_drift_wave') }),
     zTypedTaggedEventStreamEnvelopeSessionConversationReset.extend({ type: z.literal('session.conversation_reset') }),
     zTypedTaggedEventStreamEnvelopeSessionCrashed.extend({ type: z.literal('session.crashed') }),
     zTypedTaggedEventStreamEnvelopeSessionCreated.extend({ type: z.literal('session.created') }),

@@ -40,6 +40,7 @@ func (f *fakeStoppedAgentHomeGit) HasUncommittedWork() bool { return f.dirty }
 func (f *fakeStoppedAgentHomeGit) HasUnpushedCommitsResult() (bool, error) {
 	return f.unpushed, f.unpushedErr
 }
+
 func (f *fakeStoppedAgentHomeGit) HasStashesResult() (bool, error) { return f.stashes, f.stashesErr }
 func (f *fakeStoppedAgentHomeGit) CurrentBranch() (string, error)  { return f.branch, nil }
 func (f *fakeStoppedAgentHomeGit) WorktreeRemove(path string, force bool) error {
