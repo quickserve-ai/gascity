@@ -455,13 +455,14 @@ func TestSnapshotIdleHumanPrompts(t *testing.T) {
 			fe := &panePromptExecutor{screen: tt.screen, styled: tt.styled, attached: tt.attached, provider: tt.provider}
 			tm, session := newGuardTestTmux(fe)
 			idle, err := tm.SnapshotIdle(session)
-			if tt.menu {
+			switch {
+			case tt.menu:
 				if !errors.Is(err, runtime.ErrIdleIndeterminate) || idle {
 					t.Fatalf("SnapshotIdle() = %v, %v; want ErrIdleIndeterminate for a waiting menu", idle, err)
 				}
-			} else if err != nil {
+			case err != nil:
 				t.Fatal(err)
-			} else if idle != tt.wantIdle {
+			case idle != tt.wantIdle:
 				t.Fatalf("SnapshotIdle() = %v, want %v", idle, tt.wantIdle)
 			}
 			pending, err := tm.Pending(session)

@@ -76,10 +76,8 @@ func newLoopbackServerAdoption(t *testing.T, name string, initArgs func(up *help
 	// Registered after StartExternalDolt's own cleanup, so it runs first: the
 	// city lets go of the server before the server stops.
 	t.Cleanup(func() {
-		out, err := helpers.RunGC(env, run.City.Dir, "stop", run.City.Dir)
-		t.Logf("TRACE cleanup gc stop: %v\n%s", err, out)
-		out, err = helpers.RunGC(env, "", "supervisor", "stop", "--wait")
-		t.Logf("TRACE cleanup supervisor stop: %v\n%s", err, out)
+		helpers.RunGC(env, run.City.Dir, "stop", run.City.Dir)       //nolint:errcheck // best effort
+		helpers.RunGC(env, "", "supervisor", "stop", "--wait")       //nolint:errcheck // best effort
 		helpers.RunGC(env, run.City.Dir, "stop", run.City.Dir)       //nolint:errcheck // best effort
 		helpers.RunGC(env, run.City.Dir, "unregister", run.City.Dir) //nolint:errcheck // best effort
 		up.Stop()

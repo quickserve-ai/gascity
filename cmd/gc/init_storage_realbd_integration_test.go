@@ -7,6 +7,10 @@ package main
 // inventory; a wrapper script around the same binary does not (gc bd refuses
 // one, for want of bd's Go build info); and the judgment, which runs before the
 // new city has a .gc, leaves nothing behind.
+//
+// The release is upstream's archive, not the fleet bd the other tests here
+// take: the fleet build adds flags (bd update --await-type, CARRY.md's Beads
+// fleet pin row), so its tree matches no pinned inventory.
 
 import (
 	"os"
@@ -17,9 +21,9 @@ import (
 )
 
 func TestInitJudgeSplitBDMatchesGcBdVerdictOnRealBinaries(t *testing.T) {
-	bd := bazeltest.DataPath(t, "GC_TEST_PINNED_BD_BIN")
+	bd := bazeltest.DataPath(t, "GC_TEST_RELEASE_BD_BIN")
 	if bd == "" {
-		t.Skip("needs the pinned release bd (GC_TEST_PINNED_BD_BIN, set by the integration build)")
+		t.Skip("needs the pinned release bd (GC_TEST_RELEASE_BD_BIN, set by the integration build)")
 	}
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)

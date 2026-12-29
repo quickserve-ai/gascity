@@ -147,7 +147,9 @@ func (v x12Verb) cliArgs(s x12Session, key, payload string) []string {
 	}
 	switch {
 	case v.name == "cli-mail-notify":
-		return append(args, "-s", payload, s.name, "x12 mail body")
+		// The test runs outside a seat, and the fork refuses a send with no
+		// sender identity (ga-fi21sm), so it names the operator.
+		return append(args, "--from", "human", "-s", payload, s.name, "x12 mail body")
 	case v.message():
 		if key != "" {
 			args = append(args, "--key", key)

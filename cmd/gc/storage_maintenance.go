@@ -340,7 +340,8 @@ func migrationWindowProviderName(cityPath string) string {
 // Dolt: a private single-connection client of its published port, which the
 // caller closes. listable is false for a provider that is not a gc-managed
 // Dolt. This process's own pooled sessions (internal/doltpool: the health and
-// project-id reads keep them idle for up to 20s) are closed first, once; a
+// project-id reads keep them idle for up to 20s; the session-liveness pools)
+// are closed first, once; a
 // one-shot verb holds none of those handles past its call.
 func managedDoltSessionLister(_ context.Context, cityPath string) (func(context.Context) ([]beads.DoltConnection, error), func(), bool, error) {
 	owned, err := managedDoltLifecycleOwned(cityPath)
@@ -355,6 +356,7 @@ func managedDoltSessionLister(_ context.Context, cityPath string) (func(context.
 		return nil, nil, true, errors.New("the managed Dolt publishes no live port")
 	}
 	doltpool.Shutdown()
+	closeSessionLivenessPools()
 	db, err := doltpool.OpenPrivate(managedDoltConnectHost(""), port, "root", managedDoltPassword("", port), "")
 	if err != nil {
 		return nil, nil, true, err
@@ -412,6 +414,7 @@ func (w *migrationSourceWindow) stopProvider() error {
 	if !w.started {
 		return nil
 	}
+	closeSessionLivenessPools()
 	if err := migrationWindowStopProvider(w.cityPath); err != nil {
 		return fmt.Errorf("stopping the bead-store provider this run started: %w", err)
 	}

@@ -34,7 +34,7 @@ func runGCOnly(t *testing.T, shimDir, cityPath, dataDir string, port int, extraE
 func assertGCOnlyRefusesOnInProgress(t *testing.T, shimDir, cityPath, dataDir string, port int, why string) {
 	t.Helper()
 	gcOut, gcErr := runGCOnly(t, shimDir, cityPath, dataDir, port)
-	if gcErr == nil || strings.Contains(gcOut, "running DOLT_GC --full") || !strings.Contains(gcOut, "in-progress marker exists") {
+	if gcErr == nil || strings.Contains(gcOut, fullGCStarted) || !strings.Contains(gcOut, "in-progress marker exists") {
 		t.Fatalf("--gc-only must fail on the in-progress marker %s (err=%v):\n%s", why, gcErr, gcOut)
 	}
 }
@@ -66,7 +66,7 @@ func assertInProgressBlocks(t *testing.T, realDolt, shimDir, cityPath, dataDir s
 	}
 
 	runOut, runErr := runFlattenWindowCompact(t, realDolt, shimDir, cityPath, dataDir, port)
-	if runErr == nil || strings.Contains(runOut, "flattening...") || strings.Contains(runOut, "running DOLT_GC --full") {
+	if runErr == nil || strings.Contains(runOut, "flattening...") || strings.Contains(runOut, fullGCStarted) {
 		t.Fatalf("a scheduled run must refuse while the in-progress marker stands (err=%v):\n%s", runErr, runOut)
 	}
 	// Each refused run raises an event; the mail goes once, on first sight,
@@ -144,7 +144,7 @@ func TestCompactScriptRealDoltFailedQuarantineMarkerInstallStillBlocksGC(t *test
 	if _, statErr := os.Stat(flattenWindowQuarantineMarker(cityPath)); statErr == nil {
 		t.Fatalf("the quarantine marker was installed; the test exercised nothing:\n%s", out)
 	}
-	if strings.Contains(out, "running DOLT_GC --full") {
+	if strings.Contains(out, fullGCStarted) {
 		t.Fatalf("full GC must not run:\n%s", out)
 	}
 	if err := os.Chmod(qdir, 0o700); err != nil {
@@ -307,7 +307,7 @@ func TestCompactScriptRealDoltUnreadableInProgressDirRefusesGC(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(idir, 0o700) })
 	gcOut, gcErr := runGCOnly(t, shimDir, cityPath, dataDir, port)
-	if gcErr == nil || strings.Contains(gcOut, "running DOLT_GC --full") || !strings.Contains(gcOut, "in-progress marker cannot be checked") {
+	if gcErr == nil || strings.Contains(gcOut, fullGCStarted) || !strings.Contains(gcOut, "in-progress marker cannot be checked") {
 		t.Fatalf("--gc-only must refuse when the in-progress directory cannot be read (err=%v):\n%s", gcErr, gcOut)
 	}
 	gcLog, _ := os.ReadFile(filepath.Join(shimDir, "gc.log"))

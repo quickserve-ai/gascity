@@ -473,7 +473,10 @@ func TestManagedDoltUserPrivateGIDShellMatchesGo(t *testing.T) {
 // its chmod go-w remedy, and not only with "check dolt.log": that refusal
 // comes before the server log is opened. The helper is a stub that prints what
 // gc dolt-state start-managed and recover-managed print on that refusal, the
-// report on stdout and the error on stderr. The refusal itself comes from gc's
+// report on stdout and the error on stderr. On this refusal the fork's start
+// falls back to the bare start (ga-7yjvin: only a possible second server or an
+// ownership decision forbids it), which asks the same gc for its config, is
+// refused there too and starts nothing, so the stub refuses both. The refusal itself comes from gc's
 // own config writer on a city below a world-writable directory; a real gc
 // subprocess would not reach it here, since its walk ends, accepted, at this
 // test's private temp root.
@@ -487,20 +490,25 @@ func TestGcBeadsBdHelperFailureReportsTheHelpersError(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		op, helper, failure string
-		report              []string
+		op, helper string
+		// wants are in stderr beside the helper's reason.
+		wants  []string
+		report []string
 	}{
 		{
-			op:      "start",
-			helper:  "start-managed",
-			failure: "dolt server could not start via gc helper",
-			report:  managedDoltStartFields(managedDoltStartReport{Port: 3311, Attempts: 1}),
+			op:     "start",
+			helper: "start-managed",
+			wants: []string{
+				"WITHOUT a scope watchdog: gc helper failed: " + refusal.Error(),
+				"failed to write managed dolt config via gc helper",
+			},
+			report: append(managedDoltStartFields(managedDoltStartReport{Port: 3311, Attempts: 1}), "error\t"+refusal.Error()),
 		},
 		{
-			op:      "recover",
-			helper:  "recover-managed",
-			failure: "dolt recovery via gc helper failed",
-			report:  managedDoltRecoverFields(managedDoltRecoverReport{Port: 3311, Restarted: true}),
+			op:     "recover",
+			helper: "recover-managed",
+			wants:  []string{"dolt recovery via gc helper failed", "gc dolt-state recover-managed: " + refusal.Error()},
+			report: managedDoltRecoverFields(managedDoltRecoverReport{Port: 3311, Restarted: true}),
 		},
 	} {
 		t.Run(tc.op, func(t *testing.T) {
@@ -525,15 +533,27 @@ func TestGcBeadsBdHelperFailureReportsTheHelpersError(t *testing.T) {
 			if err := os.WriteFile(errorFile, []byte(helperError+"\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
+			configErrorFile := filepath.Join(t.TempDir(), "config-error")
+			if err := os.WriteFile(configErrorFile, []byte("gc dolt-config write-managed: "+refusal.Error()+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
 			refusingGC := filepath.Join(binDir, "gc-refusing")
 			stub := fmt.Sprintf(`#!/bin/sh
+if [ "${1:-} ${2:-} ${3:-}" = "dolt-state start-managed --help" ]; then
+    echo "      --lifecycle-lock-fd int"
+    exit 0
+fi
+if [ "${1:-} ${2:-}" = "dolt-config write-managed" ]; then
+    cat %s >&2
+    exit 1
+fi
 if [ "${1:-} ${2:-}" = "dolt-state %s" ]; then
     cat %s
     cat %s >&2
     exit 1
 fi
 exec %s "$@"
-`, tc.helper, shellquote.Quote(reportFile), shellquote.Quote(errorFile), shellquote.Quote(fakeGC))
+`, shellquote.Quote(configErrorFile), tc.helper, shellquote.Quote(reportFile), shellquote.Quote(errorFile), shellquote.Quote(fakeGC))
 			if err := os.WriteFile(refusingGC, []byte(stub), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -547,7 +567,7 @@ exec %s "$@"
 			if err == nil {
 				t.Fatalf("gc-beads-bd %s succeeded, want it to fail with the helper's refusal:\n%s", tc.op, stderr)
 			}
-			for _, want := range []string{tc.failure, helperError} {
+			for _, want := range tc.wants {
 				if !strings.Contains(stderr, want) {
 					t.Errorf("gc-beads-bd %s stderr is missing %q:\n%s", tc.op, want, stderr)
 				}

@@ -232,12 +232,14 @@ func TestSlingNudgeEnqueuesWithoutWaitBehindPending(t *testing.T) {
 
 // TestMailNotifyEnqueuesWithoutWaitBehindPending (row A12): a mail notice to
 // a session waiting on a pending interaction is queued at once, with no wait
-// for an idle boundary.
+// for an idle boundary. The carry reports it queued_held, so its sender is not
+// told the seat was woken (ga-8xlls0).
 func TestMailNotifyEnqueuesWithoutWaitBehindPending(t *testing.T) {
 	target, store, fake, dir := pendingNudgeSessionTarget(t)
 	outcome, err := deliverSessionNotification(target, store, fake, notify.Notification{Kind: notify.KindMailArrival, Sender: "human"})
-	if err != nil || outcome != notify.OutcomeQueuedLocal {
-		t.Fatalf("deliverSessionNotification = %q, %v; want queued", outcome, err)
+	var held *mailNotifyHeldError
+	if outcome != notify.OutcomeQueuedHeld || !errors.As(err, &held) || held.MaybeTyped || held.AfterTyping {
+		t.Fatalf("deliverSessionNotification = %q, %#v; want queued and held, nothing typed", outcome, err)
 	}
 	assertQueuedWithoutWait(t, target, fake, dir)
 }

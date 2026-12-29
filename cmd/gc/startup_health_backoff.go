@@ -34,6 +34,15 @@ func startupBackoffUntil(consecutiveFailures int, now time.Time) time.Time {
 	return now.Add(hold)
 }
 
+// noStartupBackoff is the retry pace of a session that already has its row: no
+// hold beyond the episode's quarantine. Such a start failure keeps the row, so
+// the row's own wake_attempts paces it below the threshold, and from there the
+// quarantine allows one try per defaultQuarantineDuration (ga-plp2mk). The
+// growing backoff is for failed creates, whose row and counter are replaced;
+// put on a seat it would keep it down up to defaultStartupBackoffCap after the
+// cause has cleared.
+func noStartupBackoff(int, time.Time) time.Time { return time.Time{} }
+
 // emitStartupHealthAlert records the once-per-episode escalation for a session
 // whose consecutive cold-start failures crossed the quarantine threshold, and
 // returns the episode with its disposition latched to sent so no further
