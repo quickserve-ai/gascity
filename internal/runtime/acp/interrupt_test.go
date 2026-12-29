@@ -60,13 +60,17 @@ def on_sig(signum, frame):
 
 # A signal that lands after the last bytecode of the loop and before read(2)
 # blocks is not handled until read returns, which here is never: the test waits
-# for the signal to end the turn and sends nothing more. The wakeup pipe makes
-# every signal end the wait.
+# for the signal to end the turn and sends nothing more. The wakeup pipe ends
+# the wait whenever a signal is pending; signals that arrive together may still
+# be handled as one.
 wake_r, wake_w = os.pipe()
 os.set_blocking(wake_r, False)
 os.set_blocking(wake_w, False)
 signal.set_wakeup_fd(wake_w)
 signal.signal(signal.SIGINT, on_sig)
+
+def text_of(raw):
+    return raw.decode(sys.stdin.encoding, sys.stdin.errors)
 
 def lines():
     buf = b""
@@ -77,11 +81,13 @@ def lines():
         if 0 in ready:
             chunk = os.read(0, 65536)
             if not chunk:
+                if buf:
+                    yield text_of(buf)
                 return
             buf += chunk
             while b"\n" in buf:
                 line, buf = buf.split(b"\n", 1)
-                yield line.decode()
+                yield text_of(line)
 
 for line in lines():
     line = line.strip()
