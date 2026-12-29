@@ -145,8 +145,6 @@ test:ci --experimental_remote_cache_eviction_retries=0
 # discarded and the compact exec log's spawn digests are unchanged
 # (bazel_key_parity_test.go classifies it non-key).
 test:ci --experimental_use_validation_aspect
-# TRIAL ONLY: lint is judged elsewhere; let the tests run.
-test:ci --norun_validations
 
 # --config=fresh: the nightly fresh-test-results lane (bazel-nightly.yml,
 # beads' precedent) appends this to every lane's cmd so a cached PASS is
