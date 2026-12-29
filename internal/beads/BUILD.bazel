@@ -376,10 +376,11 @@ go_test(
     # The integration build (//test:integration_packages) runs ~2200 tests for
     # ~420 s on one worker. At 11 shards the slowest ran 107/146 s p50/p90 on
     # rbe-west; 16 cuts it by about a fifth (owner decision 2026-11-21; 12-15
-    # each stack more of the 10-30 s tests in one shard). The guard
+    # each stack more of the 10-30 s tests in one shard; 17 on the fork, whose
+    # extra tests make 16 stack two of them). The guard
     # scripts/integration_packages_shards_test.go keeps the tests in
     # heavy_tests.txt apart.
-    shard_count = 16,
+    shard_count = 17,
     deps = [
         "//internal/beadmeta",
         "//internal/beads/beadstest",
