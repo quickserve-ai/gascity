@@ -31,3 +31,14 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: count, path: "${{ runner.temp }}/out"}
+  touched:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version-file: go.mod}
+      - name: vet and test the two sealed packages just edited
+        run: |
+          sudo apt-get install -y -q libicu-dev >/dev/null 2>&1 || true
+          go vet ./internal/session ./internal/mail/beadmail && go test ./internal/session ./internal/mail/beadmail
