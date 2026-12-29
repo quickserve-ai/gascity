@@ -570,8 +570,12 @@ func checkCrossSessionOrphanScan(t *testing.T) runtime.LiveRuntime {
 	if err != nil {
 		t.Fatalf("reading dead tool %d parent: %v", deadTool, err)
 	}
-	if !proctable.OrphanCandidate(ppid, pidutil.DetectUserSubreaperPID(os.Getpid())) {
-		t.Skipf("dead tool %d adopted by pid %d (%q); the sweep scan reads only processes adopted by init or a systemd --user subreaper", deadTool, ppid, pidutil.Comm(ppid))
+	subreapers, err := pidutil.DetectSubreapers()
+	if err != nil {
+		t.Fatalf("detecting subreapers: %v", err)
+	}
+	if !proctable.OrphanCandidate(ppid, subreapers) {
+		t.Skipf("dead tool %d adopted by pid %d (%q); the sweep scan reads only processes adopted by init or a detected subreaper", deadTool, ppid, pidutil.Comm(ppid))
 	}
 
 	// The empty-id scan is the orphan sweep's: only reparented roots

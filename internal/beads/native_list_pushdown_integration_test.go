@@ -8,8 +8,6 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -21,35 +19,6 @@ import (
 // proves the plan against an oracle of the reader role; this proves the role
 // itself agrees: every query answers exactly what ApplyListQuery answers over
 // the whole ledger, with and without the scope's type vocabulary registered.
-
-// openServerNativeStoreForTest opens a native store over a throwaway dolt
-// sql-server, with a raw handle on its database for the legacy-row setup.
-func openServerNativeStoreForTest(tb *testing.T) (*NativeDoltStore, *sql.DB) {
-	tb.Helper()
-	ctx := context.Background()
-	port := startTestDoltServer(tb)
-	beadsDir := filepath.Join(tb.TempDir(), ".beads")
-	if err := os.MkdirAll(beadsDir, 0o755); err != nil {
-		tb.Fatalf("create .beads directory: %v", err)
-	}
-	metadata := fmt.Sprintf(`{"backend":"dolt","database":"beads","dolt_mode":"server","dolt_server_host":"127.0.0.1","dolt_server_port":%d}`, port)
-	if err := os.WriteFile(filepath.Join(beadsDir, "metadata.json"), []byte(metadata), 0o644); err != nil {
-		tb.Fatalf("write metadata.json: %v", err)
-	}
-	storage, err := beadslib.OpenBestAvailable(ctx, beadsDir)
-	if err != nil {
-		tb.Skipf("upstream native beads storage unavailable: %v", err)
-	}
-	tb.Cleanup(func() { _ = storage.Close() })
-	if err := storage.SetConfig(ctx, "issue_prefix", "gc"); err != nil {
-		tb.Fatalf("set issue prefix: %v", err)
-	}
-	accessor, ok := storage.(testRawDBGetter)
-	if !ok {
-		tb.Fatal("server-backed storage exposes no raw DB")
-	}
-	return newNativeDoltStoreWithStorageAndPrefix(storage, "list-revision", "gc"), accessor.DB()
-}
 
 // nativeStorageForTest is the store's current handle, held for the test.
 func nativeStorageForTest(t *testing.T, store *NativeDoltStore) beadslib.Storage {
