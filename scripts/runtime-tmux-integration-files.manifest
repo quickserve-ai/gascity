@@ -12,6 +12,7 @@ exact_target_integration_test.go
 fence_integration_test.go
 hidden_attach_hook_test.go
 nudge_auth_submit_integration_test.go
+nudge_bracketed_paste_integration_test.go
 nudge_clear_before_paste_integration_test.go
 nudge_confirm_lag_integration_test.go
 nudge_poke_integration_test.go
@@ -25,6 +26,7 @@ reader_liveness_integration_test.go
 respond_fence_integration_test.go
 runtime_inventory_integration_test.go
 seam_conformance_test.go
+secretenv_integration_test.go
 session_env_file_integration_test.go
 session_object_integration_test.go
 socket_path_integration_test.go
