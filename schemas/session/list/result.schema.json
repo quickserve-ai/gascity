@@ -96,6 +96,30 @@
           "session_name": {
             "type": "string"
           },
+          "configured_named_session": {
+            "type": "boolean",
+            "description": "True for a session the city configures by name."
+          },
+          "session_origin": {
+            "type": "string",
+            "description": "How the session came to exist, such as named, ephemeral or manual; absent when not recorded."
+          },
+          "pool_managed": {
+            "type": "boolean",
+            "description": "True for a session a pool starts and stops."
+          },
+          "control_plane": {
+            "type": "boolean",
+            "description": "True when the agent of the session is the deterministic control dispatcher of the city."
+          },
+          "base_state": {
+            "type": "string",
+            "description": "The state recorded on the session row, or its state when the row records none."
+          },
+          "navigator_schema_version": {
+            "type": "string",
+            "description": "Version of these classification fields (configured_named_session to base_state)."
+          },
           "session_key": {
             "type": "string",
             "description": "Local read only: the API redacts it."
