@@ -87,21 +87,19 @@ func (r *dynamicCityResolver) update(mutate func(map[string]*fakeState)) {
 // overruns the provider timeout is dropped.
 //
 // prov.reading closes only once the city's fan-in goroutine runs, which an
-// abandoned attach never starts; the first change signal retries such an
-// attach. The stream runs one sync at a time and each begins by listing the
-// cities, so the first listing after that belongs to a later sync, which
-// starts only when the attaching one is done.
+// abandoned attach never starts, so that attach fails the test here. The
+// stream runs one sync at a time and each begins by listing the cities, so the
+// first listing after that belongs to a later sync, which starts only when the
+// attaching one is done. The change signal sent here, with the city set
+// unchanged, asks for that later sync.
 func (r *dynamicCityResolver) waitSyncDone(t *testing.T, prov *watchSignalProvider, what string) {
 	t.Helper()
-	signalUnchanged := func() { r.update(func(map[string]*fakeState) {}) }
-	waitSignal(t, prov.watched, what)
-	signalUnchanged()
-	waitSignal(t, prov.reading, what+": its events being read")
+	waitSignal(t, prov.reading, what)
 	listed := make(chan struct{})
 	r.mu.Lock()
 	r.listed = listed
 	r.mu.Unlock()
-	signalUnchanged()
+	r.update(func(map[string]*fakeState) {})
 	waitSignal(t, listed, what+": the sync after it")
 }
 
