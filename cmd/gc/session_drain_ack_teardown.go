@@ -217,7 +217,7 @@ func drainAckObservedNotReleased(observed string, rows []seatWorkHit, err error,
 	if len(rows) == 0 {
 		return drainAckRetainedReleaseMissedObserved
 	}
-	same := func(a, b seatWorkHit) bool { return a.store == b.store && a.bead.ID == b.bead.ID }
+	same := func(a, b seatWorkHit) bool { return beads.SameStore(a.store, b.store) && a.bead.ID == b.bead.ID }
 	for _, row := range rows {
 		if slices.ContainsFunc(out.Released, func(c seatWorkHit) bool { return same(c, row) }) {
 			continue

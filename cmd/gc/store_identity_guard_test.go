@@ -20,7 +20,6 @@ import (
 // work-started key) as a store; they stay until the scanner tells them apart.
 var reviewedStoreIdentitySites = map[string]beadstest.IdentitySite{
 	"allocator_backstop_lane.go externalReadLegs map-key":                   {Count: 1, Reason: "dedupes the raw external read legs by store value; T9"},
-	"api_state.go controllerState.update eq":                                {Count: 1, Reason: "the reloaded raw city store != the one it replaces, to close the old handle; T9 (raw holder fields)"},
 	"build_desired_state.go  map-key":                                       {Count: 2, Reason: "readyDemandCache's live and cached maps, keyed by the raw demand-leg store; T9"},
 	"build_desired_state.go buildDemandTargets eq":                          {Count: 3, Reason: "a control dispatcher's own raw target store vs the demand leg's raw store; T9"},
 	"build_desired_state.go convergedRoutedWorkBinding eq":                  {Count: 1, Reason: "a raw demand leg != the raw routes binding; T9"},

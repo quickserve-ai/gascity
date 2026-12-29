@@ -1530,6 +1530,10 @@ func (s subtreeFailingStore) ListByMetadata(filters map[string]string, limit int
 // like a failed attachment read, not a 409 conflict the client would not retry.
 func TestSlingUnreadableAttachmentSubtreeIsAServerError(t *testing.T) {
 	srv, state := newSlingTestServer(t)
+	// The carry assigns a bead slung to a configured named session's template
+	// to that session, and the fixture declares one for myrig/worker. This test
+	// is about an unassigned source, so the target is a plain template.
+	state.cfg.NamedSessions = nil
 	formulaDir := t.TempDir()
 	state.cfg.FormulaLayers.City = []string{formulaDir}
 	for _, name := range []string{"first-work", "second-work"} {

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -199,7 +200,8 @@ func TestWaitInspectRouteEquivalence(t *testing.T) {
 // TestOrderHistoryRouteEquivalence compares both output modes. The store
 // stamps each run to the nanosecond, so the human table also proves the API
 // route prints EXECUTED in whole seconds, as the local route does, while
-// --json keeps the full created_at on both.
+// --json keeps the full created_at on both. The one declared difference is the
+// outcome (withoutUnstampedOutcomes).
 func TestOrderHistoryRouteEquivalence(t *testing.T) {
 	clearInheritedBeadsEnv(t)
 	subSecond := false
@@ -241,6 +243,10 @@ func TestOrderHistoryRouteEquivalence(t *testing.T) {
 					return routeOrderHistory(h.cityPath, cfg, "digest", "", aa, c, nilReason, orderHistoryBounds{Limit: limit}, jsonOut, stdout, stderr)
 				})
 				if jsonOut {
+					validateJSONAgainstResultSchema(t, []string{"order", "history"}, local)
+				}
+				local = withoutUnstampedOutcomes(t, local, min(limit, 3), jsonOut)
+				if jsonOut {
 					assertRouteEquivalentJSONModulo(t, []string{"order", "history"}, local, viaAPI, nil)
 				}
 				if !bytes.Equal(local, viaAPI) {
@@ -251,10 +257,35 @@ func TestOrderHistoryRouteEquivalence(t *testing.T) {
 	}
 }
 
+// unstampedOutcomeCell and unstampedOutcomeField match the outcome the local
+// route prints for a run no dispatcher stamped.
+var (
+	unstampedOutcomeCell  = regexp.MustCompile(`(?m)  (running|unknown)$`)
+	unstampedOutcomeField = regexp.MustCompile(`,"outcome":"(running|unknown)"`)
+)
+
+// withoutUnstampedOutcomes is the local route's output as the API route must
+// print it. The carry's gc order history shows each run's outcome (ga-kahru9,
+// ga-swawpo), but the wire entry carries none, so the API route prints
+// orderHistoryAPIOutcomeUnavailable in the table and omits the JSON key. It
+// requires exactly one outcome per run, so nothing else can differ unseen.
+func withoutUnstampedOutcomes(t *testing.T, local []byte, runs int, jsonOut bool) []byte {
+	t.Helper()
+	pattern, replacement := unstampedOutcomeCell, "  "+orderHistoryAPIOutcomeUnavailable
+	if jsonOut {
+		pattern, replacement = unstampedOutcomeField, ""
+	}
+	if got := len(pattern.FindAll(local, -1)); got != runs {
+		t.Fatalf("local route prints %d run outcomes, want %d:\n%s", got, runs, local)
+	}
+	return pattern.ReplaceAll(local, []byte(replacement))
+}
+
 // TestRenderOrderHistoryFromAPIPrintsTheLocalTable gives the API renderer the
 // wire form of a store's runs and requires the local route's table for each
 // order, with and without the RIG column: the wire carries created_at to the
-// nanosecond, and both tables print EXECUTED in whole seconds.
+// nanosecond, and both tables print EXECUTED in whole seconds. The outcome cell
+// is the one declared difference (withoutUnstampedOutcomes).
 func TestRenderOrderHistoryFromAPIPrintsTheLocalTable(t *testing.T) {
 	created := time.Date(2026, 11, 1, 12, 30, 45, 123456789, time.UTC)
 	cityRun := beads.Bead{ID: "gc-1", Title: "digest run", Status: "closed", Labels: []string{"order-run:digest"}, CreatedAt: created}
@@ -281,8 +312,8 @@ func TestRenderOrderHistoryFromAPIPrintsTheLocalTable(t *testing.T) {
 			if !strings.Contains(local.String(), run.ID) {
 				t.Fatalf("local table has no row for run %s:\n%s", run.ID, local.String())
 			}
-			if viaAPI.String() != local.String() {
-				t.Fatalf("API table differs from the local table:\nlocal: %q\napi:   %q", local.String(), viaAPI.String())
+			if want := string(withoutUnstampedOutcomes(t, local.Bytes(), 1, false)); viaAPI.String() != want {
+				t.Fatalf("API table differs from the local table:\nlocal: %q\napi:   %q", want, viaAPI.String())
 			}
 		})
 	}

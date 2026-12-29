@@ -25,13 +25,17 @@ func TestControlDispatcherDemandExcludesUnservableLabels(t *testing.T) {
 				{name: "human", labels: [][]string{{beadmeta.HumanLabel}}},
 				{name: "hold-mayor", labels: [][]string{{beadmeta.HoldMayorLabel}}},
 				{name: "hold-external", labels: [][]string{{beadmeta.HoldExternalLabel}}},
-				{name: "hold-mayor-noncanonical-served", labels: [][]string{{" Hold:Mayor "}}, want: 1},
-				{name: "hold-external-noncanonical-served", labels: [][]string{{"\tHOLD:EXTERNAL\n"}}, want: 1},
+				// The carry's open-work park rule (beadmeta.HasOpenWorkPark,
+				// ga-v28pab, fork #382): an unclaimed bead under a dispatch hold
+				// in any spelling, or under any hold:* label, is not work.
+				// Upstream compares exactly and serves these three.
+				{name: "hold-mayor-noncanonical", labels: [][]string{{" Hold:Mayor "}}},
+				{name: "hold-external-noncanonical", labels: [][]string{{"\tHOLD:EXTERNAL\n"}}},
+				{name: "unrelated-hold", labels: [][]string{{"hold:review"}}},
 				{name: "clean", labels: [][]string{nil}, want: 1},
 				{name: "mixed-case-human", labels: [][]string{{"Human"}}, want: 1},
 				{name: "upper-case-human", labels: [][]string{{"HUMAN"}}, want: 1},
 				{name: "human-like", labels: [][]string{{"human-review"}}, want: 1},
-				{name: "unrelated-hold", labels: [][]string{{"hold:review"}}, want: 1},
 				{name: "excluded-after-unrelated-label", labels: [][]string{{"ready", beadmeta.HumanLabel}}},
 				{name: "all-excluded", labels: [][]string{{beadmeta.HumanLabel}, {beadmeta.HoldExternalLabel}}},
 				{name: "excluded-then-clean", labels: [][]string{{beadmeta.HumanLabel}, {beadmeta.HoldMayorLabel}, nil}, want: 1},

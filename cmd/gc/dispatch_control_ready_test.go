@@ -792,8 +792,10 @@ func TestTryControlReadyScanFallsBackOnProxiedScopeWithoutReadonly(t *testing.T)
 	writeScopeMetadataForTest(t, cityDir, proxiedDoltScopeMetadata)
 
 	target := "gascity/control-dispatcher"
+	// The row carries a control kind: the carry's readiness scan drops every
+	// other bead (ga-k74enr, fork #164).
 	logPath := installArgvLoggingFakeBd(t, true, fakeBdReplyJSON(
-		`[{"id":"ga-proxied-control","status":"open","issue_type":"task","assignee":"`+target+`"}]`))
+		`[{"id":"ga-proxied-control","status":"open","issue_type":"task","assignee":"`+target+`","metadata":{"gc.kind":"retry"}}]`))
 	installControlReadyLegSourcesFn(t, func(string, string, *config.City) ([]beads.Store, []beads.Store, error) {
 		return nil, nil, fmt.Errorf("opening control store: injected failure")
 	})

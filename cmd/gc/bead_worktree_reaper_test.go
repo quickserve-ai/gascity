@@ -113,7 +113,9 @@ func TestReapClosedBeadWorktrees_UsesConfiguredWorktreesRoot(t *testing.T) {
 			t.Fatalf("mkdir worktree parent: %v", err)
 		}
 		mustGit(t, rigRoot, "worktree", "add", "-b", "wt-"+beadID, wtPath)
-		backdateWorktreeGitFile(t, wtPath, 24*time.Hour)
+		// The carry also protects a tree used within the quiet period
+		// (pl-4fj), so every last-use signal is aged, not only creation.
+		backdateWorktreeActivity(t, wtPath, 24*time.Hour)
 		return wtPath
 	}
 	configuredWT := addWorktree(configuredRoot, "ga-conf01")
