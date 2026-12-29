@@ -29,6 +29,7 @@ jobs:
           PY
       - name: run it 6 times, 3 at once, and ask a stuck gc where it waits
         run: |
+          mkdir -p /tmp/bt
           T=//test/acceptance:beads_adopt_loopback_direct_external_test
           env_of() { tr '\0' '\n' < /proc/$1/environ 2>/dev/null | sed -n 's/^GC_HOME=//p' | head -1; }
           line_of() { tr '\0' ' ' < /proc/$1/cmdline 2>/dev/null; }
