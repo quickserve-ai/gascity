@@ -72,6 +72,11 @@ var consentSites = map[string][]string{
 		// The bd pack script unsets it at entry, whatever environment
 		// reaches the script (PHASE3 P3-03b).
 		"examples/bd/assets/scripts/gc-beads-bd.sh#<top>",
+		// Fork carry (ga-zyvj2k): the bd pack script gives consent to one
+		// `bd init --reinit-local`, in a subshell, and only for a database
+		// that same run created, so bd can finish its own half-done
+		// migration. A database that already existed never gets it.
+		"examples/bd/assets/scripts/gc-beads-bd.sh#export_created_database_migrate_consent",
 	},
 	allowMigrate: {
 		// The constant itself.

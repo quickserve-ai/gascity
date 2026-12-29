@@ -115,7 +115,7 @@ func TestBazelWorkflowForkUnitLaneSwap(t *testing.T) {
 // several shards at once their waits run out: one shard at a time passed 14 of
 // 14, four at once 7 of 14 (runs 51233554058 and 51218432705).
 func TestBazelForkIntegrationLaneFitsItsRunner(t *testing.T) {
-	const toolsIf = "(matrix.lane == 'integration' || matrix.lane == 'integration-packages' || matrix.lane == 'integration-smoke') && " +
+	const toolsIf = "(matrix.lane == 'integration' || matrix.lane == 'integration-packages' || matrix.lane == 'integration-packages-realtime' || matrix.lane == 'integration-smoke') && " +
 		"(needs.rbe.outputs.mode == 'cache' || needs.rbe.outputs.mode == 'local' || steps.bazel-fallback.outcome == 'success')"
 	const capBlock = `if [ "$FORK_RUNNER" = true ] && [ "$LANE" = integration ]; then
   opts+=(--local_test_jobs=1)

@@ -161,7 +161,7 @@ run_bounded() {
 # With no store-error route set, one plain infrastructure mail goes to the
 # escalation recipient instead: an event and an unset nudge reach nobody, and
 # a failure that recurs every firing with nobody told is the re-dispatch loop
-# this formula fails loudly to prevent (we-m34w5; ga-w8ptue, 2026-11-21: no
+# this formula fails loudly to prevent (seen 2026-11-21: no
 # city had set the route). It is a direct mail, not send_escalation, because
 # this runs before the escalation script is resolved below.
 platform_failure() {
@@ -187,8 +187,7 @@ platform_failure() {
   exit 1
 }
 
-# store_unresolved: this run could not reach the bead store it was given
-# (ga-w8ptue).
+# store_unresolved: this run could not reach the bead store it was given.
 store_unresolved() {
   platform_failure store-unresolved "$1" "$2"
 }
@@ -197,7 +196,7 @@ store_unresolved() {
 # to stand: a bare `bd` resolves its store by walking up from the cwd, and
 # seats carry GC_CITY_PATH but not BEADS_DIR. A dog that ran this script from
 # a temp dir got "no beads database found" on its note and its close, and the
-# close failure went to a human as a HIGH refusal (ga-w8ptue).
+# close failure went to a human as a HIGH refusal.
 #
 # The root is the rig root when gc set one (it sets GC_RIG_ROOT empty for a
 # city-scoped session), else the FIRST city selector that is set, in gc's own
@@ -584,7 +583,7 @@ if ! { gc bd update "$WORK_BEAD" --set-metadata gc.outcome=pass &&
   cat "$CLOSE_FILE" >&2
   run_or_warn "withdraw pass outcome" gc bd update "$WORK_BEAD" --unset-metadata gc.outcome
   CLOSE_REFUSAL="$(tr '\n' ' ' < "$CLOSE_FILE")"
-  # Classify the failure, the authority refusals FIRST (ga-7ws7gu). bd refuses
+  # Classify the failure, the authority refusals FIRST. bd refuses
   # a close for authority in two texts (bd 1.3.1-fleet.20261005.1,
   # internal/validation/issue.go): the ownership guard, 'cannot close <id>:
   # assignee is "<A>", actor is "<B>"; reclaim or use --force to override',

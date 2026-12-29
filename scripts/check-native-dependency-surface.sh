@@ -93,7 +93,7 @@ counts="$(printf '%s\n' "$modules" | awk '
 	/^github.com\/aws\/aws-sdk-go-v2( |\/)/ {aws++}
 	/^github.com\/Azure\/azure-sdk-for-go( |\/)/ {azure++}
 	/^github.com\/dolthub\// {dolthub++}
-	/^github.com\/steveyegge\/beads / {beads++}
+	/^github.com\/(steveyegge|quickserve-ai)\/beads / {beads++}
 	/^google\.golang\.org\/api / {googleapi++}
 	END {
 		printf "aws=%d azure=%d dolthub=%d beads=%d googleapi=%d\n",
