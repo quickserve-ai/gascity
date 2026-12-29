@@ -1,3 +1,5 @@
+//go:build unix
+
 package dolt_test
 
 // Multi-remote sync and per-remote mirror freshness (ga-3o5xrw).

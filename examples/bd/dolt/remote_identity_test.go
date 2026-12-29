@@ -1,3 +1,5 @@
+//go:build unix
+
 package dolt_test
 
 // ga-p5bmfx (forward-ported from graft ad04b4e83e, ga-xyuer S2): sync, pull and

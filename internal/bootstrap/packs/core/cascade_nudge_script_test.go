@@ -810,7 +810,10 @@ func TestCascadeNudgeSkipsWispClosesBeforeTheDepLookup(t *testing.T) {
 	eventsPath := filepath.Join(dir, "events.jsonl")
 	binDir, logPath := fakeGCBin(t, `case "$1" in
 events) cat '`+eventsPath+`' ;;
-bd) printf '%s\n' '[{"id":"ga-dep","status":"open","assignee":"worker-1"}]' ;;
+bd) case "$*" in
+    *direction=down*) printf '%s\n' '[]' ;;
+    *) printf '%s\n' '[{"id":"ga-dep","status":"open","assignee":"worker-1"}]' ;;
+    esac ;;
 esac
 exit 0
 `)

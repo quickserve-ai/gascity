@@ -43,7 +43,7 @@ var integrationPackagesShards = map[string]int{
 	"//internal/api:api_test":                                    6,
 	"//internal/bdflags:bdflags_test":                            1,
 	"//internal/beads/exec:exec_test":                            1,
-	"//internal/beads:beads_test":                                16,
+	"//internal/beads:beads_test":                                17,
 	"//internal/beads/proxyendpoint:proxyendpoint_test":          1,
 	"//internal/credentialprovider:credentialprovider_test":      1,
 	"//internal/doctor:doctor_test":                              1,
@@ -270,7 +270,9 @@ func TestIntegrationPackagesFitsTheJobsBudget(t *testing.T) {
 // about 3 s and 16 s on rbe-west, inside the second wave and shorter than
 // its tail.
 // Together with the 2026-12-04 resharding above, the pin is 95 + 2 = 97.
-const integrationPackagesTwoWaveExceptionPinned = 97
+// Fork carry: raised to 98 for //internal/beads:beads_test at 17 shards, where
+// the fork's extra tests make 16 stack two long ones in one shard.
+const integrationPackagesTwoWaveExceptionPinned = 98
 
 // checkIntegrationPackagesJobsBudget reports whether total (the lane's test
 // action count) is acceptable against effective (its --jobs). total may
