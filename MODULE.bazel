@@ -447,9 +447,11 @@ http_file(
 )
 
 http_archive(
+    # TRIAL (ga-vs7s1k), not for merge: the repository keeps its old name so that
+    # this one entry moves every real-Dolt test onto Dolt 2.9.1.
     name = "dolt_bin_v2_2_0",
-    urls = ["https://github.com/dolthub/dolt/releases/download/v2.2.0/dolt-linux-amd64.tar.gz"],
-    sha256 = "1f7ad8c2622995789420a3fb0f2d16b4aa7430000a825dd91d5938f36480cbf6",
+    urls = ["https://github.com/dolthub/dolt/releases/download/v2.9.1/dolt-linux-amd64.tar.gz"],
+    sha256 = "1fec77161092096c88d5e8cc3be777316041c1c45bd9f12df974829cdd64fe73",
     build_file_content = """
 exports_files(["dolt-linux-amd64/bin/dolt"])
 """,
