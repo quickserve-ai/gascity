@@ -24,6 +24,7 @@ type dynamicCityResolver struct {
 	cities  map[string]*fakeState
 	changed chan struct{}
 	notify  bool
+	listed  chan struct{} // when set, closed at the next ListCities
 }
 
 func newDynamicCityResolver(cities map[string]*fakeState) *dynamicCityResolver {
@@ -33,6 +34,10 @@ func newDynamicCityResolver(cities map[string]*fakeState) *dynamicCityResolver {
 func (r *dynamicCityResolver) ListCities() []CityInfo {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.listed != nil {
+		close(r.listed)
+		r.listed = nil
+	}
 	out := make([]CityInfo, 0, len(r.cities))
 	for name, s := range r.cities {
 		out = append(out, CityInfo{Name: name, Path: s.CityPath(), Running: true})
@@ -73,6 +78,24 @@ func (r *dynamicCityResolver) update(mutate func(map[string]*fakeState)) {
 		close(r.changed)
 		r.changed = make(chan struct{})
 	}
+}
+
+// waitSyncDone returns once the stream has finished the membership sync that
+// attached prov's city, including recording the city in the composite cursor.
+// prov.watched alone is too early: it closes inside Watch, before the sync has
+// recorded anything. The stream runs one sync at a time, and each begins by
+// listing the cities, so the first listing after watched belongs to a later
+// sync, which starts only when the attaching one is done. The change signal
+// sent here, with the city set unchanged, asks for that later sync.
+func (r *dynamicCityResolver) waitSyncDone(t *testing.T, prov *watchSignalProvider, what string) {
+	t.Helper()
+	waitSignal(t, prov.watched, what)
+	listed := make(chan struct{})
+	r.mu.Lock()
+	r.listed = listed
+	r.mu.Unlock()
+	r.update(func(map[string]*fakeState) {})
+	waitSignal(t, listed, what+": the sync after it")
 }
 
 // pollingOnlyResolver hides CityChanges so the stream must fall back to its
@@ -332,7 +355,7 @@ func TestSupervisorGlobalEventStreamAttachesCityStartedMidStream(t *testing.T) {
 	betaProv.Record(events.Event{Type: events.SessionWoke, Actor: "tester", Subject: "beta-old-1"})
 	betaProv.Record(events.Event{Type: events.SessionWoke, Actor: "tester", Subject: "beta-old-2"})
 	resolver.addCity(newNamedFakeState(t, "beta", betaProv))
-	waitSignal(t, betaProv.watched, "the stream to attach city beta")
+	resolver.waitSyncDone(t, betaProv, "the stream to attach city beta")
 
 	alpha.eventProv.Record(events.Event{Type: events.SessionWoke, Actor: "tester", Subject: "alpha-1"})
 	frame, data := stream.nextTaggedEvent(t)
