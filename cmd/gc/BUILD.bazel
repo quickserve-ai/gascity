@@ -2950,6 +2950,7 @@ go_test(
         "//:gotags_integration": [
             ":gc",
             "//cmd/gc-write-mint",
+            "@bd_bin_v1_3_4//:bd",
             "@bd_bin_v1_3_4_fleet_20261223_1//file",
             "@dolt_bin_v2_6_0//:dolt-linux-amd64/bin/dolt",
         ],
@@ -2966,6 +2967,9 @@ go_test(
         "//:gotags_integration": {
             "GC_TEST_GC_BIN": "$(rootpath :gc)",
             "GC_TEST_PINNED_BD_BIN": "$(rootpath @bd_bin_v1_3_4_fleet_20261223_1//file)",
+            # The upstream release, whose command tree the bd-1.3.4 inventory
+            # pins; the fleet bd's differs (init_storage_realbd_integration_test.go).
+            "GC_TEST_RELEASE_BD_BIN": "$(rootpath @bd_bin_v1_3_4//:bd)",
             "GC_TEST_TOOL_PATHS": "$(rootpath @bd_bin_v1_3_4_fleet_20261223_1//file) $(rootpath @dolt_bin_v2_6_0//:dolt-linux-amd64/bin/dolt)",
             "GC_TEST_WRITE_MINT_BIN": "$(rootpath //cmd/gc-write-mint)",
         },

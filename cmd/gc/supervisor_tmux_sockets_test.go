@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,8 +14,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gastownhall/gascity/internal/runtime/tmux"
+	"github.com/gastownhall/gascity/internal/shellquote"
 )
 
 // tmuxTmpdirFixtures returns a TMUX_TMPDIR directory, a symlink to it, and a
@@ -471,17 +474,65 @@ func launchdInstall(t *testing.T, next string) (int, string, []string, bool) {
 	if err := os.WriteFile(path, []byte(installed), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	oldRun := supervisorLaunchctlRun
-	t.Cleanup(func() { supervisorLaunchctlRun = oldRun })
-	var calls []string
+	data := tmuxServiceData(os.Getenv("GC_HOME"), next)
+	data.GCPath = writeSupervisorLaunchdTestGC(t) // the plist preflight runs it
+	calls := stubLaunchdRefresh(t, data)
+	var stdout, stderr bytes.Buffer
+	code := installSupervisorService("darwin", data, &stdout, &stderr)
+	got, err := os.ReadFile(path)
+	return code, stderr.String(), *calls, err == nil && string(got) == installed
+}
+
+// stubLaunchdRefresh stands in for what the fork's refresh of a live launchd
+// supervisor asks (ga-l8pur): the job's pid, which a bootout clears and a
+// kickstart sets, the build the supervisor serves, the replacement's check,
+// and plutil's reading of data's plist, on hosts that have none of them. It
+// returns the launchctl calls.
+func stubLaunchdRefresh(t *testing.T, data *supervisorServiceData) *[]string {
+	t.Helper()
+	alive, gcHome := supervisorAliveHook, os.Getenv("GC_HOME")
+	driftCheckEnv(t, "old-build-id")
+	supervisorAliveHook = alive // the caller's stub, not driftCheckEnv's
+	t.Setenv("GC_HOME", gcHome)
+
+	oldRun, oldPID, oldVerify := supervisorLaunchctlRun, supervisorLaunchdPID, pollLaunchdRestartVerifiedHook
+	t.Cleanup(func() {
+		supervisorLaunchctlRun, supervisorLaunchdPID, pollLaunchdRestartVerifiedHook = oldRun, oldPID, oldVerify
+	})
+	calls := &[]string{}
+	target := supervisorLaunchdServiceTarget(data.LaunchdLabel)
+	jobPID := supervisorAliveHook()
 	supervisorLaunchctlRun = func(args ...string) error {
-		calls = append(calls, strings.Join(args, " "))
+		call := strings.Join(args, " ")
+		*calls = append(*calls, call)
+		switch call {
+		case "bootout " + target:
+			jobPID = 0
+		case "kickstart -p " + target:
+			jobPID = 4243
+		}
 		return nil
 	}
-	var stdout, stderr bytes.Buffer
-	code := installSupervisorService("darwin", tmuxServiceData(os.Getenv("GC_HOME"), next), &stdout, &stderr)
-	got, err := os.ReadFile(path)
-	return code, stderr.String(), calls, err == nil && string(got) == installed
+	supervisorLaunchdPID = func(label string) (int, bool, error) {
+		if label != data.LaunchdLabel {
+			return 0, false, nil
+		}
+		return jobPID, jobPID != 0, nil
+	}
+	pollLaunchdRestartVerifiedHook = func(string, int, string, string, time.Duration) string { return "" }
+
+	parsed, err := json.Marshal(map[string]any{
+		"Label":            data.LaunchdLabel,
+		"ProgramArguments": []string{data.GCPath, "supervisor", "run"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	binDir := t.TempDir()
+	writeExecutable(t, filepath.Join(binDir, "plutil"),
+		"#!/bin/sh\n[ \"$1\" = -convert ] || exit 0\nprintf '%s\\n' "+shellquote.Quote(string(parsed))+"\n")
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return calls
 }
 
 // launchdHome points HOME at a fresh directory and GC_HOME at an isolated one
@@ -510,7 +561,7 @@ func TestInstallSupervisorServiceLaunchdKeepsTmuxSockets(t *testing.T) {
 		launchdHome(t)
 		stubRunningSupervisor(t, true, dir, nil)
 		code, stderr, calls, _ := launchdInstall(t, link)
-		if code != 0 || !slices.Contains(calls, "load "+supervisorLaunchdPlistPath()) {
+		if code != 0 || !slices.Contains(calls, "bootstrap "+supervisorLaunchdDomain()+" "+supervisorLaunchdPlistPath()) {
 			t.Fatalf("code %d, launchctl calls %v, stderr %q; want the changed plist loaded", code, calls, stderr)
 		}
 	})
@@ -556,7 +607,7 @@ func TestTmuxSocketGuardsKeepATmuxTmpdirHoldingSpaces(t *testing.T) {
 			switch {
 			case tc.refuse && (code != 1 || len(calls) != 0 || !unchanged || !strings.Contains(stderr, tmux.SocketDir(spaced))):
 				t.Fatalf("code %d, launchctl calls %v, plist unchanged %v, stderr %q; want a refusal naming %s that touches nothing", code, calls, unchanged, stderr, tmux.SocketDir(spaced))
-			case !tc.refuse && (code != 0 || !slices.Contains(calls, "load "+supervisorLaunchdPlistPath())):
+			case !tc.refuse && (code != 0 || !slices.Contains(calls, "bootstrap "+supervisorLaunchdDomain()+" "+supervisorLaunchdPlistPath())):
 				t.Fatalf("code %d, launchctl calls %v, stderr %q; want the changed plist loaded", code, calls, stderr)
 			}
 		})

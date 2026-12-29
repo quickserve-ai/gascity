@@ -14858,11 +14858,15 @@ func TestJsonlExportArchiveRepackCommandAndGitAutoMaintenance(t *testing.T) {
 	if want := "ARGV -C " + f.archiveRepo + " -c core.bigFileThreshold=4g -c pack.window=2 -c pack.windowMemory=64M -c pack.threads=1 repack -d -l -q --geometric=2"; !strings.Contains(log, want+"\n") {
 		t.Fatalf("expected the repack %q in the git calls:\n%s", want, log)
 	}
-	if !strings.Contains(log, "ARGV -c maintenance.auto=false -c gc.auto=0 commit ") {
+	if !regexp.MustCompile(`(?m)^ARGV (?:-c \S+ )*-c gc\.auto=0 -c maintenance\.auto=false commit `).MatchString(log) {
 		t.Fatalf("expected the snapshot commit to turn off git's own maintenance:\n%s", log)
 	}
-	if regexp.MustCompile(`(?m)^ARGV (.* )?gc( |$)`).MatchString(log) {
-		t.Fatalf("the archive must not run git gc:\n%s", log)
+	// The one git gc allowed is the script's own bounded step after the
+	// snapshot commit (ga-ssadrx, gc-kt7i): in the foreground, under the
+	// archive's pack settings.
+	const ownGC = "ARGV -c core.bigFileThreshold=4g -c pack.threads=1 -c pack.windowMemory=2g -c pack.window=2 -c gc.auto=256 -c gc.autoDetach=false -c gc.autoPackLimit=10 gc --auto --quiet"
+	if gcCalls := regexp.MustCompile(`(?m)^ARGV (?:.* )?gc(?: .*)?$`).FindAllString(log, -1); len(gcCalls) != 1 || gcCalls[0] != ownGC {
+		t.Fatalf("git gc calls = %q, want only the script's own %q:\n%s", gcCalls, ownGC, log)
 	}
 	if strings.Contains(log, "ENV ") {
 		t.Fatalf("the script must not inject git configuration through GIT_CONFIG_*:\n%s", log)
@@ -14916,7 +14920,7 @@ func TestJsonlExportArchiveFetchAndRebaseDisableGitAutoMaintenance(t *testing.T)
 			continue
 		}
 		calls[match[1]]++
-		if !strings.Contains(line, "-c maintenance.auto=false -c gc.auto=0 "+match[1]+" ") {
+		if !strings.Contains(line, "-c gc.auto=0 -c maintenance.auto=false "+match[1]+" ") {
 			t.Errorf("the %s must turn off git's own maintenance: %q", match[1], line)
 		}
 	}

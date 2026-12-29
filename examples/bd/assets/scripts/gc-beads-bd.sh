@@ -470,7 +470,7 @@ server_sql() {
 server_sql_csv() {
     local host
     host=$(connect_host)
-    dolt --host "$host" --port "$DOLT_PORT" --user "$DOLT_USER" --password "${DOLT_PASSWORD:-}" --no-tls \
+    dolt_client "$host" \
         sql --result-format csv -q "$1"
 }
 

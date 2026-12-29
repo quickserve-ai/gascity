@@ -6750,20 +6750,25 @@ prompt_template = %q
 // TestDoPrimeStrictTemplateRendersLegitimatelyEmpty verifies that --strict
 // does NOT error when a template file exists but produces empty output.
 // Templates with conditional blocks (e.g., `{{if .RigName}}...{{end}}`)
-// can legitimately evaluate to empty under some contexts, and an absent key
-// renders empty under missingkey=zero; strict mode fails on templates that
-// cannot be read or rendered, not on templates that render little. The
+// can legitimately evaluate to empty under some contexts, and so can a known
+// key with no value; strict mode fails on templates that cannot be read or
+// rendered, not on templates that render little. A key that is no SDK field
+// or agent env var also renders empty under missingkey=zero, but the fork's
+// strict mode refuses it by name (ga-80ij). The
 // .template.md path matters: a plain .md is never executed, so it could not
 // exercise an empty render.
 func TestDoPrimeStrictTemplateRendersLegitimatelyEmpty(t *testing.T) {
 	tests := []struct {
 		name string
 		body string
+		// refusal, when set, is what strict mode refuses the template with.
+		refusal string
 	}{
 		// RigName is empty when GC_RIG isn't set, so the conditional
 		// short-circuits the whole template body.
 		{name: "conditional", body: `{{if .RigName}}You are in rig {{.RigName}}.{{end}}`},
-		{name: "absent key", body: `{{.NoSuchKey}}`},
+		{name: "known key with no value", body: `{{.RigName}}`},
+		{name: "absent key", body: `{{.NoSuchKey}}`, refusal: `unknown template variable {{ .NoSuchKey }}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -6773,6 +6778,12 @@ func TestDoPrimeStrictTemplateRendersLegitimatelyEmpty(t *testing.T) {
 
 			var stdout, stderr bytes.Buffer
 			code := doPrimeWithMode([]string{"worker"}, &stdout, &stderr, false, true)
+			if tt.refusal != "" {
+				if code == 0 || stdout.Len() != 0 || !strings.Contains(stderr.String(), tt.refusal) {
+					t.Fatalf("doPrimeWithMode(strict=true) = %d, stdout %q, stderr %q; want a refusal naming %q and no output", code, stdout.String(), stderr.String(), tt.refusal)
+				}
+				return
+			}
 			if code != 0 {
 				t.Fatalf("doPrimeWithMode(strict=true, legitimately-empty template) = %d, want 0; stderr: %s", code, stderr.String())
 			}
