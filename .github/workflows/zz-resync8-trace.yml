@@ -1,0 +1,30 @@
+name: zz resync8 trace one test, 8 times, 4 at once
+on:
+  push:
+    branches: ['woodhouse/ga-lw1ygx.1-resync8-regen']
+permissions: {contents: read}
+jobs:
+  trace:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-bazel
+      - name: run the one test with live output, and ask a stuck gc where it waits
+        run: |
+          mkdir -p /tmp/bt
+          T=//test/acceptance:beads_adopt_loopback_direct_external_test
+          env_of() { tr '\0' '\n' < /proc/$1/environ 2>/dev/null | sed -n 's/^GC_HOME=//p' | head -1; }
+          line_of() { tr '\0' ' ' < /proc/$1/cmdline 2>/dev/null; }
+          ( while sleep 10; do for p in $(pgrep -x gc); do
+              a=$(ps -o etimes= -p "$p" | tr -d ' '); c=$(line_of "$p")
+              case "$c" in *" stop "*) ;; *) continue ;; esac
+              [ "${a:-0}" -gt 150 ] || continue
+              h=$(env_of "$p"); echo "WATCH: pid $p stuck ${a}s home=$h: $c"
+              for q in $(pgrep -x gc); do [ "$q" != "$p" ] && [ "$(env_of "$q")" = "$h" ] || continue
+                echo "WATCH: same home pid $q $(ps -o etimes= -p "$q"): $(line_of "$q")"; kill -QUIT "$q"; done
+              sleep 3; kill -QUIT "$p"
+              find "$h" "$(dirname "$h")" -maxdepth 4 -name '*.log' 2>/dev/null | sort -u | while read -r f; do echo "WATCH-LOG $f"; tail -n 1500 "$f"; done
+            done; done ) & w=$!
+          rc=0; bazel test --config=ci --config=acceptance --norun_validations --test_arg=-test.v --runs_per_test=8 --local_test_jobs=4 --test_output=all "$T" || rc=$?
+          kill "$w"; exit "$rc"
