@@ -1,0 +1,35 @@
+name: zz resync8 regenerate, second set
+on:
+  push:
+    branches: ['woodhouse/ga-lw1ygx.1-resync8-regen']
+permissions: {contents: read}
+jobs:
+  part:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: command-census, run: "go run ./cmd/gen-command-census"}
+          - {name: command-census-test, run: "go test ./cmd/gc -run 'Census' -count=1"}
+          - {name: resource-census, run: "go test ./internal/testpolicy/resourcecensus -run '^TestRepositoryLedgerMatchesCensusAndDocumentation$' -count=1 -update"}
+          - {name: tmux-manifest, run: "go test ./scripts -run 'RuntimeTmuxManifest|BeadsShards|OnlyLanesInjectInput|BeadsFleetReplace|FleetReplace' -count=1 -v"}
+          - {name: cipolicy, run: "go test ./scripts/cipolicy -count=1"}
+          - {name: timeline-golden, run: "go test ./cmd/gc -run '^TestSessionTimelineDifferential$' -count=1 -update-golden"}
+          - {name: mod, run: "go mod verify && go mod tidy -diff"}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version-file: go.mod}
+      - name: run
+        run: |
+          sudo apt-get install -y -q libicu-dev tmux >/dev/null 2>&1 || true
+          mkdir -p "$RUNNER_TEMP/out"; set +e
+          ( ${{ matrix.run }} ) > "$RUNNER_TEMP/out/log.txt" 2>&1; rc=$?
+          echo "PART ${{ matrix.name }} rc=$rc"; tail -c 20000 "$RUNNER_TEMP/out/log.txt"
+          git add -A; git diff --cached --binary > "$RUNNER_TEMP/out/part.patch"; git diff --cached --stat | tail -20
+          exit $rc
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "part-${{ matrix.name }}", path: "${{ runner.temp }}/out"}
