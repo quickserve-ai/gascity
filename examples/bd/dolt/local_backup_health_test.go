@@ -1,3 +1,5 @@
+//go:build unix
+
 package dolt_test
 
 // ga-xyuer S3a (forward-ported from graft e2546f8cb0, ga-g3p5rm, and 6d496fb15e):

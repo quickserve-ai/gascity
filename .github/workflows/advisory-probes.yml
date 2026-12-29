@@ -49,7 +49,8 @@ jobs:
   # filter so a cross-cutting change runs both).
   route:
     name: Route advisory probes
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    # As ci.yml's runner-policy: GitHub-hosted on the quickserve-ai fork (pl-axh9).
+    runs-on: ${{ github.repository == 'gastownhall/gascity' && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     outputs:
       runner_8vcpu: ${{ steps.policy.outputs.runner_8vcpu }}
       runner_32vcpu: ${{ steps.policy.outputs.runner_32vcpu }}

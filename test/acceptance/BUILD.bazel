@@ -222,8 +222,9 @@ go_test(
     env = ACCEPTANCE_ENV,
     # rules_go assigns tests round-robin in source order; the lane is as slow
     # as its slowest shard. scripts/acceptance_shards_test.go keeps the tests
-    # in heavy_tests.txt in separate shards.
-    shard_count = 18,
+    # in heavy_tests.txt in separate shards (18 upstream; the fork's extra tests
+    # make 18 stack two of them).
+    shard_count = 19,
     deps = [
         "//internal/beads",
         "//internal/beads/beadstest",

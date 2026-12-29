@@ -1,0 +1,33 @@
+name: zz resync8 lint count
+on:
+  push:
+    branches: ['woodhouse/ga-lw1ygx.1-resync8-regen']
+permissions: {contents: read}
+jobs:
+  count:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version-file: go.mod}
+      - name: exact count, then one planted raw use
+        run: |
+          sudo apt-get install -y -q libicu-dev >/dev/null 2>&1 || true
+          mkdir -p "$RUNNER_TEMP/out"; D=tools/nogo/analyzers/storeclass; set +e
+          export GOFLAGS=-p=2
+          T="go run ./analyzers/storeclass/cmd/storeclass-baseline"
+          python3 - <<'PY'
+          p='tools/nogo/analyzers/storeclass/ceiling.txt'; L=open(p).read().splitlines()
+          head=[l for l in L if l.startswith('#')]; rows={tuple(l.split('\t')[:2]) for l in L if l and not l.startswith('#')}
+          rules={r for _,r in rows}; pk={k for k,_ in rows}|{'internal/session','internal/mail/beadmail','internal/orders','internal/api','cmd/gc'}
+          open(p,'w').write('\n'.join(head+['\t'.join((k,r,'99999')) for k,r in sorted({(k,r) for k in pk for r in rules})])+'\n')
+          PY
+          (cd tools/nogo && $T -write) > "$RUNNER_TEMP/out/write.txt" 2>&1; echo "WRITE rc=$?"; tail -c 6000 "$RUNNER_TEMP/out/write.txt"
+          git add -A $D; git diff --cached --binary -- $D > "$RUNNER_TEMP/out/count.patch"; git diff --cached --stat; git diff --cached -- $D/ceiling.txt $D/allowed.txt
+          (cd tools/nogo && $T) > "$RUNNER_TEMP/out/check.txt" 2>&1; echo "CHECK at the exact count rc=$? (want 0)"; tail -5 "$RUNNER_TEMP/out/check.txt"
+          printf 'package main\n\nimport "github.com/gastownhall/gascity/internal/beads"\n\nfunc zzPlantedRawUse(s beads.Store) beads.Store { return s }\n\nvar _ = zzPlantedRawUse\n' > cmd/gc/zz_planted.go
+          (cd tools/nogo && $T) > "$RUNNER_TEMP/out/planted.txt" 2>&1; echo "CHECK with one planted raw use rc=$? (want not 0)"; tail -c 1500 "$RUNNER_TEMP/out/planted.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: count, path: "${{ runner.temp }}/out"}

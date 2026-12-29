@@ -1,3 +1,5 @@
+//go:build unix
+
 package dolt_test
 
 // ga-xyuer S6a. Two faults the hq backup rehearsal on carry exposed: the dog's
