@@ -597,7 +597,7 @@ jobs:
       # have chosen with the mint closed.
       - name: Set up Bazel
         id: bazel
-        if: steps.worker-env.outputs.pin-moved != 'true'
+        if: github.run_id != ''
         continue-on-error: ${{ startsWith(needs.rbe.outputs.mode, 'fork-') }}
         uses: ./.github/actions/setup-bazel
         env:
@@ -760,7 +760,7 @@ jobs:
       # Since ga-ltp626 the fork runs //cmd/gc/... in its own unit-gc lane,
       # and both guards follow those targets there.
       - name: Fork runner swap for the unit-gc lane
-        if: github.repository != 'gastownhall/gascity' && matrix.lane == 'unit-gc' && steps.worker-env.outputs.pin-moved != 'true'
+        if: github.repository != 'gastownhall/gascity' && matrix.lane == 'unit-gc' && github.run_id != ''
         run: |
           sudo fallocate -l 16G /swapfile-bazel
           sudo chmod 600 /swapfile-bazel
@@ -778,7 +778,7 @@ jobs:
       # values the ci-analytics extractor reads and redacts, never the farm.
       - name: bazel ${{ matrix.cmd }}
         id: test
-        if: steps.worker-env.outputs.pin-moved != 'true'
+        if: github.run_id != ''
         env:
           CMD: ${{ matrix.cmd }}
           MODE: ${{ needs.rbe.outputs.mode }}
@@ -1526,7 +1526,7 @@ jobs:
           tools/rbe/worker-env-drift preflight "$RUNNER_TEMP/worker-env-base.bazel" "$RUNNER_TEMP/worker-env-changed"
       - name: Set up Bazel
         id: bazel
-        if: steps.worker-env.outputs.pin-moved != 'true'
+        if: github.run_id != ''
         uses: ./.github/actions/setup-bazel
         env:
           BAZEL_REMOTE_EXECUTOR: ${{ secrets.RBE_WEST_EXECUTOR }}
@@ -1539,7 +1539,7 @@ jobs:
         run: mkdir -p /tmp/bt
       - name: bazel coverage //... (lcov)
         id: test
-        if: steps.worker-env.outputs.pin-moved != 'true'
+        if: github.run_id != ''
         run: |
           bazel coverage --config=ci //... --combined_report=lcov \
             --keep_going --test_timeout=600 \
