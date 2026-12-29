@@ -256,6 +256,11 @@ func flattenWindowInProgressMarker(cityPath string) string {
 	return filepath.Join(cityPath, ".gc", "runtime", "packs", "dolt", "compact-in-progress", "beads")
 }
 
+// fullGCStarted is what run.sh's run_full_gc prints right before a full GC.
+// The tests that full GC did NOT run search for it too, so it must stay in
+// step with the script: against an outdated text they would pass on any run.
+const fullGCStarted = "running DOLT_GC('--full', '--archive-level=0')"
+
 // assertFlattenCertified: no quarantine, the proof certified, full GC ran.
 func assertFlattenCertified(t *testing.T, cityPath, out string, err error) {
 	t.Helper()
@@ -268,7 +273,7 @@ func assertFlattenCertified(t *testing.T, cityPath, out string, err error) {
 	if !strings.Contains(out, "decision=certified") {
 		t.Fatalf("the flatten proof should certify:\n%s", out)
 	}
-	if !strings.Contains(out, "running DOLT_GC --full") || !regexp.MustCompile(`commits=\d+->\d+ duration=\d+s — ok`).MatchString(out) {
+	if !strings.Contains(out, fullGCStarted) || !regexp.MustCompile(`commits=\d+->\d+ duration=\d+s — ok`).MatchString(out) {
 		t.Fatalf("a certified flatten should run full GC to completion:\n%s", out)
 	}
 }
@@ -287,7 +292,7 @@ func assertFlattenQuarantined(t *testing.T, cityPath, out string, err error, rea
 	if got := compactMarkerValue(t, marker, check); !strings.Contains(got, want) {
 		t.Fatalf("%s = %q, want it to contain %q\n%s", check, got, want, out)
 	}
-	if strings.Contains(out, "running DOLT_GC --full") {
+	if strings.Contains(out, fullGCStarted) {
 		t.Fatalf("full GC must not run after a quarantine:\n%s", out)
 	}
 }
@@ -476,7 +481,7 @@ func TestCompactScriptRealDoltInsertAfterTheCheckpointDefers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("compact failed: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, "decision=added_only") || strings.Contains(out, "running DOLT_GC --full") {
+	if !strings.Contains(out, "decision=added_only") || strings.Contains(out, fullGCStarted) {
 		t.Fatalf("an insert after the checkpoint should defer full GC:\n%s", out)
 	}
 	if _, statErr := os.Stat(flattenWindowPendingGCMarker(cityPath)); statErr != nil {
@@ -974,12 +979,12 @@ func TestCompactScriptRealDoltFailureAfterTheFlattenCommitBlocksGC(t *testing.T)
 	if got := compactMarkerValue(t, marker, "reason"); got != "flatten failed after its checkpoint and the branch could not be restored" {
 		t.Fatalf("quarantine reason = %q\n%s", got, out)
 	}
-	if strings.Contains(out, "running DOLT_GC --full") {
+	if strings.Contains(out, fullGCStarted) {
 		t.Fatalf("full GC must not run:\n%s", out)
 	}
 	gcOut, _ := runCompactScriptForRealDoltTest(t, filepath.Join(shimDir, "dolt"), repoRoot(t), cityPath, dataDir, port, []string{"--gc-only"},
 		"GC_TEST_SHIM_DIR="+shimDir, "GC_DOLT_COMPACT_CALL_TIMEOUT_SECS=20")
-	if strings.Contains(gcOut, "running DOLT_GC --full") {
+	if strings.Contains(gcOut, fullGCStarted) {
 		t.Fatalf("--gc-only ran full GC over an unproven flatten:\n%s", gcOut)
 	}
 	if _, statErr := os.Stat(marker); statErr != nil {

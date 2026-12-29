@@ -305,6 +305,34 @@ func (b *livenessBinding) noteOpError(err error) {
 	}
 }
 
+// closeSessionLivenessPools closes every scope's liveness pool and clears its
+// back-off, so the next use of a scope dials its server again, in the
+// foreground. It is doltpool.Shutdown for these private pools, with the same
+// condition (nothing in this process still uses one): the maintenance window
+// calls both before it judges or stops a Dolt server. A pool kept across the
+// server's restart would fail its next read, and for the back-off after it
+// every read would come back without its liveness values, marked degraded: a
+// split would copy such rows, and a city restore would fail its proof on the
+// marker.
+func closeSessionLivenessPools() {
+	livenessBindingsMu.Lock()
+	defer livenessBindingsMu.Unlock()
+	for _, b := range livenessBindings {
+		b.mu.Lock()
+		store := b.store
+		b.store = nil
+		b.lastAttempt = time.Time{}
+		b.retryAfter = 0
+		if store != nil {
+			b.noEndpoint = false // it had one
+		}
+		b.mu.Unlock()
+		if store != nil {
+			_ = store.Close()
+		}
+	}
+}
+
 // newLivenessBindingForTest builds an unregistered binding over a supplied store.
 func newLivenessBindingForTest(store liveness.Store, mode liveness.Mode) *livenessBinding {
 	b := &livenessBinding{mode: mode}

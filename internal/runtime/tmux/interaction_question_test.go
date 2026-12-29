@@ -609,7 +609,6 @@ func TestPendingRejectsNonDialogPanes(t *testing.T) {
 		{"folder-trust pane", " Do you trust the files in this folder?\n\n /work/repo\n\n" + askUserQuestionOptionRows + "\n" + askUserQuestionFooterConfirm},
 		{"option and header with the confirm footer", askUserQuestionHeaderRows + askUserQuestionOptionRows + "\n" + askUserQuestionFooterConfirm},
 		{"answered frame above an idle composer", answeredAskUserQuestionPane},
-		{"answered frame above working output", answeredAskUserQuestionWorkingPane},
 		{"control frame with an idle composer under it", control + "\n❯ \n  ? for shortcuts\n"},
 		// A wrapped footer's rows are adjacent: output lines that only start
 		// and end like the footer, with blank rows between them, are not one.
@@ -622,6 +621,17 @@ func TestPendingRejectsNonDialogPanes(t *testing.T) {
 			}
 		})
 	}
+
+	// With no composer under the answered frame the carry's terminal-only
+	// reading still reports it, since typing is held there too (pl-9pye; the
+	// re-sync #8 log, 12/27: "Kept ours: ... answered-question-without-composer
+	// defer"). It is never read as a live question, which Respond could answer.
+	t.Run("answered frame above working output", func(t *testing.T) {
+		got, err := pendingFor(answeredAskUserQuestionWorkingPane)
+		if err != nil || got == nil || got.Kind != "human-input" || !strings.HasPrefix(got.RequestID, humanPromptRequestPrefix) || len(got.Options) != 0 {
+			t.Fatalf("Pending = %+v, %v; want the terminal-only reading with nothing to select", got, err)
+		}
+	})
 }
 
 // Every live question page reports a pending question: the multi-question

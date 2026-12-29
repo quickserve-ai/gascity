@@ -546,7 +546,8 @@ func TestBackupOrderAlertsThroughAnEscalateOverrideThatPredatesIncidentKeys(t *t
 			writeBackupFakeGC(t, binDir)
 			script, log, env := writeEscalateOverride(t, tc.refusal, escalateDelivers)
 
-			out := mustRunBackupOrder(t, binDir, cityPath, failingSyncRun(env...)...)
+			// The sync failed, so the run exits 1 (ga-hc5y27).
+			out := mustFailBackupOrder(t, binDir, cityPath, failingSyncRun(env...)...)
 
 			want := "CALL --subject --message --incident-key --fingerprint\n" +
 				"CALL --subject --message\n" +
@@ -599,7 +600,8 @@ func TestBackupOrderDoesNotResendWhenAnEscalateOverrideFailsToSend(t *testing.T)
 	writeBackupFakeGC(t, binDir)
 	_, log, env := writeEscalateOverride(t, escalateSkipsUnknown, escalateSendFails)
 
-	out := mustRunBackupOrder(t, binDir, cityPath, failingSyncRun(env...)...)
+	// The sync failed, so the run exits 1 (ga-hc5y27).
+	out := mustFailBackupOrder(t, binDir, cityPath, failingSyncRun(env...)...)
 
 	if got, want := readEscalateLog(t, log), "CALL --subject --message --incident-key --fingerprint\n"; got != want {
 		t.Fatalf("override calls:\n%s\nwant the one keyed call:\n%s", got, want)
@@ -621,7 +623,8 @@ func TestBackupOrderNeverResendsThroughTheCoreEscalateScript(t *testing.T) {
 	binDir := t.TempDir()
 	gc := writeBackupFakeGC(t, binDir)
 
-	out := mustRunBackupOrder(t, binDir, cityPath, failingSyncRun("FAKE_MAIL_EXIT=2")...)
+	// The sync failed, so the run exits 1 (ga-hc5y27).
+	out := mustFailBackupOrder(t, binDir, cityPath, failingSyncRun("FAKE_MAIL_EXIT=2")...)
 
 	if got := strings.Count(gc.log(t), "gc mail send "); got != 1 {
 		t.Fatalf("%d mail sends, want the one failed keyed escalation:\n%s", got, gc.log(t))
@@ -813,7 +816,9 @@ func TestBackupOrderDatabaseFilterMatchesEarlyEntryInLargeList(t *testing.T) {
 	for i := 0; i < 6000; i++ {
 		filter = append(filter, fmt.Sprintf("unrelated_db_%05d", i))
 	}
-	out := mustRunBackupOrder(t, binDir, cityPath,
+	// The filter's other names have no database, so the run reports them as
+	// not copied and exits 1 (ga-hc5y27); the selected one must not be there.
+	out := mustFailBackupOrder(t, binDir, cityPath,
 		`FAKE_RIG_LIST_JSON={"rigs":[{"name":"api","hq":false}]}`,
 		"FAKE_SCOPE_DBS=city=prod rig:api=apidb",
 		"FAKE_CONFIGURED_DBS=prod apidb",
@@ -824,6 +829,9 @@ func TestBackupOrderDatabaseFilterMatchesEarlyEntryInLargeList(t *testing.T) {
 	}
 	if got := syncAttempts(t, binDir, "apidb"); got == 0 {
 		t.Fatalf("apidb is first in GC_BACKUP_DATABASES but was not synced:\n%s", out)
+	}
+	if !strings.Contains(out, "backup: not copied: unrelated_db_00000 ") {
+		t.Fatalf("want the not-copied list to start at the first name with no database, apidb not in it:\n%.2000s", out)
 	}
 }
 

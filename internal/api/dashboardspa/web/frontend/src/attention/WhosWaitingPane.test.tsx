@@ -159,7 +159,7 @@ function jsonResponse(payload: unknown, init?: ResponseInit): Response {
 
 function renderPane() {
   return render(
-    <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
+    <MemoryRouter>
       <NowProvider intervalMs={1_000_000}>
         <WhosWaitingPane />
       </NowProvider>

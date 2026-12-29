@@ -452,16 +452,16 @@ func (c *namedCloseCity) assertUntouched(t *testing.T, want beads.Bead) {
 	}
 }
 
-// assertReleased checks the close released want's claim: assignee cleared,
-// status open, and its route kept.
-func (c *namedCloseCity) assertReleased(t *testing.T, want beads.Bead) {
+// assertProposed checks the close left want's claim with its assignee and
+// status and route, and proposed its release to a judge: session teardown
+// never releases a named agent's work (ga-9n8hjv; CARRY.md, "teardown never
+// unassigns a named agent's work; it proposes").
+func (c *namedCloseCity) assertProposed(t *testing.T, want beads.Bead) {
 	t.Helper()
 	got := c.get(t, want.ID)
-	if got.Assignee != "" || got.Status != "open" {
-		t.Errorf("work addressed to %q = (assignee %q, status %q), want released to (\"\", open)", want.Assignee, got.Assignee, got.Status)
-	}
+	assertProposedNotReleased(t, got, want.Assignee, want.Status, releaseAuditPaths[releaseRetired], "work addressed to "+want.Assignee)
 	if g, w := got.Metadata[beadmeta.RoutedToMetadataKey], want.Metadata[beadmeta.RoutedToMetadataKey]; g != w {
-		t.Errorf("released work gc.routed_to = %q, want its route %q kept", g, w)
+		t.Errorf("proposed work gc.routed_to = %q, want its route %q kept", g, w)
 	}
 }
 
@@ -654,9 +654,11 @@ func TestCmdSessionCloseOnConfiguredNamedSessionPreservesRuntimeAssignedWork(t *
 }
 
 // TestCmdSessionCloseOnConfiguredNamedSessionReleasesBeadIDAssignedWork: the
-// preserved stable addresses narrow the close's release, never empty it. A
-// claim addressed to the dying bead's own ID is still released into its route
-// while the identity's work stays claimed.
+// preserved stable addresses narrow what the close acts on, never empty it. A
+// claim addressed to the dying bead's own ID is acted on while the identity's
+// work is left alone. Upstream releases that claim; the carry proposes its
+// release and keeps it assigned, because the closed session served a named
+// agent (Cherub's Q12 ruling, ga-9n8hjv).
 func TestCmdSessionCloseOnConfiguredNamedSessionReleasesBeadIDAssignedWork(t *testing.T) {
 	for _, tc := range namedCloseRigCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -666,16 +668,21 @@ func TestCmdSessionCloseOnConfiguredNamedSessionReleasesBeadIDAssignedWork(t *te
 
 			c.close(t)
 
-			c.assertReleased(t, own)
+			c.assertProposed(t, own)
 			c.assertUntouched(t, identity)
+			if releaseProposalPending(c.get(t, identity.ID)) {
+				t.Errorf("work addressed to the still-configured identity %q carries a release proposal, want none", identity.Assignee)
+			}
 		})
 	}
 }
 
 // TestCmdSessionCloseOnRemovedNamedSessionReleasesIdentityAssignedWork: once
 // the identity is gone from config no session will serve its addresses
-// again, so the close releases identity- and runtime-addressed work as it
-// always has. The bead still records the identity; only config decides.
+// again, so the close acts on identity- and runtime-addressed work too.
+// Upstream releases it; the carry proposes the release and keeps the claim,
+// since the bead's own metadata still says it served a named agent "for a
+// removed agent" as well (Cherub's Q12 ruling, ga-9n8hjv, in CARRY.md).
 func TestCmdSessionCloseOnRemovedNamedSessionReleasesIdentityAssignedWork(t *testing.T) {
 	for _, tc := range namedCloseRigCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -687,7 +694,7 @@ func TestCmdSessionCloseOnRemovedNamedSessionReleasesIdentityAssignedWork(t *tes
 			c.close(t)
 
 			for _, w := range []beads.Bead{identity, runtimeAddressed, own} {
-				c.assertReleased(t, w)
+				c.assertProposed(t, w)
 			}
 		})
 	}

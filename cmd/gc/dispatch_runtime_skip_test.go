@@ -380,18 +380,38 @@ func TestRunControlDispatcherNotOpenSkipContract(t *testing.T) {
 // TestDrainWorkflowServeWorkCountsQuarantineAsProgress is AC-5: a control the
 // dispatcher quarantines returns nil without Processed, and that close is a
 // write the drain must keep counting as progress.
+//
+// Upstream reaches the quarantine through an unknown gc.kind. The carry never
+// quarantines a bead that is not a control kind (ga-k74enr, fork #164), so the
+// failure here is a real handler refusal on a real control kind, as in
+// TestRunControlDispatcherQuarantinesGenericControlFailure: a scope-check whose
+// blocking subject resolves but which carries no gc.root_bead_id.
 func TestDrainWorkflowServeWorkCountsQuarantineAsProgress(t *testing.T) {
 	cityDir, store := setUpServeSkipCity(t)
 	workflowServeIdlePollAttempts = 0
+	subject, err := store.Create(beads.Bead{
+		Type:     "task",
+		Metadata: map[string]string{beadmeta.FormulaContractMetadataKey: beadmeta.FormulaContractGraphV2},
+	})
+	if err != nil {
+		t.Fatalf("create subject: %v", err)
+	}
+	if err := store.Close(subject.ID); err != nil {
+		t.Fatalf("close subject: %v", err)
+	}
 	bad, err := store.Create(beads.Bead{
 		Type: "task",
 		Metadata: map[string]string{
-			beadmeta.KindMetadataKey:            "not-a-control-kind",
+			beadmeta.KindMetadataKey:            beadmeta.KindScopeCheck,
 			beadmeta.FormulaContractMetadataKey: beadmeta.FormulaContractGraphV2,
+			beadmeta.ScopeRefMetadataKey:        "review-loop.iteration.1",
 		},
 	})
 	if err != nil {
-		t.Fatalf("create unsupported control: %v", err)
+		t.Fatalf("create failing control: %v", err)
+	}
+	if err := store.DepAdd(bad.ID, subject.ID, "blocks"); err != nil {
+		t.Fatalf("add control dependency: %v", err)
 	}
 	stubServeQueue(t, func() []hookBead {
 		if b, err := store.Get(bad.ID); err == nil && b.Status == "open" {

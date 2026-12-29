@@ -1698,6 +1698,31 @@ func TestComposedStartHeartbeatExpiringBeforePreWakeIsNoDrift(t *testing.T) {
 	}
 }
 
+// Kills upstream's growing backoff put on a seat that already has its row: its
+// failed starts accrue and quarantine at the threshold, and nothing holds the
+// next start longer than that quarantine (ga-plp2mk).
+func TestStartupHealthRecordExistingRowIsPacedByItsQuarantineAlone(t *testing.T) {
+	m := beads.NewMemStore()
+	r := startupHealthRecord{store: m}
+	for i := 1; i <= defaultMaxWakeAttempts+5; i++ {
+		now := gatherNow.Add(time.Duration(i) * time.Hour)
+		if err := r.failExistingRow("s-gc-1", "worker", errors.New("boom"), now, nil, nil); err != nil {
+			t.Fatalf("failure %d: %v", i, err)
+		}
+		ep, err := sessionFrontDoor(m).LoadStartupHealthEpisode("s-gc-1")
+		if err != nil {
+			t.Fatalf("LoadStartupHealthEpisode: %v", err)
+		}
+		var want time.Time
+		if i >= defaultMaxWakeAttempts {
+			want = now.Add(defaultQuarantineDuration)
+		}
+		if ep.ConsecutiveCount != i || !ep.StartHoldUntil().Equal(want) {
+			t.Fatalf("after failure %d: count %d, held until %v; want count %d, held until %v", i, ep.ConsecutiveCount, ep.StartHoldUntil(), i, want)
+		}
+	}
+}
+
 // TestStartupHealthRecordFailStampsBackoffAndAlertsOnce pins the v2 writer
 // half of sr-xf2xj: startupHealthRecord.fail stamps the per-failure retry
 // backoff from the second failure on, and emits exactly one

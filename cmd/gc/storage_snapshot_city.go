@@ -531,6 +531,7 @@ func snapshotDoltDataDir(cityPath, dir string) (*snapshotExact, string, error) {
 		return nil, "", fmt.Errorf("%s has %d bytes free; the copy of the managed Dolt's data directory needs %d and must leave %d free for a managed Dolt on the same filesystem. Free space, or pass --to elsewhere; the server was not stopped and nothing was copied", dir, free, size, floor)
 	}
 	doltpool.Shutdown()
+	closeSessionLivenessPools()
 	if err := migrationWindowStopProvider(cityPath); err != nil {
 		return nil, "", fmt.Errorf("stopping the managed Dolt for the copy of its data directory: %w", err)
 	}

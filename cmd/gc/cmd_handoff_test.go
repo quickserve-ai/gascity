@@ -982,6 +982,11 @@ func TestCmdHandoff_Regression744_NamedSessionReturnsWithoutBlocking(t *testing.
 	if err := store.SetMetadata(b.ID, "configured_named_mode", "on_demand"); err != nil {
 		t.Fatalf("set configured_named_mode: %v", err)
 	}
+	// The restart request is fenced to the caller's incarnation.
+	if err := store.SetMetadata(b.ID, "instance_token", testRestartToken); err != nil {
+		t.Fatalf("set instance_token: %v", err)
+	}
+	t.Setenv("GC_INSTANCE_TOKEN", testRestartToken)
 
 	var stdout, stderr bytes.Buffer
 	done := make(chan int, 1)
@@ -991,11 +996,11 @@ func TestCmdHandoff_Regression744_NamedSessionReturnsWithoutBlocking(t *testing.
 
 	// The #744 invariant this test keeps: the command never blocks on the
 	// controller. With no controller running, the poke fails AFTER the restart
-	// request is durably set, which is exit 1 with that diagnostic, not a hang.
+	// request is recorded, which is a warning, not a failure or a hang.
 	select {
 	case code := <-done:
-		if code != 0 && !strings.Contains(stderr.String(), "remains durably set") {
-			t.Fatalf("code = %d; want 0, or 1 only for the unreachable-controller poke; stderr: %s", code, stderr.String())
+		if code != 0 || !strings.Contains(stderr.String(), "restart recorded; controller not notified") {
+			t.Fatalf("code = %d; want 0 and the unreachable-controller warning; stderr: %s", code, stderr.String())
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("cmdHandoff blocked for named on-demand session")
@@ -1335,8 +1340,8 @@ func TestHandoffMailWritesTheBindingOnAMigratedCity(t *testing.T) {
 //
 // The mail is created before any restart work, so the only thing this row needs
 // from the restart arm is that it does not stop the command early: a fake
-// runtime takes the restart flag, and with no controller running the poke fails
-// AFTER the request is durably set (exit 1 with that diagnostic).
+// runtime takes the restart flag, the caller proves the row's incarnation, and
+// with no controller running the poke only warns, after the request is recorded.
 func TestHandoffLocalArmMailLandsInTheBindingOnAMigratedCity(t *testing.T) {
 	cityPath, cfg := migratedOneShotCLICity(t)
 	captureCLIStorageStderr(t)
@@ -1344,10 +1349,10 @@ func TestHandoffLocalArmMailLandsInTheBindingOnAMigratedCity(t *testing.T) {
 	t.Setenv("GC_SESSION_NAME", "mayor")
 	t.Setenv("GC_SESSION", "fake")
 	seedNamedOnDemandSession(t, cityPath, cfg, "mayor")
+	t.Setenv("GC_INSTANCE_TOKEN", testRestartToken)
 
 	var stdout, stderr bytes.Buffer
-	if code := handoffForTest([]string{"context cycle"}, "", false, &stdout, &stderr); code != 0 &&
-		!strings.Contains(stderr.String(), "remains durably set") {
+	if code := handoffForTest([]string{"context cycle"}, "", false, &stdout, &stderr); code != 0 {
 		t.Fatalf("gc handoff exited %d: %s", code, stderr.String())
 	}
 	id := handoffMailIDFromOutput(t, stdout.String(), "sent mail ")
@@ -1398,6 +1403,7 @@ func seedNamedOnDemandSession(t *testing.T, cityPath string, cfg *config.City, a
 			"session_name":             alias,
 			"configured_named_session": "true",
 			"configured_named_mode":    "on_demand",
+			"instance_token":           testRestartToken,
 		},
 	})
 	if err != nil {

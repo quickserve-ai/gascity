@@ -438,6 +438,11 @@ func loadSharedTemplates(fs fsys.FS, tmpl *template.Template, dir, namespace str
 func registerSharedTemplateContent(tmpl *template.Template, fileName, content, namespace string) error {
 	defined, err := templateDefinedNames(content)
 	if err != nil {
+		// Report the error under tmpl's own name, not the probe's. A failed
+		// parse adds nothing to tmpl.
+		if _, parseErr := tmpl.Parse(content); parseErr != nil {
+			return parseErr
+		}
 		return err
 	}
 	if len(defined) == 0 {

@@ -22,23 +22,18 @@ import (
 // new entry needs a reason a reviewer can check; an entry the tree no longer
 // contains fails the test too, so the list only shrinks with the code.
 var sessionStartFenceAllowlist = map[string]string{
-	"cmd/gc/status_provider.go|(*statusProvider).Start|Start":                        "forwarding wrapper used only by `gc status` (newStatusSessionProviderForCityWithSnapshot), a separate CLI process; the controller never holds it",
-	"cmd/gc/status_provider.go|(*statusProvider).Relaunch|Relaunch":                  "forwarding wrapper used only by `gc status`, a separate CLI process",
-	"cmd/gc/cmd_session.go|(*attachmentCachingProvider).Relaunch|Relaunch":           "forwarding wrapper built only by `gc session list`'s fallback (doSessionListFallback), a separate CLI process",
-	"cmd/gc/session_lifecycle_parallel.go|startPreparedStartCandidate|StartResolved": "worker-handle start; reached only through runPreparedStartCandidate, whose every caller is runFencedPreparedStartCandidate (bracketed); session handles also land in a Manager start, which brackets its provider call",
-	"internal/worker/runtime_handle.go|(*RuntimeHandle).StartResolved|Start":         "runtime-only worker handle (no session bead, so no Manager); in-process it is started only by startPreparedStartCandidate, which runFencedPreparedStartCandidate brackets; the API server's wakes use session-backed handles",
-	"cmd/gc/reconcile_planner.go|(*planner).run|p.last.Start@method value":           "not a runtime call: p.last.Start is the time.Time a planner pass began (plannerPassStats), read to pace the next pass; upstream's v2 planner (#7285) starts nothing here",
+	"cmd/gc/status_provider.go|(*statusProvider).Start|Start":              "forwarding wrapper used only by `gc status` (newStatusSessionProviderForCityWithSnapshot), a separate CLI process; the controller never holds it",
+	"cmd/gc/status_provider.go|(*statusProvider).Relaunch|Relaunch":        "forwarding wrapper used only by `gc status`, a separate CLI process",
+	"cmd/gc/cmd_session.go|(*attachmentCachingProvider).Relaunch|Relaunch": "forwarding wrapper built only by `gc session list`'s fallback (doSessionListFallback), a separate CLI process",
+	"cmd/gc/reconcile_planner.go|(*planner).run|p.last.Start@method value": "not a runtime call: p.last.Start is the time.Time a planner pass began (plannerPassStats), read to pace the next pass; upstream's v2 planner (#7285) starts nothing here",
 	// Upstream's turn capabilities name a turn-start trait Start; reading it
 	// starts nothing.
-	"cmd/gc/conversation_lane_turn.go|laneTurnTraitsOf|caps.Start@method value":            "not a runtime call: caps.Start is worker.TurnCapabilities' turn-start trait (the embedded runtime.TurnCapabilities field), read to tell whether the source records turn starts",
 	"cmd/gc/conversation_lane_turns.go|laneMinTurnCaps|a.Start@method value":               "not a runtime call: a.Start is the turn-start trait (a runtime.TurnStart) of a, a normalized runtime.TurnCapabilities, compared with b.Start to keep the lower turn-start level of two capability sets; upstream's lane turn observer (#8141) added it",
 	"cmd/gc/conversation_lane_turns.go|laneMinTurnCaps|b.Start@method value":               "not a runtime call: b.Start is the turn-start trait (a runtime.TurnStart) of b, a normalized runtime.TurnCapabilities, compared with a.Start and copied into out.Start when lower; upstream's lane turn observer (#8141) added it",
 	"cmd/gc/conversation_lane_turns.go|laneMinTurnCaps|out.Start@method value":             "not a runtime call: out.Start is the turn-start trait (a runtime.TurnStart) of out, the runtime.TurnCapabilities the function returns, written with b.Start when b's level is lower; upstream's lane turn observer (#8141) added it",
 	"cmd/gc/conversation_lane_turns.go|laneTurnCapsStamp|n.Start@method value":             "not a runtime call: n.Start is the turn-start trait (a runtime.TurnStart) of n, the runtime.TurnCapabilities caps.Normalized() returns, read to render the start axis of the gc.rt.turn.caps stamp; upstream's lane turn observer (#8141) added it",
 	"cmd/gc/conversation_lane_turns.go|laneTurnCapsFromStamp|caps.Start@method value":      "not a runtime call: caps.Start is a local runtime.TurnCapabilities' turn-start trait (a runtime.TurnStart), written from the stamp's start axis; upstream's lane turn observer (#8141) added it",
-	"internal/api/session_control_ops.go|(*Server).namedStopPlan|caps.Start@method value":  "not a runtime call: caps.Start is worker.TurnCapabilities' turn-start trait (the embedded runtime.TurnCapabilities field) that handle.TurnCapabilities returns, read to refuse a named-turn stop on a runtime that does not record turn starts; upstream's shadow ops on the control verbs (#8140) added it",
 	"internal/api/session_turn.go|(*Server).humaHandleSessionTurn|caps.Start@method value": "not a runtime call: caps.Start is worker.TurnCapabilities' turn-start trait (the embedded runtime.TurnCapabilities field) that handle.TurnCapabilities returns, read into the turn endpoint's capabilities body; upstream's dependable session API (#8053) added it",
-	"internal/worker/turn.go|composeTurnCapabilities|support.Start@method value":           "not a runtime call: support.Start is sessionlog.TurnSupport's turn-start level, read to decide whether a transcript can source turns",
 	"internal/worker/turn.go|turnInterruptRefusal|caps.Start@method value":                 "not a runtime call: caps.Start is worker.TurnCapabilities' turn-start trait (the embedded runtime.TurnCapabilities field), read to refuse an interrupt no start record can fence and named in the refusal",
 	"internal/worker/turn.go|(TurnCapabilities).InterruptsTurns|c.Start@method value":      "not a runtime call: c.Start is worker.TurnCapabilities' turn-start trait (the embedded runtime.TurnCapabilities field), read to tell whether a turn-scoped interrupt can be confirmed; upstream's interrupt op (#8139) added it",
 	// Upstream's v2 relaunch (#7636) names a bool fact Relaunch; reading it
@@ -80,8 +75,10 @@ func isSessionStartFenceBracket(call *ast.CallExpr) bool {
 //
 // One-argument handle.Start(ctx) calls are not scanned: a worker handle's
 // Start always ends in one of the scanned three-argument sites (a session
-// handle in a Manager's bracketed provider start, a runtime handle in
-// RuntimeHandle.StartResolved).
+// handle in a Manager's bracketed provider start). StartResolvedWithWitness
+// calls are not scanned for the same reason: a session handle's ends in a
+// Manager's bracketed provider start, and a runtime handle's brackets its own
+// provider start in place, so no caller can start a runtime outside the fence.
 func TestSessionStartFenceRatchet(t *testing.T) {
 	root := filepath.Join("..", "..")
 	var findings []string
@@ -162,16 +159,18 @@ func scanFenceFile(fset *token.FileSet, rel string, file *ast.File, findings *[]
 //   - a runtime-creating method named by a selector that is not in call
 //     position (a method value such as `start := sp.Start`, or `sp.Start`
 //     passed as an argument): whoever calls it later is outside any bracket
-//     this scan can see.
+//     this scan can see. A selector compared with == or != to anything but
+//     nil is a field read, not a method value: Go compares a func to nil only.
 func scanFenceFunc(fset *token.FileSet, rel, fn string, body *ast.BlockStmt, findings *[]string, seen map[string]bool) {
 	var brackets []token.Pos
 	var calls []*ast.CallExpr
 	var methodValues []*ast.SelectorExpr
 	callFuns := map[*ast.SelectorExpr]bool{}
 	goCalls := map[*ast.CallExpr]bool{}
+	compared := map[*ast.SelectorExpr]bool{}
 	// ast.Inspect is pre-order: a GoStmt is visited before its call, and a
-	// call before its Fun selector, so both maps are filled before the nodes
-	// they classify are reached.
+	// call or comparison before its selectors, so the maps are filled before
+	// the nodes they classify are reached.
 	ast.Inspect(body, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.FuncLit:
@@ -180,6 +179,14 @@ func scanFenceFunc(fset *token.FileSet, rel, fn string, body *ast.BlockStmt, fin
 		case *ast.GoStmt:
 			if isRuntimeCreatingCall(x.Call) {
 				goCalls[x.Call] = true
+			}
+		case *ast.BinaryExpr:
+			if (x.Op == token.EQL || x.Op == token.NEQ) && !isNilIdent(x.X) && !isNilIdent(x.Y) {
+				for _, operand := range []ast.Expr{x.X, x.Y} {
+					if sel, ok := operand.(*ast.SelectorExpr); ok {
+						compared[sel] = true
+					}
+				}
 			}
 		case *ast.CallExpr:
 			if isSessionStartFenceBracket(x) {
@@ -192,7 +199,7 @@ func scanFenceFunc(fset *token.FileSet, rel, fn string, body *ast.BlockStmt, fin
 				calls = append(calls, x)
 			}
 		case *ast.SelectorExpr:
-			if runtimeCreatingMethods[x.Sel.Name] && !callFuns[x] {
+			if runtimeCreatingMethods[x.Sel.Name] && !callFuns[x] && !compared[x] {
 				methodValues = append(methodValues, x)
 			}
 		}
@@ -302,6 +309,21 @@ func TestSessionStartFenceRatchet_RejectsEscapingShapes(t *testing.T) {
 			wantFlags: 1,
 		},
 		{
+			name:      "a method value compared with nil",
+			src:       "func f(sp P) bool { return sp.Start != nil }",
+			wantFlags: 1,
+		},
+		{
+			name:      "a method value beside a compared field read",
+			src:       "func f(sp P) { ok := capsFor(sp).Start == recorded; start := sp.Start; _, _ = ok, start }",
+			wantFlags: 1,
+		},
+		{
+			name:      "control: a field compared with a value",
+			src:       "func f(sp P) bool { return capsFor(sp).Start == recorded }",
+			wantFlags: 0,
+		},
+		{
 			name:      "an allowlisted field read does not cover a provider method value in the same function",
 			allow:     []string{"fixture/fixture.go|f|caps.Start@method value"},
 			src:       "func f(caps C, sp P) { _ = caps.Start; start := sp.Start; _ = start }",
@@ -335,6 +357,11 @@ func TestSessionStartFenceRatchet_RejectsEscapingShapes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func isNilIdent(e ast.Expr) bool {
+	id, ok := e.(*ast.Ident)
+	return ok && id.Name == "nil"
 }
 
 func ratchetCalleeName(fun ast.Expr) string {

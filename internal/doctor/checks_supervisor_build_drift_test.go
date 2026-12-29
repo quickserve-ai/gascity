@@ -126,10 +126,10 @@ func TestSupervisorBuildDriftNeverVacuouslyOK(t *testing.T) {
 						c := NewSupervisorBuildDriftCheck(running, local, fetch, cmp)
 						got := c.Run(nil)
 
-						comparable := running && probeErr == nil &&
+						compared := running && probeErr == nil &&
 							usableBuildID(local) && usableBuildID(serving)
 
-						if got.Status == StatusOK && !comparable {
+						if got.Status == StatusOK && !compared {
 							t.Errorf("vacuous OK: running=%v local=%q serving=%q probeErr=%v -> %q",
 								running, local, serving, probeErr, got.Message)
 						}

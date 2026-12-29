@@ -192,6 +192,7 @@ func TestBeadFromGenRoundTripsEveryBeadJSONField(t *testing.T) {
 		DeferUntil:   &deferUntil,
 		IsBlocked:    &blocked,
 		CloseReason:  "done",
+		AwaitType:    "bead",
 	}
 	rv := reflect.ValueOf(want)
 	for i := 0; i < rv.NumField(); i++ {

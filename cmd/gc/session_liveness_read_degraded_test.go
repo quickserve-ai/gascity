@@ -260,3 +260,27 @@ func TestLivenessAcquireForReadReportsTheReturnedHandle(t *testing.T) {
 		}
 	}
 }
+
+// TestCloseSessionLivenessPoolsNextReadDialsAgain: after the maintenance
+// window closed the pools because it stops the server, the next read dials in
+// the foreground and is healthy, with no failed read or back-off between.
+func TestCloseSessionLivenessPoolsNextReadDialsAgain(t *testing.T) {
+	lv, dials := liveness.NewMemStore(), 0
+	swapLivenessDialSeams(t, func(string, string) (liveness.Store, error) {
+		dials++
+		return lv, nil
+	}, func(func()) { t.Error("the read after the close launched a background retry, want a foreground dial") })
+	root := t.TempDir()
+	b := sessionLivenessFor(root, root)
+	t.Cleanup(func() {
+		livenessBindingsMu.Lock()
+		defer livenessBindingsMu.Unlock()
+		delete(livenessBindings, b.scopeRoot)
+	})
+	for want := 1; want <= 2; want++ {
+		if store, degraded := b.acquireForRead(); store != lv || degraded || dials != want {
+			t.Fatalf("read %d = (%v, %v) after %d dials, want (the dialed store, false) after %d", want, store, degraded, dials, want)
+		}
+		closeSessionLivenessPools()
+	}
+}

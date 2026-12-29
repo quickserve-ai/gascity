@@ -3,7 +3,6 @@ package api
 import (
 	"testing"
 
-	"github.com/gastownhall/gascity/internal/beadmeta"
 	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/beads/beadstest"
 	"github.com/gastownhall/gascity/internal/config"
@@ -51,9 +50,9 @@ func TestAPIBeadRouterHonorsTheGraphBindingThroughAHandle(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.Metadata[beadmeta.RoutedToMetadataKey] == "" {
-			t.Errorf("%s: the root in the graph binding was not routed", name)
-		}
+		// myrig/worker is a configured named session in the fake state, so the
+		// carry's route is the direct assignment. It must land in the binding.
+		assertSlungToNamedWorker(t, got, name+": the root in the graph binding")
 	}
 }
 

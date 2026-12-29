@@ -34,8 +34,9 @@ import (
 //     the aliased variant names no order on that rig here, and the leg table
 //     (order_history_legs_equivalence_test.go) counts the case.
 //
-// Only two fields are canonicalized: the seconds a cooldown reason renders
-// (time passes between the two runs) and the history's cache age.
+// Only two fields are canonicalized: the times a cooldown reason renders
+// (time passes between the two runs), which on the carry include how many
+// intervals late a fire is (ga-44iyd), and the history's cache age.
 
 // t7d2Orders are the fixture's orders: a city cooldown order, rig orders on
 // alpha, beta, the rig named like the city and a configured rig with no
@@ -88,6 +89,7 @@ func t7d2Seed(t *testing.T, city string) func(map[string]*beads.MemStore) {
 
 var (
 	t7d2Elapsed   = regexp.MustCompile(`elapsed [0-9hms.µn]+`)
+	t7d2Late      = regexp.MustCompile(`\(late: [0-9.]+x the interval\)`)
 	t7d2Remaining = regexp.MustCompile(`cooldown: [0-9hms.µn]+ remaining`)
 )
 
@@ -95,6 +97,7 @@ var (
 func t7d2Canonical(v any, err error) string {
 	out := t7dJSON(v, err)
 	out = t7d2Elapsed.ReplaceAllString(out, "elapsed <d>")
+	out = t7d2Late.ReplaceAllString(out, "(late: <n>x the interval)")
 	return t7d2Remaining.ReplaceAllString(out, "cooldown: <d> remaining")
 }
 

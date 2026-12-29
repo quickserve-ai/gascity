@@ -45,6 +45,10 @@ func init() {
 	// not: a fixture seeding through the policy store is test code.
 	splittest.TreatFilesAsPlumbing(
 		"cmd/gc/bead_policy_store.go",
+		// The carry's liveness overlay (ga-lys454): the same beadPolicyStore's
+		// read and write verbs, in a file of their own. Its Get stands where
+		// upstream's promoted Store.Get does.
+		"cmd/gc/bead_policy_store_liveness.go",
 		"cmd/gc/class_store_emit.go",
 		"cmd/gc/split_strict_seam.go",
 	)

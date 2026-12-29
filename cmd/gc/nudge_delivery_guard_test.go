@@ -290,8 +290,9 @@ func TestDeliverSessionNotificationReportsAHeldNudge(t *testing.T) {
 }
 
 // TestDeliverSessionNotificationReportsAPermissionMenu: a permission menu
-// never reaches the human-prompt guard. The idle wait times out behind it, or
-// the pre-send check refuses; either way the seat is held.
+// never reaches the human-prompt guard. The look before the send sees it (the
+// idle wait would only time out behind it), or the pre-send check refuses;
+// either way the seat is held.
 func TestDeliverSessionNotificationReportsAPermissionMenu(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -307,6 +308,9 @@ func TestDeliverSessionNotificationReportsAPermissionMenu(t *testing.T) {
 			f.WaitForIdleErrors[s] = errors.New("timed out waiting for idle")
 			f.PendingInteractions[s] = &runtime.PendingInteraction{RequestID: "r1", Kind: "human-input"}
 		}, tmux.NudgeDeferReasonSelectionPrompt, false},
+		{"a question dialog is open", func(f *runtime.Fake, s string) {
+			f.PendingInteractions[s] = &runtime.PendingInteraction{RequestID: "r1", Kind: "question"}
+		}, tmux.NudgeDeferReasonQuestionDialog, false},
 		{"refused at a check before typing or before Enter", func(f *runtime.Fake, s string) {
 			f.NudgeErrors = map[string]error{s: fmt.Errorf("nudge: %w", runtime.ErrPendingInteraction)}
 		}, tmux.NudgeDeferReasonApprovalPrompt, true},
@@ -322,8 +326,22 @@ func TestDeliverSessionNotificationReportsAPermissionMenu(t *testing.T) {
 			if outcome != notify.OutcomeQueuedHeld || !errors.As(err, &held) || held.Reason != tc.want || held.MaybeTyped != tc.may {
 				t.Fatalf("outcome, err = %q, %#v; want %q for %q, maybe typed %v", outcome, err, notify.OutcomeQueuedHeld, tc.want, tc.may)
 			}
+			if typed := fake.CountCalls("Nudge", info.SessionName) + fake.CountCalls("NudgeNow", info.SessionName); fake.PendingInteractions[info.SessionName] != nil && typed != 0 {
+				t.Fatalf("%d nudge(s) sent into a seat with an open prompt, want none", typed)
+			}
 		})
 	}
+}
+
+// menuAfterNudge shows its Fake's pending interactions only once a nudge was
+// sent: the menu opens after the wake, so the look before the send sees none.
+type menuAfterNudge struct{ *runtime.Fake }
+
+func (m menuAfterNudge) Pending(name string) (*runtime.PendingInteraction, error) {
+	if m.CountCalls("Nudge", name)+m.CountCalls("NudgeNow", name) == 0 {
+		return nil, nil
+	}
+	return m.Fake.Pending(name)
 }
 
 // TestDeliverSessionNotificationAnUnconfirmedSubmitIsNotHeld: the wake may
@@ -333,9 +351,12 @@ func TestDeliverSessionNotificationAnUnconfirmedSubmitIsNotHeld(t *testing.T) {
 	dir, fake, info, target := startLiveMailSeat(t)
 	fake.NudgeErrors = map[string]error{info.SessionName: fmt.Errorf("nudge: %w", tmux.ErrNudgeSubmitUnconfirmed)}
 	fake.PendingInteractions[info.SessionName] = &runtime.PendingInteraction{RequestID: "r1", Kind: "approval"}
-	outcome, err := deliverSessionNotification(target, openNudgeBeadStore(dir).Store, fake, notify.Notification{Kind: notify.KindMailArrival, Sender: "human"})
+	outcome, err := deliverSessionNotification(target, openNudgeBeadStore(dir).Store, menuAfterNudge{fake}, notify.Notification{Kind: notify.KindMailArrival, Sender: "human"})
 	if err != nil || outcome != notify.OutcomeQueuedLocal {
 		t.Fatalf("outcome, err = %q, %v; want %q, nil", outcome, err, notify.OutcomeQueuedLocal)
+	}
+	if fake.CountCalls("Nudge", info.SessionName)+fake.CountCalls("NudgeNow", info.SessionName) == 0 {
+		t.Fatal("no nudge was sent; the case proves nothing")
 	}
 }
 

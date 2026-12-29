@@ -2962,6 +2962,7 @@ func installSupervisorLaunchd(data *supervisorServiceData, stdout, stderr io.Wri
 		} else {
 			err = restartSupervisor(restartSpec{
 				LaunchdManaged:   true,
+				PID:              livePID, // KeepTmuxSockets reads its TMUX_TMPDIR
 				LaunchdLabel:     data.LaunchdLabel,
 				LaunchdPlistPath: path,
 				LaunchdGCPath:    data.GCPath,

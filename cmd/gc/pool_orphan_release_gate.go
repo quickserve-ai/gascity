@@ -143,12 +143,12 @@ func poolOrphanReleaseGate(cfg *config.City, storeRef string, storeRefAware bool
 // resolves the rig from the bead, as for a census row without refs.
 func orphanReleaseStoreRefOf(legs WorkLegs, s beads.Store) (string, bool) {
 	for name, rig := range legs.rigs {
-		if rig == s {
+		if beads.SameStore(rig, s) {
 			return name, true
 		}
 	}
 	found := false
-	legs.each(func(leg beads.Store) { found = found || leg == s })
+	legs.each(func(leg beads.Store) { found = found || beads.SameStore(leg, s) })
 	return "", found
 }
 

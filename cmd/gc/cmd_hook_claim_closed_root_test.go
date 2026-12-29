@@ -558,33 +558,47 @@ func TestHookClaimClosedRootIsReportedOncePerInvocationAcrossLegs(t *testing.T) 
 // Review item 6: a root that lives ONLY in the relocated class store is
 // resolved through the class-routed read seam (the one withClosedRootGuard
 // arms), observed closed there, and its step skipped.
+//
+// The work leg is asked first for a work-shaped id, which either store may
+// hold. An id in the class's reserved namespace is never asked of the work leg:
+// no work store mints one (resolvesToBinding, upstream #8341).
 func TestHookClaimSkipsStepWhoseRootIsClosedInTheRelocatedStore(t *testing.T) {
-	class := newClaimRouteClassStore(t)
-	mintClaimRouteBead(t, class, "gcg-700", map[string]string{"gc.kind": "workflow"})
-	if err := class.Close("gcg-700"); err != nil {
-		t.Fatalf("closing the relocated root: %v", err)
-	}
-	route := newClaimRouteFor(t, class)
-	spy := &closedRootClaimSpy{}
-	workReads := 0
-	ops, opts := closedRootOpsOpts(`[`+routedStepJSON("qc-split.step", "gcg-700")+`]`, spy, nil)
-	ops.ReadWorkMeta = func(context.Context, string, []string, string, string) (beads.Bead, error) {
-		workReads++
-		return beads.Bead{}, beads.ErrNotFound // the work store does not hold the root
-	}
-	ops = withClosedRootGuard(classRoutedHookClaimOps(ops, route))
+	for _, tc := range []struct {
+		name, rootID string
+		workLegAsked bool
+	}{
+		{name: "work-shaped root id", rootID: "qc-700", workLegAsked: true},
+		{name: "reserved root id", rootID: "gcg-700", workLegAsked: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			class := newClaimRouteClassStore(t)
+			mintClaimRouteBead(t, class, tc.rootID, map[string]string{"gc.kind": "workflow"})
+			if err := class.Close(tc.rootID); err != nil {
+				t.Fatalf("closing the relocated root: %v", err)
+			}
+			route := newClaimRouteFor(t, class)
+			spy := &closedRootClaimSpy{}
+			workReads := 0
+			ops, opts := closedRootOpsOpts(`[`+routedStepJSON("qc-split.step", tc.rootID)+`]`, spy, nil)
+			ops.ReadWorkMeta = func(context.Context, string, []string, string, string) (beads.Bead, error) {
+				workReads++
+				return beads.Bead{}, beads.ErrNotFound // the work store does not hold the root
+			}
+			ops = withClosedRootGuard(classRoutedHookClaimOps(ops, route))
 
-	var stdout, stderr bytes.Buffer
-	doHookClaim("bd ready --json", "/tmp/work", opts, ops, &stdout, &stderr)
+			var stdout, stderr bytes.Buffer
+			doHookClaim("bd ready --json", "/tmp/work", opts, ops, &stdout, &stderr)
 
-	if len(spy.ids) != 0 {
-		t.Fatalf("claim mutations = %v, want none — the root is closed in the relocated store", spy.ids)
-	}
-	if workReads == 0 {
-		t.Errorf("work-store root reads = 0, want the work leg asked first")
-	}
-	if !strings.Contains(stderr.String(), "skipped: root gcg-700 closed (status=closed)") {
-		t.Fatalf("stderr = %q, want the relocated root's skip named", stderr.String())
+			if len(spy.ids) != 0 {
+				t.Fatalf("claim mutations = %v, want none — the root is closed in the relocated store", spy.ids)
+			}
+			if asked := workReads > 0; asked != tc.workLegAsked {
+				t.Errorf("work-store root reads = %d, want the work leg asked = %v", workReads, tc.workLegAsked)
+			}
+			if !strings.Contains(stderr.String(), "skipped: root "+tc.rootID+" closed (status=closed)") {
+				t.Fatalf("stderr = %q, want the relocated root's skip named", stderr.String())
+			}
+		})
 	}
 }
 

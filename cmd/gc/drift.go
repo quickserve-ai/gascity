@@ -160,8 +160,8 @@ type restartSpec struct {
 	LaunchdManaged bool
 
 	// PID is the running supervisor's process id. Used by the direct
-	// branch to send SIGTERM before respawning. Ignored when
-	// SystemdManaged or LaunchdManaged is true.
+	// branch to send SIGTERM before respawning, and on every branch by
+	// KeepTmuxSockets, which reads the process's TMUX_TMPDIR.
 	PID int
 
 	// ExePath is the resolved /proc/<pid>/exe target — the actual
