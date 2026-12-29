@@ -47,7 +47,7 @@ func assertOpsDefaultQuiet(t *testing.T, c *helpers.City, env *helpers.Env) {
 	}
 	for _, args := range [][]string{
 		{"session", "nudge", "mayor", "ops default probe", "--delivery", "queue"},
-		{"mail", "send", "mayor", "ops default probe", "--notify"},
+		{"mail", "send", "mayor", "ops default probe", "--from", "human", "--notify"},
 		{"session", "wake", "mayor"},
 	} {
 		stdout, stderr, err := helpers.RunGCStreams(env, c.Dir, args...)
