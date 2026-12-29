@@ -204,7 +204,7 @@ func (s *Store) ExtmsgHandleSource(id string) (string, bool) {
 // squat path.
 func NonSeatSessionAnsweringToMailbox(store beads.SessionStore, spec NamedSessionSpec, conflict beads.Bead) (beads.Bead, bool, error) {
 	target := NormalizeNamedSessionTarget(spec.Identity)
-	if store.Store == nil || target == "" {
+	if store == (beads.SessionStore{}) || target == "" {
 		return beads.Bead{}, false, nil
 	}
 	items, err := ListAllSessionBeads(store, beads.ListQuery{})
