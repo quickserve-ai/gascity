@@ -366,12 +366,14 @@ func TestFinalizeDrainAckStoppedSessionPrunesOnlyItsOwnClose(t *testing.T) {
 		wantWitness       bool
 	}{
 		{
-			name:              "assigned work",
-			setup:             func(t *testing.T, s *drainAckPruneSeat) { assignWork(t, s.env.store, s.id) },
-			closeIfUnassigned: true,
-			wantStatus:        "open",
-			wantState:         "asleep",
-			wantSleepReason:   "idle",
+			// At a call site that may not close, the seat keeps its work and
+			// sleeps. Where it may close, ga-x99xh0 tears the seat down: see
+			// TestFinalizeDrainAckTeardownReleasesWorkWithoutPruning.
+			name:            "assigned work",
+			setup:           func(t *testing.T, s *drainAckPruneSeat) { assignWork(t, s.env.store, s.id) },
+			wantStatus:      "open",
+			wantState:       "asleep",
+			wantSleepReason: "idle",
 		},
 		{
 			name: "operator suspended",
@@ -438,6 +440,37 @@ func TestFinalizeDrainAckStoppedSessionPrunesOnlyItsOwnClose(t *testing.T) {
 				t.Fatalf("rig-root removals = %q, want none; stderr=%s", s.removes, s.env.stderr.String())
 			}
 		})
+	}
+}
+
+// A pool seat that drain-acked while holding work is closed and its work goes
+// back to the queue in the same act (ga-x99xh0). That close removes no
+// worker_dir: the released work may still need what is in it.
+func TestFinalizeDrainAckTeardownReleasesWorkWithoutPruning(t *testing.T) {
+	s := newDrainAckPruneSeat(t, nil)
+	assignWork(t, s.env.store, s.id)
+	held, err := s.env.store.List(beads.ListQuery{Assignee: s.id})
+	if err != nil || len(held) != 1 {
+		t.Fatalf("assigned work = %d rows, err %v, want 1", len(held), err)
+	}
+
+	res := s.finalize(s.env.sessionInfo(s.id), true)
+
+	if !res.closed {
+		t.Fatalf("finalize result %+v, want the seat closed", res)
+	}
+	if status, state := s.status(t); status != "closed" || state != "drained" {
+		t.Fatalf("status/state = %q/%q, want closed/drained", status, state)
+	}
+	work, err := s.env.store.Get(held[0].ID)
+	if err != nil {
+		t.Fatalf("Get(%s): %v", held[0].ID, err)
+	}
+	if work.Status != "open" || work.Assignee != "" {
+		t.Fatalf("work = %q assigned to %q, want open and unassigned", work.Status, work.Assignee)
+	}
+	if len(s.removes) != 0 || s.rig.removeInvoked {
+		t.Fatalf("rig-root removals = %q, want none; stderr=%s", s.removes, s.env.stderr.String())
 	}
 }
 
