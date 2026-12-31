@@ -177,6 +177,9 @@ type startCandidate struct {
 	// never clears its key (ga-b6v4xy). Nothing is sent to it, so no resume
 	// prompt is chosen (chooseResumePrompt).
 	adoptingLive bool
+	// relaunching marks the prepare of an agent respawned in its warm box: its
+	// old process still runs, and may write to its conversation, until then.
+	relaunching bool
 
 	// configured mirrors configuredNames[name()] at the pipeline's true
 	// construction site (reconcileSessionBeadsTracedWithNamedDemand). It
@@ -2663,6 +2666,9 @@ func startPreparedStartCandidate(
 					if raw, err := store.Get(item.candidate.info.ID); err == nil {
 						// The live process may be in another conversation than the
 						// one the prepare read, so it gets the full text.
+						if item.cfg.FreshNudge != "" {
+							log.Printf("session %q is already up: a claim nudge carries the full start prompt", name)
+						}
 						deliverWarmBindClaimNudge(ctx, sp, store, &raw, item.cfg.ForFreshConversation().Nudge, warmClaim)
 					}
 				}

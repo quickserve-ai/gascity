@@ -139,7 +139,7 @@ func prepareRow(r effectReads, w *World, row session.Info, tp TemplateParams, tr
 }
 
 // prepareCandidate is prepareRow of a candidate, which may be a runtime
-// being adopted (adoptingLive).
+// being adopted (adoptingLive) or replaced (relaunching).
 func prepareCandidate(r effectReads, w *World, candidate startCandidate, transcript sessTranscriptState) (*preparedStart, error) {
 	// The claimed-work probe reads the seat's work through the city work
 	// legs (NEW2-1), never the sessions store.

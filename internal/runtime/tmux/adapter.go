@@ -1977,9 +1977,10 @@ func launchOrchestration(ctx context.Context, ops startOps, name string, cfg run
 		}
 	}
 
-	// Both dialog passes share the one Enter that answers Claude's resume menu.
-	var resumeMenuAnswered bool
-	dialogOpts := []runtime.StartupDialogOption{runtime.WithResumeMenuAnswered(&resumeMenuAnswered)}
+	// Both dialog passes share the one Enter that answers Claude's resume menu,
+	// which chooses the summary of the conversation over the whole of it.
+	var resumedFromSummary bool
+	dialogOpts := []runtime.StartupDialogOption{runtime.WithResumeMenuAnswered(&resumedFromSummary)}
 
 	// Step 3: Accept startup dialogs (workspace trust + bypass permissions).
 	// Always attempted when process names are set, since any Claude-like
@@ -2022,8 +2023,11 @@ func launchOrchestration(ctx context.Context, ops startOps, name string, cfg run
 		if launchResumesClaude(cfg) {
 			dialogOpts = append(dialogOpts, runtime.WithResumeMenuGrace(runtime.ResumeMenuGrace))
 		}
-		if err := ops.acceptStartupDialogs(ctx, name, dialogOpts...); errors.Is(err, runtime.ErrWorkspaceTrustUnconfirmed) ||
-			errors.Is(err, runtime.ErrClaudeResumeUnanswered) {
+		err := ops.acceptStartupDialogs(ctx, name, dialogOpts...)
+		if errors.Is(err, runtime.ErrClaudeResumeUnanswered) {
+			resumedFromSummary = true // whoever answers it may choose the summary
+		}
+		if errors.Is(err, runtime.ErrWorkspaceTrustUnconfirmed) || errors.Is(err, runtime.ErrClaudeResumeUnanswered) {
 			_, _ = fmt.Fprintf(startupDialogWarningOut, "warning: session %q: %v\n", name, err)
 		}
 		if err := ctx.Err(); err != nil {
@@ -2049,9 +2053,13 @@ func launchOrchestration(ctx context.Context, ops startOps, name string, cfg run
 	}
 	runSessionSetup(ctx, ops, name, cfg, os.Stderr, setupTimeout)
 
-	// Step 6: Send nudge text if configured.
+	// Step 6: Send nudge text if configured. A summary may leave out what the
+	// nudge counts on the conversation to hold.
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if resumedFromSummary {
+		cfg = cfg.ForFreshConversation()
 	}
 	if cfg.Nudge != "" {
 		if err := sendStartupNudgeWithRetry(ctx,

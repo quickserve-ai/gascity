@@ -190,7 +190,7 @@ func relaunchCall(ctx context.Context, c txCaps, p relaunchPlan) (relaunched, er
 		out.Err = errors.New(causeRelaunchLoginMoved)
 		return out, nil
 	}
-	prepared, err := prepareRow(c.reads, p.w, p.row, p.tp, transcriptOf(c.reads, p.w, p.row, p.tp))
+	prepared, err := prepareCandidate(c.reads, p.w, startCandidate{info: p.row, tp: p.tp, relaunching: true}, transcriptOf(c.reads, p.w, p.row, p.tp))
 	switch {
 	case err != nil:
 		out.Err = err

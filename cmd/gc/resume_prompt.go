@@ -34,6 +34,7 @@ const (
 	resumePromptHeld          resumePromptReason = "held"
 	resumePromptNotResumed    resumePromptReason = "launch-does-not-resume-it"
 	resumePromptRuntime       resumePromptReason = "runtime-not-known-to-resume"
+	resumePromptStillRunning  resumePromptReason = "process-still-running"
 	resumePromptNoBeacon      resumePromptReason = "prompt-has-no-beacon-and-body"
 	resumePromptFileMissing   resumePromptReason = "conversation-file-missing"
 	resumePromptFileAmbiguous resumePromptReason = "conversation-file-ambiguous"
@@ -48,7 +49,7 @@ const (
 // chooseResumePrompt returns the short wake line for a resume whose
 // conversation still holds the start prompt it would be sent, and "" when the
 // full prompt must be sent: it is not known to hold it. The choice is made for
-// the claude family only, and logged once with its reason; the log never
+// claude only (the rule loginMoved applies), and logged once with its reason; the log never
 // carries conversation or prompt text.
 //
 // launch is the prepared launch, roots the transcript roots it reads
@@ -56,7 +57,7 @@ const (
 // and resumed whether launch.Command resumes the session's own conversation.
 func chooseResumePrompt(candidate startCandidate, tp TemplateParams, cfg *config.City, launch runtime.Config, roots []string, initialMessage string, resumed bool) string {
 	provider := sessionTranscriptProvider(tp.ResolvedProvider, candidate.info)
-	if candidate.adoptingLive || strings.TrimSpace(tp.Prompt) == "" || !strings.Contains(strings.ToLower(provider), "claude") {
+	if candidate.adoptingLive || strings.TrimSpace(tp.Prompt) == "" || !strings.EqualFold(provider, "claude") {
 		return ""
 	}
 	began := time.Now()
@@ -64,11 +65,13 @@ func chooseResumePrompt(candidate startCandidate, tp TemplateParams, cfg *config
 	var reason resumePromptReason
 	var err error
 	switch {
-	// A configured resume command can resume without naming a conversation
-	// ("--continue"), which may be another one.
-	case !resumed || !strings.Contains(launch.Command, sessionKey):
+	case !resumed || !commandResumesKey(launch.Command, sessionKey):
 		reason = resumePromptNotResumed
-	case !runsResumeHere(tp.EffectiveSessionProvider) || !runsResumeHere(os.Getenv("GC_SESSION")):
+	// The process being replaced may still write to its conversation, or
+	// compact it, after it is read here.
+	case candidate.relaunching:
+		reason = resumePromptStillRunning
+	case !runsResumeInTmux(tp, cfg):
 		reason = resumePromptRuntime
 	default:
 		reason, err = lookUpHeldPrompt(heldPromptLookup{
@@ -94,12 +97,35 @@ func chooseResumePrompt(candidate startCandidate, tp TemplateParams, cfg *config
 	return short
 }
 
-// runsResumeHere reports whether the named session runtime is known to run
-// the launch command as given on this host, so the conversation it resumes is
-// the one kept here. Others may host the session elsewhere (k8s) or in a
-// thread of their own (t3bridge).
-func runsResumeHere(runtimeName string) bool {
-	return isTmuxRuntimeName(runtimeName) || strings.TrimSpace(runtimeName) == "herdr"
+// commandResumesKey reports whether command resumes the claude conversation
+// sessionKey by name. A configured resume command need not: "--continue"
+// takes the latest conversation, whatever else the command mentions.
+func commandResumesKey(command, sessionKey string) bool {
+	named := false
+	args := strings.Fields(command)
+	for i, arg := range args {
+		flag, value, inline := strings.Cut(strings.Trim(arg, `'"`), "=")
+		switch flag {
+		case "--continue", "-c":
+			return false
+		case "--resume", "-r":
+			if !inline && i+1 < len(args) {
+				value = args[i+1]
+			}
+			named = strings.Trim(value, `'"`) == sessionKey
+		}
+	}
+	return named && sessionKey != ""
+}
+
+// runsResumeInTmux reports whether every setting that can choose tp's session
+// runtime chooses tmux, which runs the launch command as given on this host
+// and sends the full prompt when the resume turns out to be from a summary.
+// Others may host the session elsewhere (k8s), in a thread of their own
+// (t3bridge), or wrap its first turn (herdr).
+func runsResumeInTmux(tp TemplateParams, cfg *config.City) bool {
+	return isTmuxRuntimeName(tp.EffectiveSessionProvider) && isTmuxRuntimeName(os.Getenv("GC_SESSION")) &&
+		(cfg == nil || isTmuxRuntimeName(cfg.Session.Provider))
 }
 
 // shortWakeLine is what a resume that still holds prompt is sent: prompt's

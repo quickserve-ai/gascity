@@ -60,8 +60,11 @@ type fakeStartOps struct {
 	killErr                error
 	waitCommandErr         error
 	// acceptStartupDialogsOpts records how many options each pass was given.
-	acceptStartupDialogsOpts   []int
-	acceptStartupDialogsErr    error
+	acceptStartupDialogsOpts []int
+	acceptStartupDialogsErr  error
+	// resumeMenu, if set, is a pane showing Claude's resume menu until it gets
+	// a key; each dialog pass reads it with the real reader.
+	resumeMenu                 string
 	waitReadyErr               error
 	waitCommandHook            func()
 	acceptStartupDialogsHook   func()
@@ -161,11 +164,16 @@ func (f *fakeStartOps) waitForCommand(_ context.Context, name string, timeout ti
 	return f.waitCommandErr
 }
 
-func (f *fakeStartOps) acceptStartupDialogs(_ context.Context, name string, opts ...runtime.StartupDialogOption) error {
+func (f *fakeStartOps) acceptStartupDialogs(ctx context.Context, name string, opts ...runtime.StartupDialogOption) error {
 	f.calls = append(f.calls, startCall{method: "acceptStartupDialogs", name: name})
 	f.acceptStartupDialogsOpts = append(f.acceptStartupDialogsOpts, len(opts))
 	if f.acceptStartupDialogsHook != nil {
 		f.acceptStartupDialogsHook()
+	}
+	if f.resumeMenu != "" {
+		return runtime.AcceptStartupDialogsWithTimeout(ctx, time.Second,
+			func(int) (string, error) { return f.resumeMenu, nil },
+			func(...string) error { f.resumeMenu = "❯ \n"; return nil }, opts...)
 	}
 	return f.acceptStartupDialogsErr
 }
@@ -3612,6 +3620,39 @@ func TestDoStartSession_ResumedStartWatchesForTheResumeMenu(t *testing.T) {
 	}
 	if got := warnings.String(); strings.Count(got, "resume menu left unanswered") != 1 || !strings.Contains(got, `"gc-city-brett"`) {
 		t.Fatalf("warnings = %q, want one unanswered-menu warning naming the session", got)
+	}
+}
+
+// A resume from the summary may have lost what a short nudge counts on, so it
+// is sent FreshNudge instead; so is one whose menu waits for a person.
+func TestDoStartSession_ResumeFromSummarySendsFreshNudge(t *testing.T) {
+	old := startupDialogWarningOut
+	startupDialogWarningOut = io.Discard
+	t.Cleanup(func() { startupDialogWarningOut = old })
+	const menu = "  Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.\n\n" +
+		"  ❯ 1. Resume from summary (instant, recommended)\n    2. Resume full session as-is\n    3. Don't ask again\n\n" +
+		"  enter to confirm · esc to cancel\n"
+	for name, tc := range map[string]struct {
+		ops  *fakeStartOps
+		want string
+	}{
+		"whole conversation": {&fakeStartOps{hasSessionResult: true}, "short line"},
+		"summary":            {&fakeStartOps{hasSessionResult: true, resumeMenu: menu}, "full prompt"},
+		"menu left waiting":  {&fakeStartOps{hasSessionResult: true, acceptStartupDialogsErr: runtime.ErrClaudeResumeUnanswered}, "full prompt"},
+	} {
+		cfg := runtime.Config{Command: "claude --resume 0c5f", ReadyPromptPrefix: "> ", ProcessNames: []string{"claude"}, Nudge: "short line", FreshNudge: "full prompt"}
+		if err := doStartSession(context.Background(), tc.ops, "gc-city-worker", cfg, DefaultConfig().SetupTimeout); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var sent []string
+		for _, call := range tc.ops.calls {
+			if call.method == "sendKeys" {
+				sent = append(sent, call.command)
+			}
+		}
+		if !slices.Equal(sent, []string{tc.want}) {
+			t.Errorf("%s: sent %q, want %q", name, sent, tc.want)
+		}
 	}
 }
 

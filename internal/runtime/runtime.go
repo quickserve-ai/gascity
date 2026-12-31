@@ -1316,9 +1316,9 @@ type Config struct {
 	// Excluded from every fingerprint.
 	FreshOnly bool
 
-	// FreshNudge is the Nudge to send instead to any conversation but the one
-	// this config was prepared to resume, such as the fresh one a failed resume
-	// is retried as. It is set only when Nudge leaves out what the resumed
+	// FreshNudge is the Nudge to send instead to any conversation but the whole
+	// of the one this config was prepared to resume, such as the fresh one a
+	// failed resume is retried as, or a summary of it. It is set only when Nudge leaves out what the resumed
 	// conversation already holds; empty means Nudge serves both. Apply it with
 	// ForFreshConversation.
 	// Excluded from every fingerprint, like Nudge.

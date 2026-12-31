@@ -90,7 +90,8 @@ type resumePromptCase struct {
 	runtime                string
 	observed               []string
 	meta                   map[string]string
-	adopting               bool
+	adopting, relaunching  bool
+	cityRuntime            string
 }
 
 func newResumePromptCase(t *testing.T, transcript string) *resumePromptCase {
@@ -134,7 +135,9 @@ func (c *resumePromptCase) prepare(t *testing.T) (*preparedStart, string) {
 		ResolvedProvider: c.provider, Env: maps.Clone(account), OperatorEnv: account, EffectiveSessionProvider: c.runtime,
 	}
 	tp.Hints.Nudge = resumePromptNudge
-	prepared, _, err := buildPreparedStart(startCandidate{info: sessiontest.SeedBead(t, row), tp: tp, adoptingLive: c.adopting}, &config.City{Daemon: config.DaemonConfig{ObservePaths: c.observed}}, store)
+	prepared, _, err := buildPreparedStart(startCandidate{info: sessiontest.SeedBead(t, row), tp: tp, adoptingLive: c.adopting, relaunching: c.relaunching}, &config.City{
+		Daemon: config.DaemonConfig{ObservePaths: c.observed}, Session: config.SessionConfig{Provider: c.cityRuntime},
+	}, store)
 	if err != nil {
 		t.Fatalf("buildPreparedStart: %v", err)
 	}
@@ -344,23 +347,37 @@ func TestResumePromptFullWhenABranchLacksIt(t *testing.T) {
 // A resume command that names no conversation may resume another one.
 func TestResumePromptFullWhenCommandDoesNotNameConversation(t *testing.T) {
 	c := newResumePromptCase(t, (&conversation{t: t}).prompt(resumePromptAt(1)).text())
-	c.provider.ResumeCommand = "claude --continue"
-	c.wantFull(t, resumePromptNotResumed)
-	c.provider.ResumeCommand = "claude --resume {{.SessionKey}}"
-	c.wantShort(t)
+	for _, c.provider.ResumeCommand = range []string{
+		"claude --continue", "claude --continue --name {{.SessionKey}}", "claude --name {{.SessionKey}} --resume other",
+	} {
+		c.wantFull(t, resumePromptNotResumed)
+	}
+	for _, c.provider.ResumeCommand = range []string{"claude --resume {{.SessionKey}}", "claude --resume={{.SessionKey}} --model opus"} {
+		c.wantShort(t)
+	}
 }
 
 func TestResumePromptByRuntime(t *testing.T) {
 	c := newResumePromptCase(t, (&conversation{t: t}).prompt(resumePromptAt(1)).text())
-	for _, c.runtime = range []string{"", "tmux", "herdr"} {
+	for _, c.runtime = range []string{"", "tmux"} {
 		c.wantShort(t)
 	}
-	for _, c.runtime = range []string{"t3bridge", "k8s", "hybrid", "custom"} {
+	for _, c.runtime = range []string{"t3bridge", "k8s", "hybrid", "herdr", "custom"} {
 		c.wantFull(t, resumePromptRuntime)
 	}
-	c.runtime = "tmux"
+	c.runtime, c.cityRuntime = "tmux", "t3bridge" // the city's own runtime can win over the agent's
+	c.wantFull(t, resumePromptRuntime)
+	c.cityRuntime = ""
 	t.Setenv("GC_SESSION", "k8s") // provider construction honors it before the config
 	c.wantFull(t, resumePromptRuntime)
+}
+
+// An agent respawned in its warm box may still be writing to its conversation
+// while the relaunch is prepared.
+func TestResumePromptFullOnRelaunch(t *testing.T) {
+	c := newResumePromptCase(t, (&conversation{t: t}).prompt(resumePromptAt(1)).text())
+	c.relaunching = true
+	c.wantFull(t, resumePromptStillRunning)
 }
 
 // A fresh start and a handoff open a new conversation: they get the full
@@ -393,13 +410,17 @@ func TestResumePromptFreshStartAndHandoffGetFullPrompt(t *testing.T) {
 
 func TestResumePromptNonClaudeUnchanged(t *testing.T) {
 	c := newResumePromptCase(t, (&conversation{t: t}).prompt(resumePromptAt(1)).text())
-	c.provider = &config.ResolvedProvider{Name: "codex", Command: "codex", ResumeFlag: "resume", ResumeStyle: "subcommand"}
-	prepared, logged := c.prepare(t)
-	if want := c.prompt + startupPromptNudgeSeparator + resumePromptNudge; prepared.cfg.Nudge != want || prepared.cfg.FreshNudge != "" {
-		t.Errorf("nudge %q, FreshNudge %q; want the full prompt as before", prepared.cfg.Nudge, prepared.cfg.FreshNudge)
-	}
-	if logged != "" {
-		t.Errorf("logged %q, want no choice for a provider it is not made for", logged)
+	for _, c.provider = range []*config.ResolvedProvider{
+		{Name: "codex", Command: "codex", ResumeFlag: "resume", ResumeStyle: "subcommand"},
+		{Name: "custom", Command: "claude-migration", SessionIDFlag: "--session-id", ResumeFlag: "--resume", ResumeStyle: "flag"},
+	} {
+		prepared, logged := c.prepare(t)
+		if want := c.prompt + startupPromptNudgeSeparator + resumePromptNudge; prepared.cfg.Nudge != want || prepared.cfg.FreshNudge != "" {
+			t.Errorf("%s: nudge %q, FreshNudge %q; want the full prompt as before", c.provider.Command, prepared.cfg.Nudge, prepared.cfg.FreshNudge)
+		}
+		if logged != "" {
+			t.Errorf("%s: logged %q, want no choice for a provider it is not made for", c.provider.Command, logged)
+		}
 	}
 }
 
