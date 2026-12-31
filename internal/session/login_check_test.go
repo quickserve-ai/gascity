@@ -129,11 +129,16 @@ func loginEnv(dir string) runtime.Config {
 func TestSendStartsFreshAcrossLoginMove(t *testing.T) {
 	mgr, sp, info, key := newStoppedLoginSession(t, LaunchLoginKey(testLoginDirA)+"/%k")
 	resumeCmd := "claude --dangerously --resume " + key
-	if _, err := mgr.Send(context.Background(), testActor(mgr, ActorOperator), info.ID, "hello", resumeCmd, loginEnv(testLoginDirB)); err != nil {
+	hints := loginEnv(testLoginDirB)
+	hints.Nudge, hints.FreshNudge = "short line", "full prompt"
+	if _, err := mgr.Send(context.Background(), testActor(mgr, ActorOperator), info.ID, "hello", resumeCmd, hints); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	if len(sp.commands) != 1 {
 		t.Fatalf("expected exactly one launch, got %q", sp.commands)
+	}
+	if got := sp.nudges[len(sp.nudges)-1]; got != "full prompt" {
+		t.Errorf("nudge = %q, want the one for a fresh conversation", got)
 	}
 	if got := sp.commands[0]; got != "claude --dangerously" {
 		t.Errorf("launch = %q, want the fresh start %q", got, "claude --dangerously")

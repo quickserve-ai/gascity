@@ -20,10 +20,12 @@ type recordingStartupDeathProvider struct {
 	*runtime.Fake
 	armed    bool
 	commands []string
+	nudges   []string
 }
 
 func (p *recordingStartupDeathProvider) Start(ctx context.Context, name string, cfg runtime.Config) error {
 	p.commands = append(p.commands, cfg.Command)
+	p.nudges = append(p.nudges, cfg.Nudge)
 	if p.armed {
 		p.armed = false
 		return fmt.Errorf("%w: session %q", runtime.ErrSessionDiedDuringStartup, name)
@@ -279,5 +281,31 @@ func TestEnsureRunning_EmptySessionKeyStripsDivergedSessionIDAndStartsFresh(t *t
 	}
 	if relaunch != "claude --dangerously" {
 		t.Errorf("relaunch = %q, want the bare start command %q", relaunch, "claude --dangerously")
+	}
+}
+
+// A resume that dies on its key is retried as a fresh conversation, which
+// holds nothing a short resume nudge left out: the retry must send FreshNudge.
+func TestStaleKeyRetrySendsFreshNudge(t *testing.T) {
+	for name, start := range map[string]func(*testing.T, *Manager, string, string, runtime.Config) error{
+		"send": func(_ *testing.T, mgr *Manager, id, cmd string, cfg runtime.Config) error {
+			_, err := mgr.Send(context.Background(), testActor(mgr, ActorOperator), id, "hello", cmd, cfg)
+			return err
+		},
+		"runtime only": func(t *testing.T, mgr *Manager, id, cmd string, cfg runtime.Config) error {
+			return mgr.StartRuntimeOnly(context.Background(), runtimeOnlyActor(t, mgr, id), id, cmd, cfg)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mgr, sp, info, key := newSuspendedResumableSession(t)
+			sp.armed, sp.nudges = true, nil // the create's own start is not under test
+			cfg := runtime.Config{WorkDir: "/tmp", Nudge: "short line", FreshNudge: "full prompt"}
+			if err := start(t, mgr, info.ID, "claude --dangerously --resume "+key, cfg); err != nil {
+				t.Fatalf("start: %v", err)
+			}
+			if got := strings.Join(sp.nudges, "|"); got != "short line|full prompt" {
+				t.Fatalf("starts sent %q, want the short line, then the full prompt", got)
+			}
+		})
 	}
 }

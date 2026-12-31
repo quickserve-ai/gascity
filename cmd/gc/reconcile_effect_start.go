@@ -78,7 +78,7 @@ func prepareAdoption(_ context.Context, r effectReads, v txView) (*preparedStart
 		return nil, errTemplateUnresolved
 	}
 	repaired := foldInfo(v.Row, concretePoolWorkDirRepairPatch(startCandidate{info: v.Row, tp: res.TP}, v.World.CityPath, v.World.Env.Cfg)) // the dir prepare launches in
-	prepared, err := prepareRow(r, v.World, v.Row, res.TP, transcriptProbeOf(r, v.World, repaired, res.TP))
+	prepared, err := prepareCandidate(r, v.World, startCandidate{info: v.Row, tp: res.TP, adoptingLive: true}, transcriptProbeOf(r, v.World, repaired, res.TP))
 	if prepared != nil {
 		prepared.loginKey = "" // ga-sr0lhb: the running process may predate the current login; record it unknown
 	}
@@ -135,10 +135,16 @@ var errTemplateUnresolved = errors.New("v2 start: the row's template is unresolv
 // transcript state (S-1) through the read-only stores, with legacy's task
 // work dir resolver over the pass's assigned work: it writes nothing.
 func prepareRow(r effectReads, w *World, row session.Info, tp TemplateParams, transcript sessTranscriptState) (*preparedStart, error) {
+	return prepareCandidate(r, w, startCandidate{info: row, tp: tp}, transcript)
+}
+
+// prepareCandidate is prepareRow of a candidate, which may be a runtime
+// being adopted (adoptingLive).
+func prepareCandidate(r effectReads, w *World, candidate startCandidate, transcript sessTranscriptState) (*preparedStart, error) {
 	// The claimed-work probe reads the seat's work through the city work
 	// legs (NEW2-1), never the sessions store.
-	sources := dispatchOptionSources{claimedWork: reachableClaimedWorkProbe(seatWorkFor(r.legs, releaseScope(row, w.Env.Cfg)))}
-	prepared, _, err := buildPreparedStartWithTranscript(startCandidate{info: row, tp: tp}, w.CityPath, w.Env.Cfg, r.city, taskWorkDirs(w), sources, &transcript)
+	sources := dispatchOptionSources{claimedWork: reachableClaimedWorkProbe(seatWorkFor(r.legs, releaseScope(candidate.info, w.Env.Cfg)))}
+	prepared, _, err := buildPreparedStartWithTranscript(candidate, w.CityPath, w.Env.Cfg, r.city, taskWorkDirs(w), sources, &transcript)
 	return prepared, err
 }
 

@@ -56,3 +56,19 @@ func TestFormatBeacon_ContainsTimestamp(t *testing.T) {
 		t.Errorf("timestamp %q not parseable: %v", parts[1], err)
 	}
 }
+
+func TestCutBeacon(t *testing.T) {
+	ts := time.Date(2026, 2, 26, 15, 30, 0, 0, time.UTC)
+	identity, rest, ok := CutBeacon(FormatBeaconAt("bright-lights", "hello-world/worker", false, ts) + "\n\n# Role\nbody")
+	if !ok || identity != "[bright-lights] hello-world/worker" || rest != "\n# Role\nbody" {
+		t.Errorf("CutBeacon() = %q, %q, %v", identity, rest, ok)
+	}
+	if _, rest, ok := CutBeacon(FormatBeaconAt("bright-lights", "worker", false, ts)); !ok || rest != "" {
+		t.Errorf("CutBeacon(beacon alone) = %q, %v; want an empty rest", rest, ok)
+	}
+	for _, text := range []string{"", "# Role\nbody", "[bright-lights] worker\nbody", "[bright-lights] worker \u2022 yesterday\nbody", "see [bright-lights] worker \u2022 2026-02-26T15:30:00\nbody"} {
+		if _, _, ok := CutBeacon(text); ok {
+			t.Errorf("CutBeacon(%q) ok, want no beacon", text)
+		}
+	}
+}

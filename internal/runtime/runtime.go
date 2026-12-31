@@ -1315,6 +1315,23 @@ type Config struct {
 	// start effect sets it (CONTRACT v5 S1, I24); legacy never does.
 	// Excluded from every fingerprint.
 	FreshOnly bool
+
+	// FreshNudge is the Nudge to send instead to any conversation but the one
+	// this config was prepared to resume, such as the fresh one a failed resume
+	// is retried as. It is set only when Nudge leaves out what the resumed
+	// conversation already holds; empty means Nudge serves both. Apply it with
+	// ForFreshConversation.
+	// Excluded from every fingerprint, like Nudge.
+	FreshNudge string
+}
+
+// ForFreshConversation is c for a conversation other than the one it was
+// prepared to resume: its Nudge is FreshNudge when one is set.
+func (c Config) ForFreshConversation() Config {
+	if c.FreshNudge != "" {
+		c.Nudge, c.FreshNudge = c.FreshNudge, ""
+	}
+	return c
 }
 
 // OverlayProviderNames returns the effective provider overlay slots to stage for

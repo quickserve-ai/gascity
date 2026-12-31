@@ -431,6 +431,10 @@ func (m *Manager) retryFreshStartAfterStaleKey(
 		}
 		return false, err
 	}
+	if cfg.FreshNudge != "" {
+		log.Printf("session: resume of %q starts a fresh conversation instead; sending its full start prompt", id)
+		cfg = cfg.ForFreshConversation()
+	}
 	cfg.Command = freshCmd
 	// Refuse the fresh start if a prior escaped process for this session could
 	// not be confirmed dead: a survivor would race this replacement for the
@@ -752,6 +756,7 @@ func (m *Manager) ensureRunningOn(ctx context.Context, by Actor, id string, b be
 		}
 		log.Printf("session: %s was started under another Claude login; starting it fresh, prior key stamped", id)
 		resumeCommand = freshCmd
+		hints = hints.ForFreshConversation()
 	}
 
 	cfg := hints

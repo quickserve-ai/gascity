@@ -125,6 +125,7 @@ var excludedFromCore = map[string]string{
 	"PackOverlayDirs":        "additive pack file staging, not hashed",
 	"PromptSuffix":           "volatile beacon text, deliberately excluded",
 	"PromptFlag":             "command-reconstruction hint, not hashed",
+	"FreshNudge":             "post-ready typed text of a resume that starts fresh",
 	"FreshOnly":              "per-call Start mode (LL6), not config identity",
 }
 

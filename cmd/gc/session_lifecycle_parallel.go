@@ -174,7 +174,8 @@ type startCandidate struct {
 	// adoptingLive marks the prepare of a runtime that is already running
 	// (pending-create recovery): its conversation is the live process's, so
 	// no login move is judged against it (ga-sr0lhb) and an absent transcript
-	// never clears its key (ga-b6v4xy).
+	// never clears its key (ga-b6v4xy). Nothing is sent to it, so no resume
+	// prompt is chosen (chooseResumePrompt).
 	adoptingLive bool
 
 	// configured mirrors configuredNames[name()] at the pipeline's true
@@ -1479,6 +1480,11 @@ func buildPreparedStartWithTranscript(
 		agentCfg.PromptSuffix = ""
 		agentCfg.PromptFlag = ""
 		agentCfg.Nudge = restartPromptNudge(tp.Prompt, tp.Hints.Nudge)
+		if short := chooseResumePrompt(candidate, tp, cfg, agentCfg, transcriptRoots, sessionOverrides["initial_message"], resumed); short != "" {
+			// A resume that dies on its key is retried fresh with this same
+			// config: that conversation needs the full prompt.
+			agentCfg.FreshNudge, agentCfg.Nudge = agentCfg.Nudge, short
+		}
 		if agentCfg.Env != nil {
 			delete(agentCfg.Env, startupPromptDeliveredEnv)
 		}
@@ -2655,7 +2661,9 @@ func startPreparedStartCandidate(
 				// cold-Start nudge. Best-effort; never fails the (successful) warm start.
 				if store != nil {
 					if raw, err := store.Get(item.candidate.info.ID); err == nil {
-						deliverWarmBindClaimNudge(ctx, sp, store, &raw, item.cfg.Nudge, warmClaim)
+						// The live process may be in another conversation than the
+						// one the prepare read, so it gets the full text.
+						deliverWarmBindClaimNudge(ctx, sp, store, &raw, item.cfg.ForFreshConversation().Nudge, warmClaim)
 					}
 				}
 				return false, nil
