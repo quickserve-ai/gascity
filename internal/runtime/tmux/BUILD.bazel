@@ -16,6 +16,7 @@ go_library(
         "process_group_unix.go",
         "process_group_windows.go",
         "process_signal.go",
+        "resume_nudge.go",
         "seams.go",
         "secretenv.go",
         "server_socket_probe.go",

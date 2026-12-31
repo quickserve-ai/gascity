@@ -152,6 +152,12 @@ func TestScanClaudeContextReportsWhatItCannotRead(t *testing.T) {
 		"content is a number":    map[string]any{"role": "user", "content": 7},
 		"content is missing":     map[string]any{"role": "user"},
 		"content block is text":  map[string]any{"role": "user", "content": []any{"secret"}},
+		"message is null":        nil,
+		"content is null":        map[string]any{"role": "user", "content": nil},
+		"block text is null":     map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": nil}}},
+		"block text is missing":  map[string]any{"role": "user", "content": []any{map[string]any{"type": "text"}}},
+		"second block is null":   map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": "x"}, map[string]any{"type": "text", "text": nil}}},
+		"block is null":          map[string]any{"role": "user", "content": []any{nil}},
 		"block text is a number": map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": 7}}},
 	} {
 		t.Run("prompt whose "+name, func(t *testing.T) {
@@ -163,6 +169,12 @@ func TestScanClaudeContextReportsWhatItCannotRead(t *testing.T) {
 			}
 		})
 	}
+	t.Run("prompt with no id", func(t *testing.T) {
+		_, _, err := scanClaudeLines(t, "first", first, claudeLine(t, "", "a", claudePromptFields("second")))
+		if !errors.Is(err, ErrClaudeContextMalformed) {
+			t.Fatalf("err = %v, want ErrClaudeContextMalformed", err)
+		}
+	})
 	t.Run("no file", func(t *testing.T) {
 		_, err := ScanClaudeContext(context.Background(), filepath.Join(t.TempDir(), "none.jsonl"), func(string) bool { return true })
 		if !errors.Is(err, os.ErrNotExist) {

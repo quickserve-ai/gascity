@@ -2666,9 +2666,9 @@ func startPreparedStartCandidate(
 					if raw, err := store.Get(item.candidate.info.ID); err == nil {
 						// The live process may be in another conversation than the
 						// one the prepare read, so it gets the full text.
-						sent := deliverWarmBindClaimNudge(ctx, sp, store, &raw, item.cfg.ForFreshConversation().Nudge, warmClaim)
-						if sent && item.cfg.FreshNudge != "" {
-							runtime.LogStartPromptReplaced(name, "session-already-up")
+						live := item.cfg.ForFreshConversation("session-already-up")
+						if deliverWarmBindClaimNudge(ctx, sp, store, &raw, live.Nudge, warmClaim) && live.NudgeReplaced != "" {
+							runtime.LogStartPromptReplaced(startLeaseName(item.candidate), live.NudgeReplaced)
 						}
 					}
 				}

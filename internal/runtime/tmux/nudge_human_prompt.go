@@ -727,6 +727,9 @@ type draftOwner struct {
 	// preSubmit is the composer draft resendGate's first read saw, just
 	// before the first submit ("" when it saw none or could not read one).
 	preSubmit string
+	// nudge, if set, is the nudge message is the chosen text of: a submit is
+	// withheld once that is no longer the text to send (nudgeMessage.mayKey).
+	nudge *nudgeMessage
 }
 
 // newDraftOwner makes the owner for message with the session's input
@@ -983,6 +986,9 @@ func (t *Tmux) humanPromptGuardOwning(session, target, stage string, checkDraft 
 	}
 	if reason != "" {
 		return &NudgeDeferredError{Session: session, Reason: reason, Stage: stage}
+	}
+	if owner != nil && owner.nudge != nil {
+		return owner.nudge.mayKey(strings.Join(lines, "\n"), owner.message)
 	}
 	return nil
 }

@@ -1321,17 +1321,23 @@ type Config struct {
 	// of the one this config was prepared to resume, such as the fresh one a
 	// failed resume is retried as, or a summary of it. It is set only when Nudge
 	// leaves out what the resumed conversation already holds; empty means Nudge
-	// serves both. Apply it with ForFreshConversation, and record that it was
-	// sent with LogStartPromptReplaced.
+	// serves both. Apply it with ForFreshConversation.
 	// Excluded from every fingerprint, like Nudge.
 	FreshNudge string
+
+	// NudgeReplaced says why Nudge is the FreshNudge of the config this one was
+	// made from, and is empty when it is not. The provider that sends such a
+	// nudge records it with LogStartPromptReplaced.
+	// Excluded from every fingerprint, like Nudge.
+	NudgeReplaced string
 }
 
 // ForFreshConversation is c for a conversation other than the one it was
-// prepared to resume: its Nudge is FreshNudge when one is set.
-func (c Config) ForFreshConversation() Config {
+// prepared to resume, because of reason: its Nudge is FreshNudge when one is
+// set.
+func (c Config) ForFreshConversation(reason string) Config {
 	if c.FreshNudge != "" {
-		c.Nudge, c.FreshNudge = c.FreshNudge, ""
+		c.Nudge, c.FreshNudge, c.NudgeReplaced = c.FreshNudge, "", reason
 	}
 	return c
 }

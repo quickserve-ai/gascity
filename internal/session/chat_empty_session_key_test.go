@@ -1,11 +1,9 @@
 package session
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
 	"testing"
 
@@ -23,11 +21,13 @@ type recordingStartupDeathProvider struct {
 	armed    bool
 	commands []string
 	nudges   []string
+	replaced []string // each start's Config.NudgeReplaced
 }
 
 func (p *recordingStartupDeathProvider) Start(ctx context.Context, name string, cfg runtime.Config) error {
 	p.commands = append(p.commands, cfg.Command)
 	p.nudges = append(p.nudges, cfg.Nudge)
+	p.replaced = append(p.replaced, cfg.NudgeReplaced)
 	if p.armed {
 		p.armed = false
 		return fmt.Errorf("%w: session %q", runtime.ErrSessionDiedDuringStartup, name)
@@ -300,30 +300,17 @@ func TestStaleKeyRetrySendsFreshNudge(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			mgr, sp, info, key := newSuspendedResumableSession(t)
-			sp.armed, sp.nudges = true, nil // the create's own start is not under test
+			sp.armed, sp.nudges, sp.replaced = true, nil, nil // the create's own start is not under test
 			cfg := runtime.Config{WorkDir: "/tmp", Nudge: "short line", FreshNudge: "full prompt"}
-			logged := captureSlog(t, func() {
-				if err := start(t, mgr, info.ID, "claude --dangerously --resume "+key, cfg); err != nil {
-					t.Fatalf("start: %v", err)
-				}
-			})
-			if n := strings.Count(logged, `msg="resume start prompt replaced" session=`+info.SessionName+" "); n != 1 {
-				t.Errorf("logged %d replacements for %s, want 1: %q", n, info.SessionName, logged)
+			if err := start(t, mgr, info.ID, "claude --dangerously --resume "+key, cfg); err != nil {
+				t.Fatalf("start: %v", err)
+			}
+			if got := strings.Join(sp.replaced, "|"); got != "|resume-key-stale" {
+				t.Errorf("starts were told %q replaced their nudge, want only the retry, for its stale key", got)
 			}
 			if got := strings.Join(sp.nudges, "|"); got != "short line|full prompt" {
 				t.Fatalf("starts sent %q, want the short line, then the full prompt", got)
 			}
 		})
 	}
-}
-
-// captureSlog returns what run logs through the default structured logger.
-func captureSlog(t *testing.T, run func()) string {
-	t.Helper()
-	var logged bytes.Buffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
-	defer slog.SetDefault(prev)
-	run()
-	return logged.String()
 }

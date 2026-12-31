@@ -1291,6 +1291,7 @@ type startOps interface {
 	paneDeadInfo(name string) (status, signal string)
 	recordStartCrash(name, paneContent, status, signal string) string
 	recordUnconfirmedNudge(name, message string, cause error) string
+	watchPane(name string, message *nudgeMessage) (stop func())
 	sendKeys(name string, message *nudgeMessage) error
 	paneBusy(name string) (bool, error)
 	setRemainOnExit(name string) error
@@ -1578,6 +1579,10 @@ func writeSessionDiagnosticFile(runtimeDir, name, filename, content string) (str
 		return "", fmt.Errorf("writing session diagnostic %s: %w", path, err)
 	}
 	return path, nil
+}
+
+func (o *tmuxStartOps) watchPane(name string, message *nudgeMessage) func() {
+	return o.tm.watchPane(name, message)
 }
 
 func (o *tmuxStartOps) sendKeys(name string, message *nudgeMessage) error {
@@ -1969,6 +1974,13 @@ func launchResumesClaude(cfg runtime.Config) bool {
 // is responsible for the lifecycle gating (one-shot / no-managed-hints) before
 // invoking this — these steps assume a managed, non-one-shot session.
 func launchOrchestration(ctx context.Context, ops startOps, name string, cfg runtime.Config, setupTimeout time.Duration) error {
+	// The startup nudge, sent last. Until then every read of the pane tells it
+	// whether the conversation may have changed; without the dialog passes, no
+	// step here looks for the menu that changes it.
+	nudge := &nudgeMessage{whole: cfg.Nudge, other: cfg.FreshNudge}
+	nudge.maybeOther.Store(!runtime.ShouldAcceptStartupDialogs(cfg))
+	defer ops.watchPane(name, nudge)()
+
 	// Step 2: Wait for agent command to appear (not still in shell).
 	if len(cfg.ProcessNames) > 0 {
 		_ = ops.waitForCommand(ctx, name, 30*time.Second) // best-effort, non-fatal
@@ -1977,17 +1989,9 @@ func launchOrchestration(ctx context.Context, ops startOps, name string, cfg run
 		}
 	}
 
-	// The startup nudge, sent last. Claude's resume menu offers a summary of the
-	// conversation in place of the whole of it, so the nudge is for another
-	// conversation once a pass saw that menu, whoever answered it, or could not
-	// look for it.
-	nudge := &nudgeMessage{whole: cfg.Nudge, other: cfg.FreshNudge, maybeOther: !runtime.ShouldAcceptStartupDialogs(cfg)}
-
-	// Both dialog passes share the one Enter that answers the resume menu.
+	// Both dialog passes share the one Enter that answers Claude's resume menu.
 	var resumeMenuAnswered bool
-	dialogOpts := []runtime.StartupDialogOption{
-		runtime.WithResumeMenuAnswered(&resumeMenuAnswered), runtime.WithResumeMenuSeen(&nudge.maybeOther),
-	}
+	dialogOpts := []runtime.StartupDialogOption{runtime.WithResumeMenuAnswered(&resumeMenuAnswered)}
 
 	// Step 3: Accept startup dialogs (workspace trust + bypass permissions).
 	// Always attempted when process names are set, since any Claude-like
@@ -1996,7 +2000,7 @@ func launchOrchestration(ctx context.Context, ops startOps, name string, cfg run
 		// Best-effort: a trust dialog left unconfirmed here is retried by
 		// the post-readiness pass below, which reports it if it persists.
 		if err := ops.acceptStartupDialogs(ctx, name, dialogOpts...); err != nil {
-			nudge.maybeOther = true
+			nudge.maybeOther.Store(true) // the pass did not get to the end of its looks
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -2011,6 +2015,7 @@ func launchOrchestration(ctx context.Context, ops startOps, name string, cfg run
 			ProcessNames:      cfg.ProcessNames,
 		}}
 		if err := ops.waitForReady(ctx, name, rc, startupReadyProbeTimeout(cfg)); err != nil {
+			nudge.maybeOther.Store(true) // it may not have been able to read the pane
 			if deadErr := failIfSessionDiedDuringStartupProbe(ops, name); deadErr != nil {
 				return deadErr
 			}
@@ -2034,7 +2039,7 @@ func launchOrchestration(ctx context.Context, ops startOps, name string, cfg run
 		}
 		err := ops.acceptStartupDialogs(ctx, name, dialogOpts...)
 		if err != nil {
-			nudge.maybeOther = true
+			nudge.maybeOther.Store(true)
 		}
 		if errors.Is(err, runtime.ErrWorkspaceTrustUnconfirmed) || errors.Is(err, runtime.ErrClaudeResumeUnanswered) {
 			_, _ = fmt.Fprintf(startupDialogWarningOut, "warning: session %q: %v\n", name, err)
@@ -2067,22 +2072,15 @@ func launchOrchestration(ctx context.Context, ops startOps, name string, cfg run
 		return err
 	}
 	if cfg.Nudge != "" {
-		attempts := 0
-		err := sendStartupNudgeWithRetry(ctx,
-			func() error {
-				// What an Enter that was not confirmed answered is not known.
-				if attempts++; attempts > 1 {
-					nudge.maybeOther = true
-				}
-				return ops.sendKeys(name, nudge)
-			},
+		if err := sendStartupNudgeWithRetry(ctx,
+			func() error { return ops.sendKeys(name, nudge) },
 			func(d time.Duration) { _ = sleepWithContext(ctx, d) },
-			func() (bool, error) { return ops.paneBusy(name) })
-		if nudge.other != "" && nudge.typed == nudge.other &&
-			(err == nil || errors.Is(err, ErrNudgeSubmitUnconfirmed) || errors.Is(err, ErrNudgeSubmitDeliveredUnobserved)) {
-			runtime.LogStartPromptReplaced(name, "conversation-may-be-a-summary")
-		}
-		if err != nil {
+			func() (bool, error) {
+				if nudge.submitted == "" {
+					return false, nil // whatever keeps the pane busy, it is not the nudge
+				}
+				return ops.paneBusy(name)
+			}); err != nil {
 			// A resume-mode (or cold-start) session's startup nudge races the
 			// TUI's own boot: readiness detection and the TUI actually being
 			// able to accept input are not the same moment, so a submit
@@ -2123,7 +2121,20 @@ func launchOrchestration(ctx context.Context, ops startOps, name string, cfg run
 			} else {
 				fmt.Fprintf(os.Stderr, "warning: startup nudge to %q delivered but not confirmed after retries: %v\n", name, err)
 			}
-			ops.recordUnconfirmedNudge(name, nudge.text(), err)
+			unconfirmed := nudge.typed
+			if unconfirmed == "" {
+				unconfirmed = nudge.text()
+			}
+			ops.recordUnconfirmedNudge(name, unconfirmed, err)
+		}
+		// Recorded here, where a submit is known to have gone out: the caller of a
+		// start is not told when the nudge was left unsent.
+		replaced := cfg.NudgeReplaced
+		if nudge.other != "" && nudge.submitted == nudge.other {
+			replaced = "conversation-may-be-a-summary"
+		}
+		if replaced != "" && nudge.submitted != "" {
+			runtime.LogStartPromptReplaced(name, replaced)
 		}
 	}
 

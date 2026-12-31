@@ -126,6 +126,7 @@ var excludedFromCore = map[string]string{
 	"PromptSuffix":           "volatile beacon text, deliberately excluded",
 	"PromptFlag":             "command-reconstruction hint, not hashed",
 	"FreshNudge":             "post-ready typed text of a resume that starts fresh",
+	"NudgeReplaced":          "why Nudge is a FreshNudge, for the log",
 	"FreshOnly":              "per-call Start mode (LL6), not config identity",
 }
 

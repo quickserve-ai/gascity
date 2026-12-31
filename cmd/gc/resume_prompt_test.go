@@ -182,7 +182,7 @@ func (c *resumePromptCase) wantShort(t *testing.T) *preparedStart {
 
 func (c *resumePromptCase) checkLog(t *testing.T, logged, choice string, reason resumePromptReason) {
 	t.Helper()
-	if n := strings.Count(logged, "resume start prompt chosen"); n != 1 || !strings.Contains(logged, "choice="+choice+" reason="+string(reason)+" ") {
+	if n := strings.Count(logged, `msg="resume start prompt chosen" session=worker `); n != 1 || !strings.Contains(logged, "choice="+choice+" reason="+string(reason)+" ") {
 		t.Errorf("logged %d decisions: %q; want one, choice=%s reason=%s", n, logged, choice, reason)
 	}
 	if strings.Contains(logged, "Do the work") {
@@ -378,6 +378,11 @@ func TestResumePromptFullWhenCommandDoesNotNameConversation(t *testing.T) {
 		`claude --append-system-prompt "previous command: --resume {{.SessionKey}} now"`,
 		`claude --append-system-prompt previous\ --resume\ {{.SessionKey}}`,
 		"claude -- --resume {{.SessionKey}}",
+		// A shell's own script: the words after it are the script's arguments.
+		"bash -lc 'exec claude --resume other' --resume {{.SessionKey}}",
+		"/bin/sh -c 'exec claude --resume other' --resume {{.SessionKey}}",
+		// Another program than the provider's.
+		"resume-seat --resume {{.SessionKey}}",
 		// Not one plain command: what it runs is not known.
 		"claude --resume '{{.SessionKey}}",
 		`claude --resume "{{.SessionKey}}`,

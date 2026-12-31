@@ -131,13 +131,11 @@ func TestSendStartsFreshAcrossLoginMove(t *testing.T) {
 	resumeCmd := "claude --dangerously --resume " + key
 	hints := loginEnv(testLoginDirB)
 	hints.Nudge, hints.FreshNudge = "short line", "full prompt"
-	logged := captureSlog(t, func() {
-		if _, err := mgr.Send(context.Background(), testActor(mgr, ActorOperator), info.ID, "hello", resumeCmd, hints); err != nil {
-			t.Fatalf("Send: %v", err)
-		}
-	})
-	if n := strings.Count(logged, `msg="resume start prompt replaced" session=`+info.SessionName+" "); n != 1 {
-		t.Errorf("logged %d replacements for %s, want 1: %q", n, info.SessionName, logged)
+	if _, err := mgr.Send(context.Background(), testActor(mgr, ActorOperator), info.ID, "hello", resumeCmd, hints); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if got := sp.replaced[len(sp.replaced)-1]; got != "login-moved" {
+		t.Errorf("the start was told %q replaced its nudge, want login-moved", got)
 	}
 	if len(sp.commands) != 1 {
 		t.Fatalf("expected exactly one launch, got %q", sp.commands)

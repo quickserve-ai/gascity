@@ -14,6 +14,7 @@ import (
 	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/config"
 	"github.com/gastownhall/gascity/internal/runtime"
+	"github.com/gastownhall/gascity/internal/runtime/tmux"
 )
 
 // warmBindNudgedForTriggerKey marks, on a pool slot's own session bead, the
@@ -131,7 +132,7 @@ func buildWarmClaimTriggerProbe(cfg *config.City, resolve warmClaimTriggerResolv
 // so a steady warm fleet pays nothing; the store read (unclaimed probe) and the
 // idle wait run only on the tick(s) right after a new binding, before the marker
 // is set. Best-effort throughout: it never fails the (already-successful) warm start.
-// It reports whether it sent the nudge.
+// It reports whether the nudge is known to have been sent.
 func deliverWarmBindClaimNudge(ctx context.Context, sp runtime.Provider, store beads.Store, session *beads.Bead, claimText string, probe warmClaimTriggerProbe) (sent bool) {
 	if sp == nil || store == nil || session == nil || probe == nil {
 		return false
@@ -173,7 +174,7 @@ func deliverWarmBindClaimNudge(ctx context.Context, sp runtime.Provider, store b
 		// safe (a claimed bead stops matching), and manual re-nudge remains the
 		// final escape hatch, as it was at the poller's give-up.
 		log.Printf("warm-bind claim nudge: %s failed for trigger %s: %v", name, triggerID, err)
-		return false
+		return errors.Is(err, tmux.ErrNudgeSubmitDeliveredUnobserved)
 	}
 	// Delivered: stamp the marker so this binding never nudges again. Persisted on
 	// the session bead → restart-safe; mirrored in-memory so the rest of this tick

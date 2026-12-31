@@ -6,6 +6,8 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -65,7 +67,8 @@ func chooseResumePrompt(candidate startCandidate, tp TemplateParams, cfg *config
 	var reason resumePromptReason
 	var err error
 	switch {
-	case !resumed || !commandResumesKey(launch.Command, sessionKey):
+	// A launch is only ever resumed with a resolved provider.
+	case !resumed || !commandResumesKey(launch.Command, sessionKey, tp.ResolvedProvider.Command):
 		reason = resumePromptNotResumed
 	// The process being replaced may still write to its conversation, or
 	// compact it, after it is read here.
@@ -84,7 +87,7 @@ func chooseResumePrompt(candidate startCandidate, tp TemplateParams, cfg *config
 		choice, short = "short", shortWakeLine(tp.Prompt, tp.Hints.Nudge)
 	}
 	attrs := []any{
-		slog.String("session", candidate.name()),
+		slog.String("session", startLeaseName(candidate)), // the name the start runs under
 		slog.String("agent", tp.DisplayName()),
 		slog.String("choice", choice),
 		slog.String("reason", string(reason)),
@@ -100,10 +103,14 @@ func chooseResumePrompt(candidate startCandidate, tp TemplateParams, cfg *config
 // commandResumesKey reports whether command resumes the claude conversation
 // sessionKey by name. A configured resume command need not: "--continue"
 // takes the latest conversation, whatever else the command mentions. A command
-// splitCommand cannot split is not known to.
-func commandResumesKey(command, sessionKey string) bool {
+// splitCommand cannot split is not known to, and neither is one that runs
+// another program than launcher, the provider's own command: what that program
+// does with the words is its own affair.
+func commandResumesKey(command, sessionKey, launcher string) bool {
 	args, ok := splitCommand(command)
-	if !ok || sessionKey == "" {
+	program, launcherOK := splitCommand(launcher)
+	if !ok || !launcherOK || sessionKey == "" || len(args) == 0 || len(program) == 0 ||
+		args[0] != program[0] || slices.ContainsFunc(args, isShellProgram) {
 		return false
 	}
 	named := false
@@ -122,6 +129,12 @@ func commandResumesKey(command, sessionKey string) bool {
 		}
 	}
 	return named
+}
+
+// isShellProgram reports whether word names a shell. One given a script to run
+// takes the words after it as that script's arguments, not as claude's.
+func isShellProgram(word string) bool {
+	return slices.Contains([]string{"sh", "bash", "dash", "ksh", "zsh", "fish"}, filepath.Base(word))
 }
 
 // splitCommand splits command into the words a shell runs it with. ok is false
