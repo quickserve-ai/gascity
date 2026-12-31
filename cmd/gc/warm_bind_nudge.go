@@ -131,34 +131,35 @@ func buildWarmClaimTriggerProbe(cfg *config.City, resolve warmClaimTriggerResolv
 // so a steady warm fleet pays nothing; the store read (unclaimed probe) and the
 // idle wait run only on the tick(s) right after a new binding, before the marker
 // is set. Best-effort throughout: it never fails the (already-successful) warm start.
-func deliverWarmBindClaimNudge(ctx context.Context, sp runtime.Provider, store beads.Store, session *beads.Bead, claimText string, probe warmClaimTriggerProbe) {
+// It reports whether it sent the nudge.
+func deliverWarmBindClaimNudge(ctx context.Context, sp runtime.Provider, store beads.Store, session *beads.Bead, claimText string, probe warmClaimTriggerProbe) (sent bool) {
 	if sp == nil || store == nil || session == nil || probe == nil {
-		return
+		return false
 	}
 	if strings.TrimSpace(session.Metadata["pool_managed"]) != "true" {
-		return // pool slots only
+		return false // pool slots only
 	}
 	name := strings.TrimSpace(session.Metadata["session_name"])
 	if name == "" {
-		return
+		return false
 	}
 	triggerID := strings.TrimSpace(session.Metadata[beadmeta.TriggerBeadIDMetadataKey])
 	if triggerID == "" {
-		return // no bound work → nothing to claim
+		return false // no bound work → nothing to claim
 	}
 	claimText = strings.TrimSpace(claimText)
 	if claimText == "" {
-		return // no claim instruction resolved → nothing to deliver
+		return false // no claim instruction resolved → nothing to deliver
 	}
 	// Once-per-binding: the marker records the trigger we last nudged for. A match
 	// means this binding was already handled (this tick, a prior tick, or before a
 	// restart) — skip. A new/different binding mismatches and fires again.
 	if strings.TrimSpace(session.Metadata[warmBindNudgedForTriggerKey]) == triggerID {
-		return
+		return false
 	}
 	// Churn invariant: only nudge while the trigger is genuinely unclaimed.
 	if !probe(*session) {
-		return
+		return false
 	}
 	// Never inject mid-turn: wait for the slot's idle input prompt first. A warm
 	// slot with unclaimed work is normally already idle (returns at once); the
@@ -172,18 +173,19 @@ func deliverWarmBindClaimNudge(ctx context.Context, sp runtime.Provider, store b
 		// safe (a claimed bead stops matching), and manual re-nudge remains the
 		// final escape hatch, as it was at the poller's give-up.
 		log.Printf("warm-bind claim nudge: %s failed for trigger %s: %v", name, triggerID, err)
-		return
+		return false
 	}
 	// Delivered: stamp the marker so this binding never nudges again. Persisted on
 	// the session bead → restart-safe; mirrored in-memory so the rest of this tick
 	// reads the just-written value.
 	if err := sessionFrontDoor(store).SetMarker(session.ID, warmBindNudgedForTriggerKey, triggerID); err != nil {
 		log.Printf("warm-bind claim nudge: marking %s failed: %v", session.ID, err)
-		return
+		return true
 	}
 	if session.Metadata == nil {
 		session.Metadata = map[string]string{}
 	}
 	session.Metadata[warmBindNudgedForTriggerKey] = triggerID
 	log.Printf("warm-bind claim nudge: nudged %s to claim %s", name, triggerID)
+	return true
 }

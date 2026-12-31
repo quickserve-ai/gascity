@@ -162,6 +162,41 @@ func TestClaudeResumeMenuGetsOneEnterAcrossPasses(t *testing.T) {
 	}
 }
 
+// Whoever answers the menu, and whichever row they choose, a pass reports that
+// it was up; and it never takes the report back.
+func TestResumeMenuSeenReportsAnyFrameThatShowsIt(t *testing.T) {
+	const selector = "Resume previous conversation?\n❯ Resume from summary\n  Resume full session as-is\nEnter to confirm · Esc to cancel"
+	onFull := strings.Replace(strings.Replace(claudeResumeMenuPane, "❯ 1.", "  1.", 1), "  2.", "❯ 2.", 1)
+	for name, tc := range map[string]struct {
+		frames []string
+		want   bool
+	}{
+		"no menu":                         {[]string{claudeResumeTranscriptPane}, false},
+		"answered by this pass":           {[]string{claudeResumeMenuPane, claudeResumeTranscriptPane}, true},
+		"answered by a person":            {[]string{onFull, claudeResumeTranscriptPane}, true},
+		"unnumbered, answered by someone": {[]string{selector, claudeResumeTranscriptPane}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			useSteppedDialogClock(t)
+			next := 0
+			peek := func(int) (string, error) {
+				frame := tc.frames[min(next, len(tc.frames)-1)]
+				next++
+				return frame, nil
+			}
+			var seen bool
+			for pass := 1; pass <= 2; pass++ {
+				if err := AcceptStartupDialogs(context.Background(), peek, func(...string) error { return nil }, WithResumeMenuSeen(&seen)); err != nil {
+					t.Fatalf("pass %d: %v", pass, err)
+				}
+				if seen != tc.want {
+					t.Fatalf("pass %d: seen = %v, want %v", pass, seen, tc.want)
+				}
+			}
+		})
+	}
+}
+
 // A pass that inherits the spent Enter still watches out the grace, so a menu
 // drawn late is reported even though it can no longer be answered.
 func TestClaudeResumeMenuAfterASpentEnterIsReported(t *testing.T) {

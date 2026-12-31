@@ -2666,10 +2666,10 @@ func startPreparedStartCandidate(
 					if raw, err := store.Get(item.candidate.info.ID); err == nil {
 						// The live process may be in another conversation than the
 						// one the prepare read, so it gets the full text.
-						if item.cfg.FreshNudge != "" {
-							log.Printf("session %q is already up: a claim nudge carries the full start prompt", name)
+						sent := deliverWarmBindClaimNudge(ctx, sp, store, &raw, item.cfg.ForFreshConversation().Nudge, warmClaim)
+						if sent && item.cfg.FreshNudge != "" {
+							runtime.LogStartPromptReplaced(name, "session-already-up")
 						}
-						deliverWarmBindClaimNudge(ctx, sp, store, &raw, item.cfg.ForFreshConversation().Nudge, warmClaim)
 					}
 				}
 				return false, nil

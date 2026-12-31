@@ -145,6 +145,24 @@ func TestScanClaudeContextReportsWhatItCannotRead(t *testing.T) {
 			t.Fatalf("err = %v, want ErrClaudeContextMalformed without the record's text", err)
 		}
 	})
+	// A prompt whose text cannot be told may be a newer start message, so an
+	// older one must not be taken for the newest.
+	for name, message := range map[string]any{
+		"message is text":        "secret",
+		"content is a number":    map[string]any{"role": "user", "content": 7},
+		"content is missing":     map[string]any{"role": "user"},
+		"content block is text":  map[string]any{"role": "user", "content": []any{"secret"}},
+		"block text is a number": map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": 7}}},
+	} {
+		t.Run("prompt whose "+name, func(t *testing.T) {
+			later := claudePromptFields(nil)
+			later["message"] = message
+			seen, _, err := scanClaudeLines(t, "first", first, claudeLine(t, "b", "a", later))
+			if !errors.Is(err, ErrClaudeContextMalformed) || strings.Contains(err.Error(), "secret") || len(seen) != 0 {
+				t.Fatalf("visited %q, err = %v; want ErrClaudeContextMalformed without the record's text", seen, err)
+			}
+		})
+	}
 	t.Run("no file", func(t *testing.T) {
 		_, err := ScanClaudeContext(context.Background(), filepath.Join(t.TempDir(), "none.jsonl"), func(string) bool { return true })
 		if !errors.Is(err, os.ErrNotExist) {

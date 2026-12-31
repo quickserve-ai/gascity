@@ -83,7 +83,12 @@ func ScanClaudeContext(ctx context.Context, path string, visit func(text string)
 			return false
 		}
 		delete(parents, e.UUID)
-		if text, ok := e.promptText(); ok && visit(text) {
+		text, ok, err := e.promptText()
+		if err != nil {
+			scanErr = err
+			return true
+		}
+		if ok && visit(text) {
 			if len(parents) > 0 {
 				scanErr = ErrClaudeContextBranched
 			}
@@ -98,26 +103,30 @@ func ScanClaudeContext(ctx context.Context, path string, visit func(text string)
 	return compacted, scanErr
 }
 
-// promptText is the text of a prompt entry, and whether e is one.
-func (e claudeContextLine) promptText() (string, bool) {
+// promptText is the text of a prompt entry, and whether e is one. A prompt
+// whose message does not decode is ErrClaudeContextMalformed: it may hold any
+// text.
+func (e claudeContextLine) promptText() (text string, ok bool, err error) {
 	if e.Type != "user" || e.IsMeta || !e.prompted() {
-		return "", false
+		return "", false, nil
 	}
 	var msg struct {
 		Content json.RawMessage `json:"content"`
 	}
 	if json.Unmarshal(e.Message, &msg) != nil {
-		return "", false
+		return "", false, ErrClaudeContextMalformed
 	}
-	var text string
 	if json.Unmarshal(msg.Content, &text) != nil {
 		var blocks []ContentBlock
-		if json.Unmarshal(msg.Content, &blocks) != nil || len(blocks) != 1 || blocks[0].Type != "text" {
-			return "", false
+		if json.Unmarshal(msg.Content, &blocks) != nil {
+			return "", false, ErrClaudeContextMalformed
+		}
+		if len(blocks) != 1 || blocks[0].Type != "text" {
+			return "", false, nil
 		}
 		text = blocks[0].Text
 	}
-	return unwrapClaudePaste(text), true
+	return unwrapClaudePaste(text), true, nil
 }
 
 // unwrapClaudePaste returns the pasted text of a prompt that is one whole

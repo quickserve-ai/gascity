@@ -121,6 +121,9 @@ type startupDialogConfig struct {
 	// resumeMenuAnswered remembers, across passes, that the resume menu got
 	// its one Enter. See WithResumeMenuAnswered.
 	resumeMenuAnswered *bool
+	// resumeMenuSeen reports that a frame showed the resume menu. See
+	// WithResumeMenuSeen.
+	resumeMenuSeen *bool
 }
 
 // ResumeMenuGrace is the WithResumeMenuGrace a provider passes when it starts
@@ -142,6 +145,14 @@ func WithResumeMenuGrace(d time.Duration) StartupDialogOption {
 // nothing and reports it, because the first key can still be queued.
 func WithResumeMenuAnswered(answered *bool) StartupDialogOption {
 	return func(c *startupDialogConfig) { c.resumeMenuAnswered = answered }
+}
+
+// WithResumeMenuSeen sets *seen when any frame a dialog pass reads shows
+// Claude's resume menu, whoever answers it: a person may choose the summary as
+// well as this start's own Enter. It is never cleared, so one variable can
+// serve every pass of a start.
+func WithResumeMenuSeen(seen *bool) StartupDialogOption {
+	return func(c *startupDialogConfig) { c.resumeMenuSeen = seen }
 }
 
 // WithTrustedImportRoot restricts external-CLAUDE.md-import auto-acceptance to
@@ -496,6 +507,13 @@ func acceptStartupDialogsOnce(
 	opts ...StartupDialogOption,
 ) error {
 	cfg := newStartupDialogConfig(opts)
+	if seen, read := cfg.resumeMenuSeen, peek; seen != nil {
+		peek = func(lines int) (string, error) {
+			content, err := read(lines)
+			*seen = *seen || ShowsClaudeResumeMenu(content)
+			return content, err
+		}
+	}
 	budget := newStartupDialogBudget(timeout)
 	if err := acceptThemeSelectionDialog(ctx, budget, peek, sendKeys); err != nil {
 		return fmt.Errorf("theme selection dialog: %w", err)
@@ -807,6 +825,14 @@ func claudeResumeMenuRows(content string) []string {
 // claudeMenuRow normalizes a captured menu row for whole-row comparison.
 func claudeMenuRow(line string) string {
 	return strings.TrimSpace(strings.ReplaceAll(line, "\u00a0", " "))
+}
+
+// ShowsClaudeResumeMenu reports whether content may show Claude's resume menu,
+// numbered or not, wherever its cursor is. It is loose on purpose, and also
+// true of a transcript that quotes the menu: it is for a caller that must not
+// miss one, never for choosing a key to send.
+func ShowsClaudeResumeMenu(content string) bool {
+	return resemblesClaudeResumeMenu(content) || containsClaudeResumeDialog(content)
 }
 
 func containsClaudeResumeDialog(content string) bool {

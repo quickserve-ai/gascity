@@ -160,7 +160,12 @@ func (c *resumePromptCase) wantShort(t *testing.T) *preparedStart {
 	t.Helper()
 	prepared, logged := c.prepare(t)
 	beacon, _, _ := strings.Cut(c.prompt, "\n")
-	want := beacon + "\n\n" + resumePromptNudge + "\n\n" + heldPromptNotice
+	// The words are spelled out here, not taken from heldPromptNotice: they are
+	// all the seat is told, so a change to them must be seen.
+	want := beacon + "\n\nCheck your hook.\n\n" +
+		"You already hold your start prompt. Run your resume check.\n\n" +
+		"To read the prompt again, capture it to a file and read that file in parts: " +
+		"`f=$(mktemp \"${TMPDIR:-/tmp}/prime.XXXXXX\") && gc prime > \"$f\" && echo \"$f\"`"
 	if prepared.cfg.Nudge != want {
 		t.Errorf("nudge = %q, want the short line %q", prepared.cfg.Nudge, want)
 	}
@@ -297,16 +302,35 @@ func TestResumePromptFullPastLookupLimit(t *testing.T) {
 	c.wantFull(t, resumePromptTimeLimit)
 }
 
-// A seat moved to an account folder that shares the old one's projects still
-// finds its conversation there.
-func TestResumePromptShortAfterAccountMove(t *testing.T) {
-	c := newResumePromptCase(t, (&conversation{t: t}).prompt(resumePromptAt(1)).reply().text())
+// moveAccount moves the seat to another account folder, one that shares the
+// old one's projects, so its conversation is still found there.
+func (c *resumePromptCase) moveAccount(t *testing.T) {
+	t.Helper()
 	moved := t.TempDir()
 	if err := os.Symlink(filepath.Join(c.account, "projects"), filepath.Join(moved, "projects")); err != nil {
 		t.Fatal(err)
 	}
 	c.account = moved
+}
+
+// A row from before logins were recorded does not show the move, so its
+// conversation is resumed, and it holds the prompt.
+func TestResumePromptShortAfterAccountMoveWithNoRecordedLogin(t *testing.T) {
+	c := newResumePromptCase(t, (&conversation{t: t}).prompt(resumePromptAt(1)).reply().text())
+	c.moveAccount(t)
 	c.wantShort(t)
+}
+
+// Every committed start records its login. Claude refuses to resume a
+// conversation of another login, so the start is fresh and gets the full prompt
+// though the file is found and holds it.
+func TestResumePromptFullAfterAccountMoveWithRecordedLogin(t *testing.T) {
+	c := newResumePromptCase(t, (&conversation{t: t}).prompt(resumePromptAt(1)).reply().text())
+	c.meta[loginKeyMetadata] = sessionpkg.LaunchLoginKey(c.account) + "/k-1"
+	c.wantShort(t) // the same login
+
+	c.moveAccount(t)
+	c.wantFreshStart(t)
 }
 
 // A second, different copy of the conversation under any known root is
@@ -349,11 +373,29 @@ func TestResumePromptFullWhenCommandDoesNotNameConversation(t *testing.T) {
 	c := newResumePromptCase(t, (&conversation{t: t}).prompt(resumePromptAt(1)).text())
 	for _, c.provider.ResumeCommand = range []string{
 		"claude --continue", "claude --continue --name {{.SessionKey}}", "claude --name {{.SessionKey}} --resume other",
+		// The words "--resume K" inside another option's value.
+		"claude --append-system-prompt 'previous command: --resume {{.SessionKey}}'",
+		`claude --append-system-prompt "previous command: --resume {{.SessionKey}} now"`,
+		`claude --append-system-prompt previous\ --resume\ {{.SessionKey}}`,
+		"claude -- --resume {{.SessionKey}}",
+		// Not one plain command: what it runs is not known.
+		"claude --resume '{{.SessionKey}}",
+		`claude --resume "{{.SessionKey}}`,
+		`claude --resume {{.SessionKey}} \`,
+		"claude --resume other; echo --resume {{.SessionKey}}",
+		"claude --resume other\necho --resume {{.SessionKey}}",
+		"claude $EXTRA --resume {{.SessionKey}}",
+		"claude \"$(cat extra)\" --resume {{.SessionKey}}",
+		"claude # --resume {{.SessionKey}}",
 	} {
-		c.wantFull(t, resumePromptNotResumed)
+		t.Run(c.provider.ResumeCommand, func(t *testing.T) { c.wantFull(t, resumePromptNotResumed) })
 	}
-	for _, c.provider.ResumeCommand = range []string{"claude --resume {{.SessionKey}}", "claude --resume={{.SessionKey}} --model opus"} {
-		c.wantShort(t)
+	for _, c.provider.ResumeCommand = range []string{
+		"claude --resume {{.SessionKey}}", "claude --resume={{.SessionKey}} --model opus",
+		`claude --model 'opus[1m]' --settings "/a b/it's.json" --resume '{{.SessionKey}}' --name "rig/worker"`,
+		`claude --append-system-prompt 'cost: $5; "--continue"' --resume {{.SessionKey}}`,
+	} {
+		t.Run(c.provider.ResumeCommand, func(t *testing.T) { c.wantShort(t) })
 	}
 }
 
@@ -396,15 +438,25 @@ func TestResumePromptFreshStartAndHandoffGetFullPrompt(t *testing.T) {
 			if name == "handoff no key" {
 				c.meta["session_key"] = ""
 			}
-			prepared, logged := c.prepare(t)
-			got, err := singleShellArgValue(prepared.cfg.PromptSuffix)
-			if err != nil || got != c.prompt || prepared.cfg.Nudge != resumePromptNudge {
-				t.Errorf("suffix %q (%v), nudge %q; want the full prompt and the plain nudge", got, err, prepared.cfg.Nudge)
-			}
-			if prepared.cfg.FreshNudge != "" || logged != "" {
-				t.Errorf("FreshNudge %q, log %q; want no choice made", prepared.cfg.FreshNudge, logged)
-			}
+			c.wantFreshStart(t)
 		})
+	}
+}
+
+// wantFreshStart checks for a start that resumes nothing: the full prompt on
+// the command line, the plain nudge, and no choice made or logged.
+func (c *resumePromptCase) wantFreshStart(t *testing.T) {
+	t.Helper()
+	prepared, logged := c.prepare(t)
+	got, err := singleShellArgValue(prepared.cfg.PromptSuffix)
+	if err != nil || got != c.prompt || prepared.cfg.Nudge != resumePromptNudge {
+		t.Errorf("suffix %q (%v), nudge %q; want the full prompt and the plain nudge", got, err, prepared.cfg.Nudge)
+	}
+	if prepared.resumed || strings.Contains(prepared.cfg.Command, "--resume") {
+		t.Errorf("command %q, resumed %v; want a fresh start", prepared.cfg.Command, prepared.resumed)
+	}
+	if prepared.cfg.FreshNudge != "" || logged != "" {
+		t.Errorf("FreshNudge %q, log %q; want no choice made", prepared.cfg.FreshNudge, logged)
 	}
 }
 
@@ -446,11 +498,21 @@ func TestResumePromptWarmSlotGetsFullText(t *testing.T) {
 		candidate: startCandidate{info: sessionpkg.Info{ID: slot.ID, SessionName: "worker-1", SessionNameMetadata: "worker-1"}, tp: TemplateParams{TemplateName: "worker"}},
 		cfg:       runtime.Config{Command: "claude --resume k-1", Nudge: "short line", FreshNudge: "full prompt"},
 	}
-	started, err := startPreparedStartCandidate(t.Context(), item, t.TempDir(), store, sp, nil, nil, nil, alwaysUnclaimed)
-	if err != nil || started {
-		t.Fatalf("started %v, err %v; want the live slot reused", started, err)
+	var logged bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	defer slog.SetDefault(prev)
+	// The second start finds the claim nudge already sent, and sends nothing.
+	for range 2 {
+		started, err := startPreparedStartCandidate(t.Context(), item, t.TempDir(), store, sp, nil, nil, nil, alwaysUnclaimed)
+		if err != nil || started {
+			t.Fatalf("started %v, err %v; want the live slot reused", started, err)
+		}
 	}
 	if n, last := countNudges(sp); n != 1 || last != "full prompt" {
 		t.Fatalf("sent %d nudges, last %q; want the full text once", n, last)
+	}
+	if n := strings.Count(logged.String(), `msg="resume start prompt replaced" session=worker-1 `); n != 1 {
+		t.Fatalf("logged %d replacements, want one for the one nudge sent: %q", n, logged.String())
 	}
 }

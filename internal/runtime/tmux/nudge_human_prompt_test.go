@@ -725,7 +725,7 @@ func TestStartupNudgeSendsNoKeysIntoAQuestionDialog(t *testing.T) {
 	fe := &panePromptExecutor{screen: questionDialogFixture}
 	tm, session := newGuardTestTmux(fe)
 
-	err := tm.nudgeStartupSession(session, "startup role prompt")
+	err := tm.nudgeStartupSession(session, &nudgeMessage{whole: "startup role prompt"})
 	if keys := fe.keyCalls(); len(keys) != 0 {
 		t.Fatalf("startup nudge sent %d key call(s) into a question dialog: %q", len(keys), keys)
 	}
@@ -2117,7 +2117,7 @@ func TestNudgePathsSendNoKeysIntoAnUnnumberedConfirmDialog(t *testing.T) {
 		t.Run(name+", startup prompt", func(t *testing.T) {
 			fe := &panePromptExecutor{screen: screen}
 			tm, session := newGuardTestTmux(fe)
-			err := tm.nudgeStartupSession(session, "startup role prompt")
+			err := tm.nudgeStartupSession(session, &nudgeMessage{whole: "startup role prompt"})
 			if keys := fe.keyCalls(); len(keys) != 0 {
 				t.Fatalf("startup nudge sent %d key call(s) into the dialog: %q", len(keys), keys)
 			}

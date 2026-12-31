@@ -1,9 +1,11 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -300,12 +302,28 @@ func TestStaleKeyRetrySendsFreshNudge(t *testing.T) {
 			mgr, sp, info, key := newSuspendedResumableSession(t)
 			sp.armed, sp.nudges = true, nil // the create's own start is not under test
 			cfg := runtime.Config{WorkDir: "/tmp", Nudge: "short line", FreshNudge: "full prompt"}
-			if err := start(t, mgr, info.ID, "claude --dangerously --resume "+key, cfg); err != nil {
-				t.Fatalf("start: %v", err)
+			logged := captureSlog(t, func() {
+				if err := start(t, mgr, info.ID, "claude --dangerously --resume "+key, cfg); err != nil {
+					t.Fatalf("start: %v", err)
+				}
+			})
+			if n := strings.Count(logged, `msg="resume start prompt replaced" session=`+info.SessionName+" "); n != 1 {
+				t.Errorf("logged %d replacements for %s, want 1: %q", n, info.SessionName, logged)
 			}
 			if got := strings.Join(sp.nudges, "|"); got != "short line|full prompt" {
 				t.Fatalf("starts sent %q, want the short line, then the full prompt", got)
 			}
 		})
 	}
+}
+
+// captureSlog returns what run logs through the default structured logger.
+func captureSlog(t *testing.T, run func()) string {
+	t.Helper()
+	var logged bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	defer slog.SetDefault(prev)
+	run()
+	return logged.String()
 }

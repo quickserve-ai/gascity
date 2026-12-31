@@ -431,10 +431,8 @@ func (m *Manager) retryFreshStartAfterStaleKey(
 		}
 		return false, err
 	}
-	if cfg.FreshNudge != "" {
-		log.Printf("session: resume of %q starts a fresh conversation instead; sending its full start prompt", id)
-		cfg = cfg.ForFreshConversation()
-	}
+	promptReplaced := cfg.FreshNudge != ""
+	cfg = cfg.ForFreshConversation()
 	cfg.Command = freshCmd
 	// Refuse the fresh start if a prior escaped process for this session could
 	// not be confirmed dead: a survivor would race this replacement for the
@@ -454,6 +452,9 @@ func (m *Manager) retryFreshStartAfterStaleKey(
 			unroute()
 		}
 		return false, fmt.Errorf("fresh start after stale key: %w", err)
+	}
+	if promptReplaced {
+		runtime.LogStartPromptReplaced(sessName, "resume-key-stale")
 	}
 	return true, nil
 }
@@ -746,6 +747,7 @@ func (m *Manager) ensureRunningOn(ctx context.Context, by Actor, id string, b be
 	// starts it fresh, as the reconciler's starts do, with the prior key
 	// stamped (ga-r5zcs8, ga-sr0lhb). Judged on the row read under the lease
 	// and on the env this launch runs under.
+	promptReplaced := false
 	if startCrossesLogin(b.Metadata, hints.Env) {
 		freshCmd := freshStartCommand(id, b, resumeCommand)
 		if err := m.clearStaleResumeMetadata(id, &b); err != nil {
@@ -756,6 +758,7 @@ func (m *Manager) ensureRunningOn(ctx context.Context, by Actor, id string, b be
 		}
 		log.Printf("session: %s was started under another Claude login; starting it fresh, prior key stamped", id)
 		resumeCommand = freshCmd
+		promptReplaced = hints.FreshNudge != ""
 		hints = hints.ForFreshConversation()
 	}
 
@@ -853,6 +856,9 @@ func (m *Manager) ensureRunningOn(ctx context.Context, by Actor, id string, b be
 		}
 	} else {
 		started = true
+	}
+	if started && promptReplaced {
+		runtime.LogStartPromptReplaced(sessName, "login-moved")
 	}
 
 	// Stale session key detection: if we just started a session with a

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -64,7 +65,11 @@ type fakeStartOps struct {
 	acceptStartupDialogsErr  error
 	// resumeMenu, if set, is a pane showing Claude's resume menu until it gets
 	// a key; each dialog pass reads it with the real reader.
-	resumeMenu                 string
+	resumeMenu string
+	// resumeMenuFrames, if set, is how many frames show the menu before
+	// someone else answers it; resumeMenuKeys are the keys it got from gc.
+	resumeMenuFrames           int
+	resumeMenuKeys             []string
 	waitReadyErr               error
 	waitCommandHook            func()
 	acceptStartupDialogsHook   func()
@@ -172,8 +177,20 @@ func (f *fakeStartOps) acceptStartupDialogs(ctx context.Context, name string, op
 	}
 	if f.resumeMenu != "" {
 		return runtime.AcceptStartupDialogsWithTimeout(ctx, time.Second,
-			func(int) (string, error) { return f.resumeMenu, nil },
-			func(...string) error { f.resumeMenu = "❯ \n"; return nil }, opts...)
+			func(int) (string, error) {
+				frame := f.resumeMenu
+				if f.resumeMenuFrames > 0 {
+					if f.resumeMenuFrames--; f.resumeMenuFrames == 0 {
+						f.resumeMenu = "❯ \n"
+					}
+				}
+				return frame, nil
+			},
+			func(keys ...string) error {
+				f.resumeMenuKeys = append(f.resumeMenuKeys, keys...)
+				f.resumeMenu = "❯ \n"
+				return nil
+			}, opts...)
 	}
 	return f.acceptStartupDialogsErr
 }
@@ -199,8 +216,9 @@ func (f *fakeStartOps) hasSession(name string) (bool, error) {
 	return f.hasSessionResult, f.hasSessionErr
 }
 
-func (f *fakeStartOps) sendKeys(name, text string) error {
-	f.calls = append(f.calls, startCall{method: "sendKeys", name: name, command: text})
+func (f *fakeStartOps) sendKeys(name string, message *nudgeMessage) error {
+	f.calls = append(f.calls, startCall{method: "sendKeys", name: name, command: message.text()})
+	message.typed = message.text()
 	if f.sendKeysHook != nil {
 		f.sendKeysHook()
 	}
@@ -3535,7 +3553,7 @@ func TestStartOpsSendKeysDiscardsPartialStartupOnFreshStart(t *testing.T) {
 	tm.exec = fe
 	ops := newTmuxStartOps(tm, "", 0, runtime.Config{}, true)
 
-	err := ops.sendKeys("gc-test-partial-fresh", largeCopilotPrompt())
+	err := ops.sendKeys("gc-test-partial-fresh", &nudgeMessage{whole: largeCopilotPrompt()})
 	if !errors.Is(err, errPartialPasteDelivery) {
 		t.Fatalf("sendKeys() = %v, want errPartialPasteDelivery", err)
 	}
@@ -3554,7 +3572,7 @@ func TestStartOpsSendKeysKeepsWarmBoxOnRelaunch(t *testing.T) {
 	tm.exec = fe
 	ops := newTmuxStartOps(tm, "", 0, runtime.Config{}, false)
 
-	err := ops.sendKeys("gc-test-partial-relaunch", largeCopilotPrompt())
+	err := ops.sendKeys("gc-test-partial-relaunch", &nudgeMessage{whole: largeCopilotPrompt()})
 	if !errors.Is(err, errPartialPasteDelivery) {
 		t.Fatalf("sendKeys() = %v, want errPartialPasteDelivery surfaced to the caller", err)
 	}
@@ -3596,9 +3614,9 @@ func TestDoStartSession_ResumedStartWatchesForTheResumeMenu(t *testing.T) {
 	t.Cleanup(func() { startupDialogWarningOut = old })
 
 	for command, want := range map[string][]int{
-		"claude --model opus --resume 0c5f": {1, 2},
-		"claude --resume=0c5f":              {1, 2},
-		"claude --session-id 0c5f":          {1, 1},
+		"claude --model opus --resume 0c5f": {2, 3},
+		"claude --resume=0c5f":              {2, 3},
+		"claude --session-id 0c5f":          {2, 2},
 	} {
 		ops := &fakeStartOps{hasSessionResult: true}
 		cfg := runtime.Config{Command: command, ReadyPromptPrefix: "> ", ProcessNames: []string{"claude"}}
@@ -3623,25 +3641,50 @@ func TestDoStartSession_ResumedStartWatchesForTheResumeMenu(t *testing.T) {
 	}
 }
 
+// claudeResumeMenuPane is Claude Code's numbered resume menu as 2.1.356 draws
+// it, heading and all: the startup dialog reader answers only the exact menu.
+const claudeResumeMenuPane = `  This session is 1d 5h old and 350.1k tokens.
+
+  Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.
+
+  ❯ 1. Resume from summary (instant, recommended)
+    2. Resume full session as-is
+    3. Don't ask again
+
+  enter to confirm · esc to cancel
+`
+
 // A resume from the summary may have lost what a short nudge counts on, so it
-// is sent FreshNudge instead; so is one whose menu waits for a person.
+// is sent FreshNudge instead; so is one whose menu waits for a person, whose
+// menu someone else answered, or whose pane no dialog pass could read.
 func TestDoStartSession_ResumeFromSummarySendsFreshNudge(t *testing.T) {
 	old := startupDialogWarningOut
 	startupDialogWarningOut = io.Discard
 	t.Cleanup(func() { startupDialogWarningOut = old })
-	const menu = "  Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.\n\n" +
-		"  ❯ 1. Resume from summary (instant, recommended)\n    2. Resume full session as-is\n    3. Don't ask again\n\n" +
-		"  enter to confirm · esc to cancel\n"
+	off := false
 	for name, tc := range map[string]struct {
-		ops  *fakeStartOps
-		want string
+		ops       *fakeStartOps
+		noDialogs bool
+		want      string
+		menuKeys  []string
 	}{
-		"whole conversation": {&fakeStartOps{hasSessionResult: true}, "short line"},
-		"summary":            {&fakeStartOps{hasSessionResult: true, resumeMenu: menu}, "full prompt"},
-		"menu left waiting":  {&fakeStartOps{hasSessionResult: true, acceptStartupDialogsErr: runtime.ErrClaudeResumeUnanswered}, "full prompt"},
+		"whole conversation":   {ops: &fakeStartOps{}, want: "short line"},
+		"summary":              {ops: &fakeStartOps{resumeMenu: claudeResumeMenuPane}, want: "full prompt", menuKeys: []string{"Enter"}},
+		"answered by a person": {ops: &fakeStartOps{resumeMenu: strings.Replace(strings.Replace(claudeResumeMenuPane, "❯ 1.", "  1.", 1), "  2.", "❯ 2.", 1), resumeMenuFrames: 1}, want: "full prompt"},
+		"menu left waiting":    {ops: &fakeStartOps{acceptStartupDialogsErr: runtime.ErrClaudeResumeUnanswered}, want: "full prompt"},
+		"pane not read":        {ops: &fakeStartOps{acceptStartupDialogsErr: errors.New("capture-pane: timed out")}, want: "full prompt"},
+		"no dialog pass":       {ops: &fakeStartOps{}, noDialogs: true, want: "full prompt"},
 	} {
+		tc.ops.hasSessionResult = true
 		cfg := runtime.Config{Command: "claude --resume 0c5f", ReadyPromptPrefix: "> ", ProcessNames: []string{"claude"}, Nudge: "short line", FreshNudge: "full prompt"}
-		if err := doStartSession(context.Background(), tc.ops, "gc-city-worker", cfg, DefaultConfig().SetupTimeout); err != nil {
+		if tc.noDialogs {
+			cfg.AcceptStartupDialogs = &off
+		}
+		var err error
+		logged := captureSlog(t, func() {
+			err = doStartSession(context.Background(), tc.ops, "gc-city-worker", cfg, DefaultConfig().SetupTimeout)
+		})
+		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		var sent []string
@@ -3653,7 +3696,163 @@ func TestDoStartSession_ResumeFromSummarySendsFreshNudge(t *testing.T) {
 		if !slices.Equal(sent, []string{tc.want}) {
 			t.Errorf("%s: sent %q, want %q", name, sent, tc.want)
 		}
+		if !slices.Equal(tc.ops.resumeMenuKeys, tc.menuKeys) {
+			t.Errorf("%s: the menu got %q, want %q", name, tc.ops.resumeMenuKeys, tc.menuKeys)
+		}
+		wantReplacedLog(t, name, logged, "gc-city-worker", tc.want == "full prompt")
 	}
+}
+
+// captureSlog returns what run logs through the default structured logger.
+func captureSlog(t *testing.T, run func()) string {
+	t.Helper()
+	var logged bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	defer slog.SetDefault(prev)
+	run()
+	return logged.String()
+}
+
+// wantReplacedLog checks for exactly one replacement line naming session, or
+// for none, and that no line carries nudge text.
+func wantReplacedLog(t *testing.T, name, logged, session string, replaced bool) {
+	t.Helper()
+	want := 0
+	if replaced {
+		want = 1
+	}
+	if n := strings.Count(logged, `msg="resume start prompt replaced" session=`+session+" "); n != want {
+		t.Errorf("%s: logged %d replacements for %s, want %d: %q", name, n, session, want, logged)
+	}
+	if strings.Contains(logged, "full prompt") || strings.Contains(logged, "short line") {
+		t.Errorf("%s: the log carries nudge text: %q", name, logged)
+	}
+}
+
+// resumeSelectorPane is a detached claude pane that puts the unnumbered resume
+// selector up at its raiseAt'th capture (1-based) after the dialog passes.
+// Enter on it resumes from the summary, and other keys and text are lost.
+type resumeSelectorPane struct {
+	*fakeClaudePane
+	raiseAt, looks int
+	up             bool
+	fromSummary    bool
+	beforeSummary  int // how many messages were submitted before that
+	// failVisibleAt fails that visible-screen capture (1-based).
+	failVisibleAt, visible int
+	// sinceSetup is set once the dialog passes are over.
+	sinceSetup bool
+}
+
+func (p *resumeSelectorPane) execute(args []string) (string, error) {
+	switch {
+	case p.sinceSetup && slices.Contains(args, "capture-pane"):
+		if p.looks++; p.looks == p.raiseAt {
+			p.up = true
+		}
+		if !slices.Contains(args, "-S") && !slices.Contains(args, "-e") {
+			if p.visible++; p.visible == p.failVisibleAt {
+				return "", errors.New("capture-pane: timed out")
+			}
+		}
+	case p.up && slices.Contains(args, "send-keys"):
+		if key := args[len(args)-1]; key == "Enter" {
+			p.up, p.fromSummary, p.beforeSummary = false, true, len(p.submitted)
+		}
+		return "", nil
+	}
+	if p.up && slices.Contains(args, "capture-pane") {
+		return resumeSelectorFixture, nil
+	}
+	return p.fakeClaudePane.execute(args)
+}
+
+func (p *resumeSelectorPane) executeCtx(_ context.Context, args []string) (string, error) {
+	return p.execute(args)
+}
+
+// The startup nudge itself answers a resume selector that rises after the
+// dialog passes, by pressing Enter on "Resume from summary". The text is
+// chosen after that, through the real tmux nudge path: the short line never
+// follows a summary, nor a pane that could not be read when it was looked at.
+func TestStartupNudgeChoosesItsTextAfterTheResumeSelector(t *testing.T) {
+	old := startupNudgeRetryBackoffs
+	startupNudgeRetryBackoffs = []time.Duration{time.Millisecond}
+	t.Cleanup(func() { startupNudgeRetryBackoffs = old })
+
+	newPane := func(name string) *resumeSelectorPane {
+		pane := &resumeSelectorPane{fakeClaudePane: newFakeClaudePane("")}
+		pane.sessionName = name
+		return pane
+	}
+	run := func(t *testing.T, pane *resumeSelectorPane) {
+		t.Helper()
+		tm := NewTmux()
+		tm.exec = pane
+		cfg := runtime.Config{Command: "claude", ProcessNames: []string{"claude"}, Nudge: "short line", FreshNudge: "full prompt", SessionSetup: []string{"true"}}
+		ops := &setupMarkingOps{tmuxStartOps: newTmuxStartOps(tm, t.TempDir(), 0, cfg, true), pane: pane}
+		if err := launchOrchestration(context.Background(), ops, pane.sessionName, cfg, time.Minute); err != nil {
+			t.Errorf("launchOrchestration: %v", err)
+		}
+	}
+
+	quiet := newPane("quiet")
+	logged := captureSlog(t, func() { run(t, quiet) })
+	if !slices.Equal(quiet.submitted, []string{"short line"}) {
+		t.Fatalf("no selector: sent %q, want the short line", quiet.submitted)
+	}
+	wantReplacedLog(t, "no selector", logged, "quiet", false)
+
+	// One start per read of the pane, the selector rising at that read, and one
+	// whose dismissal cannot read the pane: its look is the first of the
+	// visible screen, and it may have missed the selector.
+	unread := newPane("unread")
+	unread.failVisibleAt = 1
+	panes := []*resumeSelectorPane{unread}
+	for look := 1; look <= quiet.looks; look++ {
+		pane := newPane(fmt.Sprintf("look-%d", look))
+		pane.raiseAt = look
+		panes = append(panes, pane)
+	}
+	logged = captureSlog(t, func() {
+		t.Run("starts", func(t *testing.T) {
+			for _, pane := range panes {
+				t.Run(pane.sessionName, func(t *testing.T) {
+					t.Parallel()
+					run(t, pane)
+				})
+			}
+		})
+	})
+	raised := 0
+	for _, pane := range panes {
+		if pane != unread && !pane.fromSummary {
+			continue // it rose after the nudge's last key
+		}
+		raised++
+		if after := pane.submitted[min(pane.beforeSummary, len(pane.submitted)):]; !slices.Equal(after, []string{"full prompt"}) {
+			t.Errorf("%s of %d: sent %q after the summary was chosen, want the full prompt, once", pane.sessionName, quiet.looks, after)
+			continue
+		}
+		wantReplacedLog(t, pane.sessionName, logged, pane.sessionName, true)
+	}
+	if raised < 2 {
+		t.Fatal("no read of the nudge met the selector: the test exercises nothing")
+	}
+}
+
+// setupMarkingOps are the production start operations, except that running
+// session setup, the step before the nudge, tells the pane the dialog passes
+// are over.
+type setupMarkingOps struct {
+	*tmuxStartOps
+	pane *resumeSelectorPane
+}
+
+func (o *setupMarkingOps) runSetupCommand(context.Context, string, map[string]string, time.Duration) error {
+	o.pane.sinceSetup = true
+	return nil
 }
 
 // TestDoRelaunchSession_ReappliesEnvOnRespawn covers ga-xd3bjx item 2: the

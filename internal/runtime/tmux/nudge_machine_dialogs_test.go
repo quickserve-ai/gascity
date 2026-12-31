@@ -315,7 +315,7 @@ func TestModelSwitchDismissStopsWhenAnApprovalAppearsBelowTheModal(t *testing.T)
 // dismissKeyed runs the pre-nudge dismissal on the test pane and reports
 // whether any dismissal key went out.
 func dismissKeyed(tm *Tmux) bool {
-	keyed, _ := tm.dismissMidSessionDialogs("agent-pane")
+	keyed, _, _ := tm.dismissMidSessionDialogs("agent-pane")
 	return keyed
 }
 

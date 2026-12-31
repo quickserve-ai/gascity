@@ -33,6 +33,10 @@ type midSessionDialog struct {
 	tailSpan   int
 }
 
+// ClaudeResumeDialog is the name MidSessionDialogOnScreen gives Claude's
+// unnumbered resume selector with its cursor on "Resume from summary".
+const ClaudeResumeDialog = "claude-resume"
+
 // midSessionDialogs lists the dialogs known to appear during a running
 // session (as opposed to the startup set in AcceptStartupDialogs). Only one
 // is on screen at a time, so first match wins.
@@ -54,7 +58,7 @@ var midSessionDialogs = []midSessionDialog{
 		// /compact and recovers the session at low context. Enter accepts the
 		// highlighted default, so this does not depend on an unverified numeric
 		// shortcut for a dialog that renders no digit labels.
-		name:       "claude-resume",
+		name:       ClaudeResumeDialog,
 		match:      claudeResumeDialogOnSummary,
 		keys:       []string{"Enter"},
 		tailAnchor: "Enter to confirm",

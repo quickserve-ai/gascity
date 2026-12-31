@@ -3340,7 +3340,7 @@ func (t *Tmux) sendNudgeSubmitSequenceOwning(session, target string, keys []stri
 func (t *Tmux) NudgeSession(session, message string) error {
 	return t.nudgeSession(
 		session,
-		message,
+		&nudgeMessage{whole: message},
 		t.sendKeysLiteralWithRetry,
 		func(target string) bool { return t.shouldSendEscapeBeforeEnter(target) },
 		func(target string) []string { return t.nudgeSubmitKeySequence(target) },
@@ -3364,9 +3364,66 @@ func (t *Tmux) pendingPromptRecheck(session string) func(target string) error {
 	}
 }
 
+// nudgeMessage is the text of one nudge, chosen no earlier than it is typed.
+type nudgeMessage struct {
+	// whole is for the whole of the conversation the launch resumed.
+	whole string
+	// other is for any other conversation, such as a summary of that one.
+	// Empty means whole serves every conversation.
+	other string
+	// maybeOther reports that the pane may not hold the whole conversation:
+	// Claude's resume menu was up, or could have been where the pane was not
+	// read. It is never cleared: a later look cannot tell what was chosen.
+	maybeOther bool
+	// typed is what the last attempt typed, "" if it stopped before that.
+	typed string
+}
+
+// text is the text for the conversation the pane is known to hold.
+func (m *nudgeMessage) text() string {
+	if m.maybeOther && m.other != "" {
+		return m.other
+	}
+	return m.whole
+}
+
+// errResumeMenuUp stops a startup nudge before a key that would answer
+// Claude's resume menu, or submit a text no longer the right one. The next
+// attempt dismisses the menu, clears the input box and types the right text.
+var errResumeMenuUp = fmt.Errorf("%w: claude's resume menu may have been up", ErrNudgeSubmitUnconfirmed)
+
+// resumeMenuLook returns a nudgeSession look that keeps message to the
+// conversation the pane holds: the menu can rise at any moment, and the
+// nudge's own Enter then picks its summary. It is nil when one text serves
+// every conversation.
+func (t *Tmux) resumeMenuLook(message *nudgeMessage) func(target string) error {
+	if message.other == "" {
+		return nil
+	}
+	looks := 0
+	return func(target string) error {
+		// nudgeSession looks before its own dismissal (which looks for itself),
+		// before the paste, before the submit, and before each re-sent submit.
+		if looks++; looks == 1 {
+			return nil
+		}
+		content, err := t.CaptureVisiblePane(target)
+		// A submit is re-sent only while the text is still drafted, so the one
+		// before it went somewhere else: maybe to a menu risen since its look.
+		if resend := looks > 3; resend || err != nil || runtime.ShowsClaudeResumeMenu(content) {
+			message.maybeOther = true
+		}
+		if runtime.MidSessionDialogOnScreen(content) == runtime.ClaudeResumeDialog ||
+			message.typed != "" && message.typed != message.text() {
+			return errResumeMenuUp
+		}
+		return nil
+	}
+}
+
 // nudgeStartupSession sends the initial startup prompt. Copilot startup
 // prompts use provider-safe paste chunks so its TUI keeps the text inline.
-func (t *Tmux) nudgeStartupSession(session, message string) error {
+func (t *Tmux) nudgeStartupSession(session string, message *nudgeMessage) error {
 	return t.nudgeSession(
 		session,
 		message,
@@ -3375,7 +3432,7 @@ func (t *Tmux) nudgeStartupSession(session, message string) error {
 		},
 		func(target string) bool { return t.shouldSendEscapeBeforeEnter(target) },
 		func(target string) []string { return t.nudgeSubmitKeySequence(target) },
-		nil,
+		t.resumeMenuLook(message),
 	)
 }
 
@@ -3384,9 +3441,10 @@ func (t *Tmux) nudgeStartupSession(session, message string) error {
 var errPromptLookFailed = errors.New("could not check for a pending permission prompt")
 
 // isLookRefusal reports whether err is a look's refusal of a nudge: a
-// permission prompt on screen, or a pane the look could not read.
+// permission prompt on screen, a pane the look could not read, or Claude's
+// resume menu in the way of a startup nudge.
 func isLookRefusal(err error) bool {
-	return errors.Is(err, runtime.ErrPendingInteraction) || errors.Is(err, errPromptLookFailed)
+	return errors.Is(err, runtime.ErrPendingInteraction) || errors.Is(err, errPromptLookFailed) || errors.Is(err, errResumeMenuUp)
 }
 
 // nudgePromptGuard takes a nudge's looks for a permission prompt (#2892):
@@ -3435,13 +3493,18 @@ func (g *nudgePromptGuard) refused(err error) error {
 // noPendingPrompt, when set, is checked under the nudge lock before the first
 // key, immediately before the paste, and immediately before every submit key;
 // its error aborts the nudge with no further keys sent.
+//
+// message is read only after that last look before the paste, so every step
+// that can change the conversation in the pane comes before the choice.
 func (t *Tmux) nudgeSession(
-	session, message string,
+	session string,
+	message *nudgeMessage,
 	sendText func(string, string, time.Duration) error,
 	shouldSendEscape func(string) bool,
 	submitKeySequence func(string) []string,
 	noPendingPrompt func(target string) error,
 ) error {
+	message.typed = ""
 	// Serialize nudges to this session to prevent interleaving.
 	// Use a timed lock to avoid permanent blocking if a previous nudge hung.
 	if !acquireNudgeLock(session, t.cfg.NudgeLockTimeout) {
@@ -3527,7 +3590,8 @@ func (t *Tmux) nudgeSession(
 	// refused a screen, or it could not read one -- the guard runs again
 	// before the next raw key.
 	if t.sessionClientCount(session) == 0 {
-		keyed, recheck := t.dismissMidSessionDialogs(target)
+		keyed, recheck, resumeMenu := t.dismissMidSessionDialogs(target)
+		message.maybeOther = message.maybeOther || resumeMenu
 		if keyed {
 			// Give the TUI a beat to retire the dialog before pasting, so the
 			// message lands at the prompt rather than in a closing overlay.
@@ -3593,12 +3657,14 @@ func (t *Tmux) nudgeSession(
 	// attached client since, be taken as our own collapsed paste
 	// (noHumanInputSince, ga-ib2ffp); a client present only between the two
 	// reads is the stated residual.
-	owner := t.newDraftOwner(session, message)
+	text := message.text()
+	owner := t.newDraftOwner(session, text)
 
 	// 2. Send text in literal mode with retry on transient errors
-	if err := sendText(target, message, t.cfg.NudgeReadyTimeout); err != nil {
+	if err := sendText(target, text, t.cfg.NudgeReadyTimeout); err != nil {
 		return err
 	}
+	message.typed = text
 	// Placeholder provenance, before the debounce (ga-da5vmz).
 	t.noteDraft(owner, session, target)
 
@@ -3662,7 +3728,7 @@ func (t *Tmux) nudgeSession(
 		// The re-send gate (ga-ubfc7j): the old loop re-sent Enter whenever
 		// no spinner showed, which on a dialog the agent raised in reply meant
 		// answering it. A re-send now needs the typed text still drafted.
-		confirmed, sawIdle, err := submitEnterAndConfirmGated(sendSubmit, wake, func() (bool, error) { return t.paneBusy(target) }, time.Sleep, t.resendGate(session, target, message, owner))
+		confirmed, sawIdle, err := submitEnterAndConfirmGated(sendSubmit, wake, func() (bool, error) { return t.paneBusy(target) }, time.Sleep, t.resendGate(session, target, text, owner))
 		// The human-prompt guard's deferral first, as is: one on a
 		// permission prompt is also a look refusal (NudgeDeferredError.Is),
 		// and prompt.refused would wrap it into an unconfirmed submit and
@@ -3768,7 +3834,7 @@ func (t *Tmux) nudgeSession(
 		// 7. Wake again so the submitted turn is processed promptly.
 		wake()
 		delivered = true
-		t.recordUnconfirmedSubmit(session, message)
+		t.recordUnconfirmedSubmit(session, text)
 		return nil
 	}
 	return fmt.Errorf("failed to send submit sequence after %d attempts: %w", submitEnterMaxSends, lastErr)
@@ -4009,7 +4075,7 @@ const midSessionDialogSettleDelay = 500 * time.Millisecond
 //
 // target is the nudge's resolved agent pane (agentInputTarget).
 func (t *Tmux) dismissMidSessionDialogBeforeNudge(target string) bool {
-	keyed, _ := t.dismissMidSessionDialogs(target)
+	keyed, _, _ := t.dismissMidSessionDialogs(target)
 	return keyed
 }
 
@@ -4017,6 +4083,9 @@ func (t *Tmux) dismissMidSessionDialogBeforeNudge(target string) bool {
 // reports that at least one dismissal key went out. recheck reports that the
 // screen must be read again before the caller's next key: a key went out, or
 // the dismissal refused a screen, or could not read one (ga-ubfc7j).
+// resumeMenu reports that Claude's resume menu was on screen, or could have
+// been where the screen was not read, so the conversation may now go on from
+// its summary.
 //
 // The dismissal keys go out as raw send-keys, outside the guarded senders, so
 // the screen is read before EVERY key: it must still show the machine dialog
@@ -4024,7 +4093,14 @@ func (t *Tmux) dismissMidSessionDialogBeforeNudge(target string) bool {
 // dismissal (the feedback survey's "0", then Enter after a settle delay)
 // stops the moment the screen changes. Callers run it on a detached session
 // only, where no person can be typing a draft.
-func (t *Tmux) dismissMidSessionDialogs(target string) (keyed, recheck bool) {
+func (t *Tmux) dismissMidSessionDialogs(target string) (keyed, recheck, resumeMenu bool) {
+	capture := func() (string, error) {
+		content, err := t.CaptureVisiblePane(target)
+		if err != nil || runtime.ShowsClaudeResumeMenu(content) {
+			resumeMenu = true
+		}
+		return content, err
+	}
 	// refused: the screen shows something the human-prompt classifier flags.
 	machineOnly := func(content string) (name string, refused bool) {
 		if classifyHumanPrompt(strings.Split(content, "\n"), DefaultReadyPromptPrefix, false) != "" {
@@ -4036,7 +4112,7 @@ func (t *Tmux) dismissMidSessionDialogs(target string) (keyed, recheck bool) {
 	_, err := runtime.DismissMidSessionDialogs(
 		context.Background(),
 		func() (string, error) {
-			content, err := t.CaptureVisiblePane(target)
+			content, err := capture()
 			if err != nil {
 				return "", err
 			}
@@ -4051,7 +4127,7 @@ func (t *Tmux) dismissMidSessionDialogs(target string) (keyed, recheck bool) {
 		},
 		func(keys ...string) error {
 			for _, k := range keys {
-				content, err := t.CaptureVisiblePane(target)
+				content, err := capture()
 				if err != nil {
 					return err
 				}
@@ -4074,7 +4150,7 @@ func (t *Tmux) dismissMidSessionDialogs(target string) (keyed, recheck bool) {
 	if err != nil || keyed {
 		recheck = true
 	}
-	return keyed, recheck
+	return keyed, recheck, resumeMenu
 }
 
 // DismissModelSwitchModalIfPresent clears a mid-session Codex/GPT model-switch

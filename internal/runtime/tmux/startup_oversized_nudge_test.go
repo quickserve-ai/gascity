@@ -24,7 +24,7 @@ import (
 // stages overlay files, then calls doStartSession(ctx, newTmuxStartOps(...),
 // name, cfg, setupTimeout) unmodified. doStartSession -> finishLaunch ->
 // launchOrchestration contains 100% of the actual readiness/nudge sequencing
-// (Step 4: ops.waitForReady, then Step 6: ops.sendKeys(name, cfg.Nudge)).
+// (Step 4: ops.waitForReady, then Step 6: ops.sendKeys(name, nudge)).
 // Exercising doStartSession through its established fakeStartOps seam is
 // therefore a genuine test of production orchestration logic, not a re-mock
 // of the routing decision already covered elsewhere.

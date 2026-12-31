@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -1318,9 +1319,10 @@ type Config struct {
 
 	// FreshNudge is the Nudge to send instead to any conversation but the whole
 	// of the one this config was prepared to resume, such as the fresh one a
-	// failed resume is retried as, or a summary of it. It is set only when Nudge leaves out what the resumed
-	// conversation already holds; empty means Nudge serves both. Apply it with
-	// ForFreshConversation.
+	// failed resume is retried as, or a summary of it. It is set only when Nudge
+	// leaves out what the resumed conversation already holds; empty means Nudge
+	// serves both. Apply it with ForFreshConversation, and record that it was
+	// sent with LogStartPromptReplaced.
 	// Excluded from every fingerprint, like Nudge.
 	FreshNudge string
 }
@@ -1332,6 +1334,14 @@ func (c Config) ForFreshConversation() Config {
 		c.Nudge, c.FreshNudge = c.FreshNudge, ""
 	}
 	return c
+}
+
+// LogStartPromptReplaced records that session was sent its FreshNudge, the full
+// start prompt, in place of the short Nudge its start was prepared with, and
+// why. Call it once such a nudge was sent, never when nothing was: the short
+// lines sent are then the short ones chosen less the ones replaced.
+func LogStartPromptReplaced(session, reason string) {
+	slog.Default().Info("resume start prompt replaced", slog.String("session", session), slog.String("reason", reason))
 }
 
 // OverlayProviderNames returns the effective provider overlay slots to stage for

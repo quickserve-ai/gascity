@@ -185,7 +185,7 @@ func TestNudgeSessionReportsARefusedReSendUnconfirmed(t *testing.T) {
 		return err
 	}
 
-	err := tm.nudgeSession(pane.sessionName, "run the tests", typeText,
+	err := tm.nudgeSession(pane.sessionName, &nudgeMessage{whole: "run the tests"}, typeText,
 		func(string) bool { return false }, func(string) []string { return []string{"Enter"} }, look)
 	if !errors.Is(err, ErrNudgeSubmitUnconfirmed) {
 		t.Fatalf("nudgeSession = %v, want ErrNudgeSubmitUnconfirmed", err)

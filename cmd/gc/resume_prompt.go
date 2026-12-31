@@ -99,23 +99,82 @@ func chooseResumePrompt(candidate startCandidate, tp TemplateParams, cfg *config
 
 // commandResumesKey reports whether command resumes the claude conversation
 // sessionKey by name. A configured resume command need not: "--continue"
-// takes the latest conversation, whatever else the command mentions.
+// takes the latest conversation, whatever else the command mentions. A command
+// splitCommand cannot split is not known to.
 func commandResumesKey(command, sessionKey string) bool {
+	args, ok := splitCommand(command)
+	if !ok || sessionKey == "" {
+		return false
+	}
 	named := false
-	args := strings.Fields(command)
 	for i, arg := range args {
-		flag, value, inline := strings.Cut(strings.Trim(arg, `'"`), "=")
+		flag, value, inline := strings.Cut(arg, "=")
 		switch flag {
+		case "--":
+			return named // what follows is no option
 		case "--continue", "-c":
 			return false
 		case "--resume", "-r":
 			if !inline && i+1 < len(args) {
 				value = args[i+1]
 			}
-			named = strings.Trim(value, `'"`) == sessionKey
+			named = value == sessionKey
 		}
 	}
-	return named && sessionKey != ""
+	return named
+}
+
+// splitCommand splits command into the words a shell runs it with. ok is false
+// when it is not one plain command: a quote or escape left open, or an
+// operator, expansion or comment, which the shell acts on instead of passing
+// it along.
+func splitCommand(command string) (words []string, ok bool) {
+	var word strings.Builder
+	var quote rune
+	inWord, escaped := false, false
+	for _, r := range strings.TrimSpace(command) {
+		switch {
+		case escaped:
+			if r == '\n' {
+				return nil, false
+			}
+			if quote == '"' && !strings.ContainsRune("$`\"\\", r) {
+				word.WriteRune('\\')
+			}
+			word.WriteRune(r)
+			escaped = false
+		case quote == '\'' && r != quote:
+			word.WriteRune(r)
+		case quote != 0 && r == quote:
+			quote = 0
+		case r == '\\':
+			escaped, inWord = true, true
+		case r == '$' || r == '`':
+			return nil, false
+		case quote != 0:
+			word.WriteRune(r)
+		case r == '\'' || r == '"':
+			quote, inWord = r, true
+		case r == ' ' || r == '\t':
+			if inWord {
+				words = append(words, word.String())
+				word.Reset()
+				inWord = false
+			}
+		case strings.ContainsRune(";&|<>()\n", r) || r == '#' && !inWord:
+			return nil, false
+		default:
+			word.WriteRune(r)
+			inWord = true
+		}
+	}
+	if quote != 0 || escaped {
+		return nil, false
+	}
+	if inWord {
+		words = append(words, word.String())
+	}
+	return words, true
 }
 
 // runsResumeInTmux reports whether every setting that can choose tp's session
